@@ -160,6 +160,76 @@ def test_provenance_accepts_matching_field():
     assert att.status == "answered" and att.answer == "Ada"
 
 
+def test_shape_check_blocks_wrong_arity():
+    loom = weave.Loom([get_customer], provenance=True, shape_check=True, typed_budget=2)
+    loom.task_text = "Answer exactly as '<value of the last record>,<sum of the values>'."
+    att = loom.run("answer(42)\n")
+    assert att.status == "provenance"
+    assert "exactly 2 comma-separated parts" in att.error
+    assert loom.slot_challenges == 1
+
+
+def test_typed_budget_allows_after_exhaustion():
+    loom = weave.Loom([get_customer], provenance=True, typed_budget=2, shape_check=False)
+    loom.task_text = "Answer with only that customer's name."
+    loom.memo[("get_customer", '{"cid": "C-1"}')] = ("ok", CUSTOMERS["C-1"])
+    a1 = loom.run('answer("C-1")\n')
+    assert a1.status == "provenance" and loom.slot_challenges == 1
+    a2 = loom.run('answer("C-1")\n')
+    assert a2.status == "provenance" and loom.slot_challenges == 2
+    a3 = loom.run('answer("C-1")\n')
+    assert a3.status == "answered" and a3.answer == "C-1"
+
+
+def test_lineage_hints_quote_last_matching_read():
+    loom = weave.Loom(
+        [get_customer], provenance=True, typed_budget=2, lineage_hints=True, shape_check=False
+    )
+    loom.task_text = "Answer with only that customer's name."
+    att = loom.run('c = get_customer("C-1")\nanswer(c["id"])\n')
+    assert att.status == "provenance"
+    assert "In your script:" in att.error
+    assert "get_customer" in att.error and "Ada" in att.error
+
+
+def test_coerce_when_exactly_one_candidate():
+    loom = weave.Loom(
+        [get_customer],
+        provenance=True,
+        typed_budget=2,
+        coerce=True,
+        lineage_hints=False,
+        shape_check=False,
+    )
+    loom.task_text = "Answer with only that customer's name."
+    loom.memo[("get_customer", '{"cid": "C-1"}')] = ("ok", CUSTOMERS["C-1"])
+    # First challenge spends budget slot 1; coerce only kicks in on later challenges.
+    blocked = loom.run('answer("C-1")\n')
+    assert blocked.status == "provenance" and loom.slot_challenges == 1
+    coerced = loom.run('answer("C-1")\n')
+    assert coerced.status == "answered" and coerced.answer == "Ada"
+    assert loom.coercions and loom.coercions[-1] == ("C-1", "Ada")
+
+
+def test_stdlib_hints_for_counter():
+    loom = weave.Loom([list_skus], stdlib_hints=True, do_repair=True)
+    att = loom.run("x = Counter([1, 1, 2])\nanswer(x)\n")
+    assert att.status == "static_error"
+    assert "Count with a dict" in att.error
+
+
+def test_defaults_unchanged_without_loom31c_flags():
+    """Provenance still one-shots; shape / coerce / stdlib off by default."""
+    loom = weave.Loom([get_customer], provenance=True)
+    assert loom.typed_budget == 0 and not loom.shape_check and not loom.coerce and not loom.stdlib_hints
+    loom.task_text = "Answer with only that customer's name."
+    loom.memo[("get_customer", '{"cid": "C-1"}')] = ("ok", CUSTOMERS["C-1"])
+    a1 = loom.run('answer("C-1")\n')
+    assert a1.status == "provenance"
+    a2 = loom.run('answer("C-1")\n')
+    assert a2.status == "provenance"  # still blocked; no budget exhaustion path
+
+
 def test_as_tool_shares_memo_with_weavetool_path():
     calls = {"n": 0}
 

@@ -386,6 +386,17 @@ def _returns_of(func: Callable) -> Any:
     return None if ann is inspect.Signature.empty else ann
 
 
+# Hints when the sandbox rejects a common stdlib name (Loom3.1c). Opt-in via Loom(stdlib_hints=True).
+STDLIB_HINTS = {
+    "Counter": "`Counter` is not available here. Count with a dict: counts[k] = counts.get(k, 0) + 1",
+    "defaultdict": "`defaultdict` is not available here. Use a dict with .get: d[k] = d.get(k, []) + [v]",
+    "itemgetter": "`itemgetter` is not available here. Use max(items, key=lambda x: x['field'])",
+    "reduce": "`reduce` is not available here. Use a for loop with an accumulator.",
+    "json": "the json module is not available here; tool results are already dicts and lists.",
+    "math": "the math module is not available here; use built-ins (sum, max, min, round, abs).",
+}
+
+
 # ------------------------------------------------------------------------------------------------ runtime
 
 @dataclass
@@ -457,6 +468,12 @@ class Loom:
         lenient: bool = True,
         system_hint: str = "",
         max_output_chars: int = 20_000,
+        # Loom3.1c opt-ins (defaults preserve the pre-3.1c path):
+        shape_check: bool = False,
+        typed_budget: int = 0,
+        lineage_hints: bool = False,
+        coerce: bool = False,
+        stdlib_hints: bool = False,
     ):
         self.functions = list(functions)
         self.by_name = {f.__name__: f for f in self.functions}
@@ -471,6 +488,11 @@ class Loom:
         self.lenient = lenient
         self.system_hint = system_hint
         self.max_output_chars = max_output_chars
+        self.shape_check = shape_check
+        self.typed_budget = int(typed_budget)
+        self.lineage_hints = lineage_hints
+        self.coerce = coerce
+        self.stdlib_hints = stdlib_hints
         self.memo: dict = {}  # (name, canonical_args) -> ("ok", value) | ("err", message)
         self.committed: list = []  # (name, kwargs) committed writes, in order
         self.usage = {"input": 0, "output": 0}
@@ -480,6 +502,9 @@ class Loom:
         self.frames: list[str] = []
         self.task_text = ""
         self.lenient_hits = 0
+        self.slot_challenges = 0
+        self.coercions: list = []
+        self._bindings: dict = {}
 
     # -- prompt ---------------------------------------------------------------------------------
 
@@ -625,7 +650,10 @@ class Loom:
             att.repaired = repaired
             problems = eng.check(repaired)
         if problems:
-            att.status, att.error = "static_error", "\n".join(problems)
+            lines = list(problems)
+            if self.stdlib_hints:
+                lines += [h for n, h in STDLIB_HINTS.items() if any(f"`{n}`" in p for p in problems)]
+            att.status, att.error = "static_error", "\n".join(lines)
             return att
         try:
             res = eng.run(repaired)
@@ -635,12 +663,11 @@ class Loom:
             att.status, att.error = "runtime_error", str(exc)
             att.pending_writes.clear()
             return att
-        if att.answer is not None and self.provenance:
-            facts = self.slot_facts(att.answer)
-            if facts:
-                att.pending_writes.clear()
-                att.status, att.error = "provenance", "\n".join(facts)
-                return att
+        self._bindings = bindings
+        if att.answer is not None and (self.provenance or self.typed_budget > 0 or self.shape_check):
+            blocked = self._retire_answer(att)
+            if blocked is not None:
+                return blocked
         err = self._commit(att)
         if err:
             att.status, att.error = "runtime_error", err
@@ -667,6 +694,169 @@ class Loom:
         m = re.search(r"[Aa]nswer with only (.*?)(?:\.|$)", t)
         return [m.group(1)] if m else []
 
+    def _fields_by_tool(self) -> dict[str, set[str]]:
+        fields_by_tool: dict[str, set[str]] = {}
+        for f in self.functions:
+            ret = _returns_of(f)
+            if isinstance(ret, dict):
+                fields_by_tool[f.__name__] = _schema_fields(ret)
+            elif isinstance(ret, str):
+                # shape strings like '{"name": str, "id": str}' — pull bare field names
+                fields_by_tool[f.__name__] = set(re.findall(r'"([A-Za-z_][A-Za-z0-9_]*)"\s*:', ret)) | set(
+                    re.findall(r"'([A-Za-z_][A-Za-z0-9_]*)'\s*:", ret)
+                )
+        return fields_by_tool
+
+    def _wanted(self, slot: str) -> set[str]:
+        fields_by_tool = self._fields_by_tool()
+        vocab = set().union(*fields_by_tool.values()) if fields_by_tool else set()
+        words = set(re.findall(r"[a-z_]+", slot.lower()))
+        return {f for f in vocab if f in words and f not in ("id",)}
+
+    def shape_facts(self, ans: Any) -> list[str]:
+        """Block retirement when the answer's comma arity does not match ``Answer exactly as '<a>,<b>'``."""
+        t = self.task_text
+        m = re.search(r"[Aa]nswer exactly as '([^']*)'", t)
+        if not m or "<" not in m.group(1):
+            return []
+        fmt = m.group(1)
+        slots = re.findall(r"<([^>]*)>", fmt)
+        if len(slots) < 2:
+            return []
+        n = len(str(ans).split(","))
+        if n == len(slots):
+            return []
+        return [
+            f"the task asks for exactly {len(slots)} comma-separated parts, in the form '{fmt}'; "
+            f"your answer {str(ans)[:80]!r} has {n} parts."
+        ]
+
+    def binding_hints(self) -> list[str]:
+        """Lineage hints: last matching read of each tool that returns a wanted field, plus bound dict fields."""
+        slots = self._slots()
+        wanted: set[str] = set()
+        for s in slots:
+            wanted |= self._wanted(s)
+        hints: list[str] = []
+        fields_by_tool = self._fields_by_tool()
+        for tool, fields in fields_by_tool.items():
+            if not (wanted & fields):
+                continue
+            last = None
+            for (name, args), (kind, val) in self.memo.items():
+                if name == tool and kind == "ok":
+                    last = (args, val)
+            if last:
+                try:
+                    parsed = json.loads(last[0])
+                    arg_s = ", ".join(repr(v) for v in parsed.values())
+                except (TypeError, ValueError):
+                    arg_s = last[0]
+                hints.append(
+                    f"the last {tool}({arg_s}) call in your run "
+                    f"returned {json.dumps(last[1], default=str)[:300]}"
+                )
+        for var, v in self._bindings.items():
+            if var.startswith("_"):
+                continue
+            if isinstance(v, dict):
+                for f in sorted(wanted & set(v)):
+                    hints.append(f"`{var}['{f}']` = {v[f]!r}")
+        return hints[:4]
+
+    def coerce_answer(self, ans: Any) -> str | None:
+        """Type-directed coercion through lineage: replace a wrong-field part with the wanted field of the same entity.
+
+        Only when exactly one candidate exists. Returns the new answer string, or None if ambiguous / unchanged.
+        """
+        slots = self._slots()
+        parts = [p.strip() for p in str(ans).split(",")] if len(slots) > 1 else [str(ans).strip()]
+        if len(parts) != len(slots):
+            return None
+        objs: list[dict] = []
+
+        def walk(v: Any) -> None:
+            if isinstance(v, dict):
+                objs.append(v)
+                for x in v.values():
+                    walk(x)
+            elif isinstance(v, list):
+                for x in v:
+                    walk(x)
+
+        calls: list[tuple[dict, Any]] = []
+        for (_name, a), (kind, val) in self.memo.items():
+            if kind == "ok":
+                try:
+                    parsed = json.loads(a)
+                except (TypeError, ValueError):
+                    parsed = {}
+                calls.append((parsed, val))
+                walk(val)
+        out: list[str] = []
+        changed = False
+        for part, slot in zip(parts, slots):
+            wanted = self._wanted(slot)
+            if not wanted or any(str(o.get(f)) == part for o in objs for f in wanted if f in o):
+                out.append(part)
+                continue
+            ident = {
+                str(val[f])
+                for args, val in calls
+                if isinstance(val, dict) and part in map(str, args.values())
+                for f in wanted
+                if f in val
+            }
+            ident |= {
+                str(o[f])
+                for o in objs
+                for k, v in o.items()
+                if (k == "id" or k.endswith("_id")) and str(v) == part
+                for f in wanted
+                if f in o
+            }
+            ref = {str(o[f]) for o in objs if part in map(str, o.values()) for f in wanted if f in o}
+            cand = ident if ident else ref
+            if len(cand) != 1:
+                return None
+            out.append(cand.pop())
+            changed = True
+        return ",".join(out) if changed else None
+
+    def _typed_facts(self, ans: Any) -> list[str]:
+        facts: list[str] = []
+        if self.shape_check:
+            facts += self.shape_facts(ans)
+        if self.provenance or self.typed_budget > 0:
+            facts += self.slot_facts(ans)
+        return facts
+
+    def _retire_answer(self, att: Attempt) -> Attempt | None:
+        """Apply provenance / Loom3.1c retirement. Returns a blocked Attempt, or None to accept."""
+        typed = self._typed_facts(att.answer)
+        if self.typed_budget > 0:
+            if typed and self.coerce and self.slot_challenges >= 1:
+                new = self.coerce_answer(att.answer)
+                if new is not None:
+                    self.coercions.append((str(att.answer).strip(), new))
+                    att.answer = new
+                    typed = []
+            if typed and self.slot_challenges < self.typed_budget:
+                self.slot_challenges += 1
+                facts = list(typed)
+                if self.lineage_hints:
+                    facts += [f"In your script: {h}" for h in self.binding_hints()]
+                att.pending_writes.clear()
+                att.status, att.error = "provenance", "\n".join(facts)
+                att.answer = None
+                return att
+            return None
+        if typed:
+            att.pending_writes.clear()
+            att.status, att.error = "provenance", "\n".join(typed)
+            return att
+        return None
+
     def slot_facts(self, ans: Any) -> list[str]:
         """Facts when an answer part's provenance does not match a named schema field in the task."""
         facts: list[str] = []
@@ -677,20 +867,9 @@ class Loom:
         parts = [p.strip() for p in s.split(",")] if len(slots) > 1 else [s.strip()]
         if len(parts) != len(slots):
             return facts
-        fields_by_tool = {}
-        for f in self.functions:
-            ret = _returns_of(f)
-            if isinstance(ret, dict):
-                fields_by_tool[f.__name__] = _schema_fields(ret)
-            elif isinstance(ret, str):
-                # shape strings like '{"name": str, "id": str}' — pull bare field names
-                fields_by_tool[f.__name__] = set(re.findall(r'"([A-Za-z_][A-Za-z0-9_]*)"\s*:', ret)) | set(
-                    re.findall(r"'([A-Za-z_][A-Za-z0-9_]*)'\s*:", ret)
-                )
-        vocab = set().union(*fields_by_tool.values()) if fields_by_tool else set()
+        fields_by_tool = self._fields_by_tool()
         for i, (part, slot) in enumerate(zip(parts, slots)):
-            words = set(re.findall(r"[a-z_]+", slot.lower()))
-            wanted = {f for f in vocab if f in words and f not in ("id",)}
+            wanted = self._wanted(slot)
             if not wanted:
                 continue
             prov: set[str] = set()
@@ -990,3 +1169,6 @@ class Loom:
         self.frames.clear()
         self.task_text = ""
         self.lenient_hits = 0
+        self.slot_challenges = 0
+        self.coercions.clear()
+        self._bindings.clear()
