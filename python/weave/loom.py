@@ -30,7 +30,7 @@ from typing import Any, Callable, Iterable
 
 from weave import ToolError, declare
 from weave._native import Engine
-from weave.agent_tool import echo_last_expression, schema_type, tool_line
+from weave.agent_tool import echo_last_expression, tool_line
 
 # ------------------------------------------------------------------------------------------------ code channel
 

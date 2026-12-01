@@ -103,3 +103,21 @@ python -m bench.v4.run --mock --suite clean --modes loom,loom_bare --repeats 1 -
 
 Do not paste pass rates into the README unless they come from a committed file
 under `bench/results/`. Cite the run directory.
+
+## Measured in this tree (CPU Ollama)
+
+Run directory: `bench/results/loom/20261201T041143Z-clean-ollama-qwen2.5:1.5b`
+(commit `6cfbaba`, suite `clean` hash `7d659f4b16950a3a`, temperature 0, max_tokens 1200,
+latency 0, one repeat, local Ollama `qwen2.5:1.5b` on CPU).
+
+| arm | passed | mean turns | mean tokens |
+| --- | ---: | ---: | ---: |
+| loom | **8/21** | 6.00 | 7070 |
+| native | 0/21 | 1.67 | 1711 |
+| weave (`WeaveTool`) | 0/21 | 1.00 | 1060 |
+
+Loom-only wins vs native: 8; native-only: 0. Loom passed every `fanout_sum` and
+`partial_failure` trial (3/3 each); `chain` / `triage` / `notify_gold` stayed at 0/3
+on this 1.5B model. Larger models (e.g. Qwen2.5 7B) are expected to do better; re-run
+the command above with `--model qwen2.5:7b` and commit the new `bench/results/` tree
+before citing those numbers.

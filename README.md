@@ -140,9 +140,10 @@ loom = weave.Loom([get_stock, send_message])
 result = loom.solve(task, complete=my_complete)  # complete(messages) -> (text, usage)
 ```
 
-Reproduce local-model numbers with Ollama on the frozen `clean` suite; see
-[docs/loom.md](https://github.com/AtharvRaotole/weave/blob/main/docs/loom.md). Do not treat overnight research
-figures as shipped claims until you re-run into `bench/results/`.
+On the frozen `clean` suite (21 tasks) with local Ollama `qwen2.5:1.5b` (CPU, temperature 0):
+Loom **8/21**, native **0/21**, `WeaveTool` **0/21**
+([run](https://github.com/AtharvRaotole/weave/blob/main/bench/results/loom/20261201T041143Z-clean-ollama-qwen2.5:1.5b)).
+How to reproduce (and ablations): [docs/loom.md](https://github.com/AtharvRaotole/weave/blob/main/docs/loom.md).
 
 ## How it compares
 
