@@ -52,6 +52,30 @@ store buffer, for hosts that still want a JSON tool schema.
 | Precise frames | Next prompt is system + task + last script + frame (faulting line, short error, what already ran). Context stays O(script + frame). |
 | Provenance typing | If the task text names a schema field (`name`, …) and an answer part equals a different field from the memo (e.g. an id), retirement is blocked with that fact. |
 
+### Loom3.1c (opt-in)
+
+Defaults are unchanged. Enabling these flags (bench arm `loom4c`) adds the
+mechanisms measured on the locked CLEAN4 set:
+
+| Flag | Default | Behaviour |
+| --- | --- | --- |
+| `shape_check` | `False` | Block answers whose comma arity does not match `Answer exactly as '<a>,<b>'`. |
+| `typed_budget` | `0` | `0` keeps one-shot provenance. `2` allows that many typed challenges per task, then accepts. |
+| `lineage_hints` | `False` | Challenge frame quotes the script's last matching read (and bound dict fields). |
+| `coerce` | `False` | After the first typed challenge, replace a wrong-field part with the wanted field of the same entity when exactly one candidate exists. |
+| `stdlib_hints` | `False` | On unknown names like `Counter`, append a dict-idiom hint in the static-error frame. |
+
+```python
+loom = weave.Loom(
+    [get_customer],
+    shape_check=True,
+    typed_budget=2,
+    lineage_hints=True,
+    coerce=True,
+    stdlib_hints=True,
+)
+```
+
 Counterfactual retirement (sensitivity checks over the memo before commit) was
 measured in research and did **not** improve pass rate on the CLEAN suites; it is
 not shipped.
@@ -62,24 +86,27 @@ not shipped.
 
 | mode | meaning |
 | --- | --- |
-| `loom` | full path |
+| `loom` | full product path (defaults) |
+| `loom4c` | Loom3.1c flags above |
 | `loom_bare` | Weave runtime + plain-text channel only (no repair, fold, buffer, grounding, provenance) |
 | `loom_norepair` / `loom_nofold` / `loom_nobuffer` / `loom_noground` / `loom_noprovenance` | one feature off |
 
-Research hypothesis to falsify: most of the gain vs native/`WeaveTool` on small
-open models is the plain-text channel (`loom_bare` ≈ `loom`). Runtime guarantees
-and provenance help on specific failure modes (duplicate writes, id-vs-name).
+Research takeaway: on CLEAN3 (11 local models) the plain-text channel is the
+main win — `loom_bare` ties `loom` on most models, and native tool calling is
+near zero. Loom3.1c (`loom4c`) is the first locked-set gain over that harness,
+on CLEAN4 with three local models; no frontier runs yet.
 
 ## Reproduce (local Ollama)
 
-Suites `clean`, `clean2`, `clean3` are frozen Loom eval sets (21 tasks each: 7
-families × 3 seeds). Manifest hashes:
+Suites `clean` … `clean4` are frozen Loom eval sets (21 tasks each: 7 families ×
+3 seeds). Manifest hashes:
 
 | suite | hash | seeds | notes |
 | --- | --- | --- | --- |
 | **clean** | `7d659f4b16950a3a` | 901–903 | primary held-out for Loom |
 | clean2 | `33858eb798b0eeda` | 911–913 | fresh seeds |
 | clean3 | `58db57313f76f04a` | 921–923 | doubled sizes |
+| **clean4** | `7ec26e1164794015` | 931–933 | doubled sizes; Loom3.1c locked set |
 
 ```bash
 # install + build
@@ -90,7 +117,7 @@ export OLLAMA_KEY=ollama
 export WEAVE_BENCH_LIVE=1
 
 python -m bench.v4.run --allow-live --provider ollama --model qwen2.5:7b \
-  --suite clean --modes loom,loom_bare,native,weave \
+  --suite clean4 --modes loom4c,loom,loom_bare,native,weave \
   --repeats 1 --latency-ms 0 --max-tokens 1200 --temperature 0 \
   --workers 1 --out bench/results/loom
 ```
@@ -98,26 +125,34 @@ python -m bench.v4.run --allow-live --provider ollama --model qwen2.5:7b \
 Offline oracle check (no model):
 
 ```bash
-python -m bench.v4.run --mock --suite clean --modes loom,loom_bare --repeats 1 --latency-ms 0
+python -m bench.v4.run --mock --suite clean4 --modes loom,loom_bare,loom4c --repeats 1 --latency-ms 0
 ```
 
 Do not paste pass rates into the README unless they come from a committed file
 under `bench/results/`. Cite the run directory.
 
-## Measured in this tree (CPU Ollama)
+## Measured in this tree
+
+### CLEAN4 locked set (3 local models)
+
+Directory: `bench/results/loom/pro-clean4` (suite hash `7ec26e1164794015`).
+
+| model | loom4c | loom3 | loom_bare |
+| --- | ---: | ---: | ---: |
+| qwen2.5:7b | **21/21** | 19/21 | 16/21 |
+| llama3.1:8b | **21/21** | 18/21 | 18/21 |
+| gemma3:12b | **21/21** | 19/21 | 17/21 |
+
+Wilson CIs and McNemar (exact, two-sided) are in that directory's README.
+Discordant counts are small (n=21); point estimates favour `loom4c`.
+
+### CLEAN3 (11 open models)
+
+Directory: `bench/results/loom/pro-clean3`. `loom_bare` ties `loom` on most
+models. Native / `WeaveTool` stay near 0. Gemma3 `native` and `weave` are
+HTTP 400 on every trial (no Ollama tool calling) and must not be scored as 0.
+
+### Earlier 1.5B CPU smoke
 
 Run directory: `bench/results/loom/20261201T041143Z-clean-ollama-qwen2.5_1.5b`
-(commit `6cfbaba`, suite `clean` hash `7d659f4b16950a3a`, temperature 0, max_tokens 1200,
-latency 0, one repeat, local Ollama `qwen2.5:1.5b` on CPU).
-
-| arm | passed | mean turns | mean tokens |
-| --- | ---: | ---: | ---: |
-| loom | **8/21** | 6.00 | 7070 |
-| native | 0/21 | 1.67 | 1711 |
-| weave (`WeaveTool`) | 0/21 | 1.00 | 1060 |
-
-Loom-only wins vs native: 8; native-only: 0. Loom passed every `fanout_sum` and
-`partial_failure` trial (3/3 each); `chain` / `triage` / `notify_gold` stayed at 0/3
-on this 1.5B model. Larger models (e.g. Qwen2.5 7B) are expected to do better; re-run
-the command above with `--model qwen2.5:7b` and commit the new `bench/results/` tree
-before citing those numbers.
+(suite `clean` hash `7d659f4b16950a3a`): Loom 8/21, native 0/21, WeaveTool 0/21.

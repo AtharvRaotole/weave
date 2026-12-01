@@ -140,10 +140,11 @@ loom = weave.Loom([get_stock, send_message])
 result = loom.solve(task, complete=my_complete)  # complete(messages) -> (text, usage)
 ```
 
-On the frozen `clean` suite (21 tasks) with local Ollama `qwen2.5:1.5b` (CPU, temperature 0):
-Loom **8/21**, native **0/21**, `WeaveTool` **0/21**
-([run](https://github.com/AtharvRaotole/weave/blob/main/bench/results/loom/20261201T041143Z-clean-ollama-qwen2.5_1.5b)).
-How to reproduce (and ablations): [docs/loom.md](https://github.com/AtharvRaotole/weave/blob/main/docs/loom.md).
+The plain-text channel is the main measured win on small open models; Loom3.1c
+(opt-in: shape check, typed budget, lineage hints, unique-candidate coerce, sandbox
+name hints) is the first locked-set gain over that harness. On CLEAN4 (local Ollama):
+`loom4c` **21/21** on Qwen2.5 7B / Llama3.1 8B / Gemma3 12B
+([results](bench/results/loom/pro-clean4)). How to reproduce: [docs/loom.md](docs/loom.md).
 
 ## How it compares
 
