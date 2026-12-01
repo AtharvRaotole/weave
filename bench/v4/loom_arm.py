@@ -15,6 +15,8 @@ from .agent import SYSTEM, normalize, schema_type
 from .world import FOOTPRINTS, TOOLS, World, ToolFailure, READ
 
 # Feature flags per ablation arm. ``loom`` is the full product path.
+# ``loom4c`` is Loom3.1c: shape check, typed-fact budget 2, lineage hints,
+# type-directed coerce (unique candidate), sandbox name hints.
 VARIANTS = {
     "loom": {},
     "loom_bare": dict(do_repair=False, fold=False, store_buffer=False, grounding=False, elastic=False, provenance=False),
@@ -23,6 +25,13 @@ VARIANTS = {
     "loom_nobuffer": dict(store_buffer=False),
     "loom_noground": dict(grounding=False),
     "loom_noprovenance": dict(provenance=False),
+    "loom4c": dict(
+        shape_check=True,
+        typed_budget=2,
+        lineage_hints=True,
+        coerce=True,
+        stdlib_hints=True,
+    ),
 }
 
 

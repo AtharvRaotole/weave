@@ -32,7 +32,9 @@ class Suites(unittest.TestCase):
         self.assertEqual(manifest("clean")["hash"], "7d659f4b16950a3a")
         self.assertEqual(manifest("clean2")["hash"], "33858eb798b0eeda")
         self.assertEqual(manifest("clean3")["hash"], "58db57313f76f04a")
+        self.assertEqual(manifest("clean4")["hash"], "7ec26e1164794015")
         self.assertEqual(len(SUITES["clean"]), 21)
+        self.assertEqual(len(SUITES["clean4"]), 21)
         clean_fps = {t.fingerprint() for t in SUITES["clean"]}
         self.assertFalse(clean_fps & (dev | held))
 
