@@ -12,9 +12,12 @@ label.
    writes whose footprint overlaps its own. Done when the `triage` oracle's exec time in `bench/v4` matches native
    and the replay tests still pass.
 2. **More providers.** Run the pre-registered `confirm` recipe on Anthropic, Gemini (paid tier) and an open-weights
-   model. The adapters exist in `bench/v4/providers.py`.
+   model. The adapters exist in `bench/v4/providers.py`. Loom (`weave.Loom` + `bench/v4` `loom*` modes + Ollama)
+   covers the open-weights / plain-text channel path; still need paid-provider confirmation runs.
 3. **Real backends with latency.** Protocol v3 runs real MCP servers at near-zero latency, and v4 runs injected
    latency against a simulator. Add a suite of real HTTP APIs, recorded and replayed with realistic latency.
+4. **Loom ablations on mid-size open models.** Re-run `clean` with `loom,loom_bare,native,weave` under Ollama into
+   `bench/results/` and publish only those numbers (see [docs/loom.md](docs/loom.md)).
 
 ## Good first issues
 

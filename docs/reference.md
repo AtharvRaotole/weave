@@ -380,6 +380,20 @@ def approve(plan):
     return True
 ```
 
+## Loom: plain-text scripts
+
+When the model is bad at putting a whole script inside a JSON tool argument, use
+`weave.Loom` instead of (or beside) `WeaveTool`. The model writes ordinary Python
+in its reply; Loom extracts it, runs it on Weave, caches reads across retries, and
+commits buffered writes only after a clean `answer(...)`. Full write-up:
+[loom.md](loom.md). Offline example: [`examples/loom_offline.py`](../examples/loom_offline.py).
+
+```python
+loom = weave.Loom([order_total])
+result = loom.solve("Sum orders for c9.", complete=lambda msgs, hot=False: (text, usage))
+# result.answer, result.attempts, result.committed_writes, result.tokens
+```
+
 ## Give your agent one workflow tool
 
 `WeaveTool` exposes your Python functions through one function-calling tool:

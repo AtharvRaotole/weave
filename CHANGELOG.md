@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+Loom: plain-text code channel for Weave scripts (`weave.Loom`). The model writes a
+script in its reply instead of inside a JSON tool-call argument; Loom extracts
+fenced or unfenced code, optionally repairs small-model syntax, memoises reads
+across retries, buffers irreversible writes until a clean `answer(...)`, and
+returns a short line-pointing frame. Optional provenance typing rejects answers
+whose values come from the wrong tool fields. `WeaveTool` is unchanged.
+`loom.as_tool()` shares the memo and store buffer with a normal `WeaveTool` for
+hosts that keep a JSON schema. Bench: `clean` / `clean2` / `clean3` suites,
+`loom*` modes in `bench/v4`, Ollama provider, offline oracle, docs in
+`docs/loom.md`. See that doc for how to reproduce with local models; do not
+treat research-night numbers as shipped claims until re-run into `bench/results/`.
+
 Declared error convention: `weave.declare(error_key="error")`, `Engine.tool(error_key=...)`,
 `Engine.declare(error_key=...)` and Rust `ToolSpec::with_error_key`. For tools that report failure as a
 value (`{"error": "..."}`) instead of raising, a dict result with that key (and a value other than `None`)
