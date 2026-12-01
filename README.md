@@ -128,6 +128,24 @@ Round 9 used `WeaveTool(compact=True)`; rounds 10–11 added `write_gate="choice
 Use Weave for fan-out (the same lookup over many items), chains of dependent lookups, and filtering results before
 the model sees them. Skip it when each step waits for a person, or when a small model must think after every result.
 
+## Loom (plain-text code channel)
+
+Small and open-weight models often mangle a whole script when it has to sit inside a JSON tool argument
+(one-line collapse, cut off at quotes, or a tool call that never finishes). **Loom** (`weave.Loom`) asks the
+model to write ordinary Python in its reply instead, runs it on the same Weave runtime, caches reads across
+retries, and commits buffered writes only when the script finishes cleanly. `WeaveTool` is unchanged.
+
+```python
+loom = weave.Loom([get_stock, send_message])
+result = loom.solve(task, complete=my_complete)  # complete(messages) -> (text, usage)
+```
+
+The plain-text channel is the main measured win on small open models; Loom3.1c
+(opt-in: shape check, typed budget, lineage hints, unique-candidate coerce, sandbox
+name hints) is the first locked-set gain over that harness. On CLEAN4 (local Ollama):
+`loom4c` **21/21** on Qwen2.5 7B / Llama3.1 8B / Gemma3 12B
+([results](bench/results/loom/pro-clean4)). How to reproduce: [docs/loom.md](docs/loom.md).
+
 ## How it compares
 
 Letting the model write code instead of one JSON call at a time is not new, and Weave builds on that work.
@@ -141,11 +159,13 @@ What's different is where the code runs and what you know before it does.
 | [Anthropic programmatic tool calling](https://www.anthropic.com/research/advanced-tool-use) | Python | Anthropic's code execution container | if the code uses async | the code |
 | [OpenAI programmatic tool calling](https://developers.openai.com/api/docs/guides/tools-programmatic-tool-calling) | JavaScript | OpenAI's hosted V8 | if the code uses promises | the code (their docs suggest direct calls for writes) |
 | [Cloudflare Code Mode](https://blog.cloudflare.com/code-mode/) | TypeScript | a V8 isolate on Workers | if the code uses promises | the code |
-| **Weave** | a Python subset | a Rust runtime in your process | automatic, from data flow and declared effects | tool names, arguments, schemas and declared result keys checked, plus a plan of every call and write you can approve |
+| **Weave** (`WeaveTool`) | a Python subset, as a JSON tool arg | a Rust runtime in your process | automatic, from data flow and declared effects | tool names, arguments, schemas and declared result keys checked, plus a plan of every call and write you can approve |
+| **Loom** (`weave.Loom`) | the same subset, as plain text in the reply | same runtime + read memo + write store buffer | same as Weave | same checks; writes commit only on a clean finish |
 
 When to pick something else: the hosted options need no runtime on your side, and full Python can import
 libraries, which Weave's subset can't. And if a small model has to think after every single result, plain
-function calling can do better (that's our GPT-5.4 mini loss above).
+function calling can do better (that's our GPT-5.4 mini loss above). If the failure mode is *formatting*
+the script into JSON, try Loom before giving up on scripting.
 
 ## Install
 

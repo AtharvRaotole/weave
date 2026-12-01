@@ -1,0 +1,165 @@
+{
+  "protocol": "weave-benchmark-protocol-v4",
+  "kind": "live",
+  "started_utc": "2026-12-01T04:11:43Z",
+  "source_commit": "6cfbabaa94b205a7e14e2e1245c93e3d04a90fdc",
+  "source_dirty": false,
+  "weave_version": "1.3.0",
+  "python": "3.12.3",
+  "provider": "ollama",
+  "model": "qwen2.5:1.5b",
+  "effort": null,
+  "temperature": 0.0,
+  "max_tokens": 1200,
+  "suite": "clean",
+  "manifest": {
+    "suite": "clean",
+    "tasks": [
+      {
+        "id": "fanout_sum-n12-s901",
+        "family": "fanout_sum",
+        "size": 12,
+        "fingerprint": "3dabbd5ab4d53a13"
+      },
+      {
+        "id": "partial_failure-n10-s901",
+        "family": "partial_failure",
+        "size": 10,
+        "fingerprint": "6977d83c79604995"
+      },
+      {
+        "id": "order_value-n6-s901",
+        "family": "order_value",
+        "size": 6,
+        "fingerprint": "b4ac68d6f07b3091"
+      },
+      {
+        "id": "chain-n5-s901",
+        "family": "chain",
+        "size": 5,
+        "fingerprint": "d05e88a40c9191b0"
+      },
+      {
+        "id": "triage-n10-s901",
+        "family": "triage",
+        "size": 10,
+        "fingerprint": "a95f6e1771d93087"
+      },
+      {
+        "id": "notify_gold-n12-s901",
+        "family": "notify_gold",
+        "size": 12,
+        "fingerprint": "1fd51741cdf63fcb"
+      },
+      {
+        "id": "top_customer-n10-s901",
+        "family": "top_customer",
+        "size": 10,
+        "fingerprint": "948303410b961a21"
+      },
+      {
+        "id": "fanout_sum-n12-s902",
+        "family": "fanout_sum",
+        "size": 12,
+        "fingerprint": "9db1be5214292c24"
+      },
+      {
+        "id": "partial_failure-n10-s902",
+        "family": "partial_failure",
+        "size": 10,
+        "fingerprint": "57d66392dcc3e54c"
+      },
+      {
+        "id": "order_value-n6-s902",
+        "family": "order_value",
+        "size": 6,
+        "fingerprint": "f76252936d5ca54b"
+      },
+      {
+        "id": "chain-n5-s902",
+        "family": "chain",
+        "size": 5,
+        "fingerprint": "74a11e8820f18e27"
+      },
+      {
+        "id": "triage-n10-s902",
+        "family": "triage",
+        "size": 10,
+        "fingerprint": "4b17d48de92600f2"
+      },
+      {
+        "id": "notify_gold-n12-s902",
+        "family": "notify_gold",
+        "size": 12,
+        "fingerprint": "407137c25168dab0"
+      },
+      {
+        "id": "top_customer-n10-s902",
+        "family": "top_customer",
+        "size": 10,
+        "fingerprint": "16c2bda6682d2954"
+      },
+      {
+        "id": "fanout_sum-n12-s903",
+        "family": "fanout_sum",
+        "size": 12,
+        "fingerprint": "e47e230d41a353c5"
+      },
+      {
+        "id": "partial_failure-n10-s903",
+        "family": "partial_failure",
+        "size": 10,
+        "fingerprint": "18872ba1c91c26c8"
+      },
+      {
+        "id": "order_value-n6-s903",
+        "family": "order_value",
+        "size": 6,
+        "fingerprint": "3fc28b5ee5e973ba"
+      },
+      {
+        "id": "chain-n5-s903",
+        "family": "chain",
+        "size": 5,
+        "fingerprint": "d7a7b2e83a122cc1"
+      },
+      {
+        "id": "triage-n10-s903",
+        "family": "triage",
+        "size": 10,
+        "fingerprint": "ce15e9c5aa3ce194"
+      },
+      {
+        "id": "notify_gold-n12-s903",
+        "family": "notify_gold",
+        "size": 12,
+        "fingerprint": "fe2dccad56ba45e4"
+      },
+      {
+        "id": "top_customer-n10-s903",
+        "family": "top_customer",
+        "size": 10,
+        "fingerprint": "b8ea6eb52ff780dc"
+      }
+    ],
+    "hash": "7d659f4b16950a3a"
+  },
+  "task_subset": null,
+  "modes": [
+    "loom",
+    "native",
+    "weave"
+  ],
+  "repeats": 1,
+  "latency_ms": [
+    0.0
+  ],
+  "concurrency_cap": 8,
+  "max_turns": 16,
+  "system_prompt": "You are an operations agent with access to tools. Use them to complete the user's task; tool results are authoritative. When the task is complete, reply with only the final answer in the requested format and no other text.",
+  "planned_trials": 63,
+  "workers": 1,
+  "min_interval_s": 0.0,
+  "token_budget": 3000000,
+  "seed": 2026
+}

@@ -34,6 +34,15 @@ ROOT = Path(__file__).resolve().parents[2]
 DEV_SUITES = ("dev", "real_dev", "real_dev_git")  # tuning allowed; every other suite must be pre-registered
 
 
+def safe_model_slug(name: str) -> str:
+    """Filesystem-safe fragment of a model id for result directory names.
+
+    Ollama uses `:` (``qwen2.5:1.5b``) and some hosts use `/`; both are illegal in
+    Windows paths and break ``actions/checkout`` on windows-latest.
+    """
+    return name.replace("/", "_").replace(":", "_")
+
+
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
@@ -68,6 +77,16 @@ def summarize(rows, seed=0):
                 "turns": stats.paired(pair_rows, lambda r: r["turns"], seed + 2),
                 "pass_mcnemar": stats.mcnemar_exact(pair_rows),
             }
+        if {"loom", "native"} <= set(modes):
+            pair_rows = [r for r in g if r["mode"] in ("loom", "native")]
+            # Reuse the weave/native pairing helpers by renaming modes for the stats functions.
+            renamed = [{**r, "mode": "weave" if r["mode"] == "loom" else r["mode"]} for r in pair_rows]
+            out[key]["paired_loom_native"] = {
+                "wall_s": stats.paired(renamed, lambda r: r["wall_s"], seed),
+                "total_tokens": stats.paired(renamed, lambda r: r["total_tokens"], seed + 1),
+                "turns": stats.paired(renamed, lambda r: r["turns"], seed + 2),
+                "pass_mcnemar": stats.mcnemar_exact(renamed),
+            }
         out[key]["by_family"] = {
             fam: {m: stats.describe([r for r in g if r["family"] == fam and r["mode"] == m], seed) for m in modes}
             for fam in sorted({r["family"] for r in g})
@@ -86,7 +105,9 @@ def main(argv=None):
     ap.add_argument("--max-tokens", type=int, default=4096)
     ap.add_argument("--suite", choices=sorted(SUITES), default="dev")
     ap.add_argument("--tasks", help="comma-separated task ids (subset)")
-    ap.add_argument("--modes", default="weave,native", help="weave,native[,weave_nopipe,weave_nofp,weave_ptc,native_noptc,weave_compact]")
+    ap.add_argument("--modes", default="weave,native",
+                    help="weave,native[,weave_nopipe,weave_nofp,weave_ptc,native_noptc,weave_compact,"
+                         "loom,loom_bare,loom_norepair,loom_nofold,loom_nobuffer,loom_noground,loom_noprovenance]")
     ap.add_argument("--repeats", type=int, default=3)
     ap.add_argument("--latency-ms", default="200", help="comma-separated per-call latency means")
     ap.add_argument("--workers", type=int, default=4, help="trials in flight")
@@ -113,8 +134,12 @@ def main(argv=None):
             raise SystemExit("refusing: commit first so results pin a clean source commit")
         if args.suite not in DEV_SUITES:
             prereg = ROOT / "docs/paper/preregistration.md"
-            if not prereg.exists() or manifest(args.suite)["hash"] not in prereg.read_text():
-                raise SystemExit(f"refusing: {args.suite} manifest hash is not in docs/paper/preregistration.md")
+            loom_doc = ROOT / "docs/loom.md"
+            text = (prereg.read_text() if prereg.exists() else "") + (loom_doc.read_text() if loom_doc.exists() else "")
+            if manifest(args.suite)["hash"] not in text:
+                raise SystemExit(
+                    f"refusing: {args.suite} manifest hash is not in docs/paper/preregistration.md or docs/loom.md"
+                )
     tasks = SUITES[args.suite]
     if args.tasks:
         want = args.tasks.split(",")
@@ -127,7 +152,7 @@ def main(argv=None):
 
     name = args.model or "oracle"
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    out = args.out / f"{stamp}-{args.suite}-{args.provider if not args.mock else 'mock'}-{name.replace('/', '_')}{args.tag}"
+    out = args.out / f"{stamp}-{args.suite}-{args.provider if not args.mock else 'mock'}-{safe_model_slug(name)}{args.tag}"
     out.mkdir(parents=True, exist_ok=False)
     import weave
 
@@ -149,7 +174,8 @@ def main(argv=None):
     def client_for(task, mode):
         if args.mock:
             from .mock import OracleClient
-            return OracleClient(task, "native" if mode == "native" else "weave")
+            arm = "native" if mode == "native" else ("loom" if mode.startswith("loom") else "weave")
+            return OracleClient(task, arm)
         from .providers import ChatClient
         return ChatClient(args.provider, args.model, live=True, reasoning_effort=args.effort,
                           temperature=args.temperature, max_tokens=args.max_tokens,
@@ -170,11 +196,18 @@ def main(argv=None):
                 in_flight[0] -= 1
 
     def _go(i, task, mode, rep, lat):
-        real_mode = "weave" if mode.startswith("weave") else "native"
-        ptc = {"weave_ptc": True, "native_noptc": False}.get(mode)  # round-5 parallel_tool_calls ablation arms
-        row = trial(task, real_mode, client_for(task, mode), latency_ms=lat, repeat=rep,
-                    pipeline_loops=(mode != "weave_nopipe"), footprints=(mode != "weave_nofp"), seed=hash((task.id, rep, lat)) & 0xFFFF,
-                    parallel_tool_calls=ptc, compact=(mode == "weave_compact"))
+        client = client_for(task, mode)
+        if mode.startswith("loom"):
+            from .loom_arm import trial as loom_trial
+            row = loom_trial(task, client, variant=mode, latency_ms=lat, repeat=rep,
+                             seed=hash((task.id, rep, lat)) & 0xFFFF)
+        else:
+            real_mode = "weave" if mode.startswith("weave") else "native"
+            ptc = {"weave_ptc": True, "native_noptc": False}.get(mode)  # round-5 parallel_tool_calls ablation arms
+            row = trial(task, real_mode, client, latency_ms=lat, repeat=rep,
+                        pipeline_loops=(mode != "weave_nopipe"), footprints=(mode != "weave_nofp"),
+                        seed=hash((task.id, rep, lat)) & 0xFFFF,
+                        parallel_tool_calls=ptc, compact=(mode == "weave_compact"))
         row["mode"] = mode
         row["schedule_index"] = i
         with lock:

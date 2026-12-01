@@ -27,7 +27,7 @@ source text ──parse.rs──▶ AST (ast.rs) ──check.rs──▶ diagnos
 | `crates/weave-py` | PyO3 bindings (`weave._native`), Python tool calls, worker pool bridge |
 | `crates/weave-mcp` | stdio MCP server that exposes one script tool and proxies other stdio MCP servers |
 | `crates/weave-cli` | `weave check / run / replay` |
-| `python/weave` | Python package: `Engine`, `WeaveTool` (agent tool), `declare`, workers, CLI |
+| `python/weave` | Python package: `Engine`, `WeaveTool` (agent tool), `Loom` (plain-text channel), `declare`, workers, CLI |
 | `bench/v4` | the pre-registered benchmark harness (see [benchmarks.md](benchmarks.md)) |
 
 ## Execution model (`exec.rs`)
@@ -62,6 +62,13 @@ run's timing differed.
 `WeaveTool` renders the rules and a typed function listing, checks and runs scripts, echoes a final bare expression,
 and turns every failure into text the model can repair from. `handle_many` runs the read-only scripts of one model
 turn concurrently.
+
+## Loom (`python/weave/loom.py`)
+
+`Loom` is an opt-in layer for hosts where putting a whole script inside a JSON tool argument is unreliable (small /
+open models). The model writes plain-text code; Loom extracts it, runs it on the same `Engine`, memoises reads,
+buffers writes until a clean `answer()`, and folds the next prompt to task + last script + a precise frame. See
+[loom.md](loom.md).
 
 ## Where to start reading
 

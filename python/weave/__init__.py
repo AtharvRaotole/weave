@@ -3,6 +3,7 @@
 from weave._native import CancelToken, Engine, Run, Session, Speculation, declare
 from weave.agent_tool import WeaveTool
 from weave.errors import ToolError
+from weave.loom import Loom, LoomResult, extract_code, repair
 from weave.workers import WorkerLimits
 
 try:
@@ -15,6 +16,8 @@ except PackageNotFoundError:  # running from a source tree without an install
 __all__ = [
     "CancelToken",
     "Engine",
+    "Loom",
+    "LoomResult",
     "Run",
     "Session",
     "Speculation",
@@ -23,4 +26,6 @@ __all__ = [
     "WorkerLimits",
     "__version__",
     "declare",
+    "extract_code",
+    "repair",
 ]

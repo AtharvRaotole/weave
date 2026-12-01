@@ -24,6 +24,7 @@ See [benchmarks](benchmarks.md) for what has and has not been measured.
 | You have | Use | Status in 1.0 |
 | --- | --- | --- |
 | A Python app calling any function-calling model API (OpenAI Chat Completions or Responses, or anything that takes a JSON-schema tool) | `weave.WeaveTool` | Supported |
+| Small / open models that mangle code-in-JSON (Ollama, etc.) | `weave.Loom` (plain-text code channel) | Supported; see [loom.md](loom.md) |
 | The OpenAI Agents SDK | `WeaveTool.agents_tool()` (`pip install openai-agents`) | Supported; tested in CI |
 | An MCP client (any client that launches stdio servers, e.g. desktop chat apps and IDEs) | the `weave-mcp` binary, optionally proxying your other stdio MCP servers | Supported, stdio only |
 | A script you want to run, check or replay from a shell | the `weave` CLI | Supported |

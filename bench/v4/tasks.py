@@ -238,8 +238,19 @@ CONFIRM3 = tuple([make(t.family, t.size, t.seed + 300, "confirm3") for t in HELD
                  + [make(f, n, s, "confirm3") for f, n, s in [("triage", 10, 403), ("triage", 24, 404),
                                                                 ("notify_gold", 16, 403)]])
 
+# CLEAN / CLEAN2 / CLEAN3 / CLEAN4: Loom evaluation suites. Hashes frozen before the
+# overnight research runs (see docs/loom.md). Seeds 901+ never overlap earlier suites.
+_CLEAN_SIZES = {"fanout_sum": 12, "partial_failure": 10, "order_value": 6, "chain": 5,
+                "triage": 10, "notify_gold": 12, "top_customer": 10}
+CLEAN = tuple(make(f, n, s, "clean") for s in (901, 902, 903) for f, n in _CLEAN_SIZES.items())
+CLEAN2 = tuple(make(f, n, s, "clean2") for s in (911, 912, 913) for f, n in _CLEAN_SIZES.items())
+_CLEAN3_SIZES = {k: v * 2 for k, v in _CLEAN_SIZES.items()}
+CLEAN3 = tuple(make(f, n, s, "clean3") for s in (921, 922, 923) for f, n in _CLEAN3_SIZES.items())
+# CLEAN4: locked set for Loom3.1c (seeds 931–933, same doubled sizes as CLEAN3).
+CLEAN4 = tuple(make(f, n, s, "clean4") for s in (931, 932, 933) for f, n in _CLEAN3_SIZES.items())
+
 SUITES = {"dev": DEV, "held_out": HELD_OUT, "scaling": SCALING, "confirm": CONFIRM, "confirm2": CONFIRM2,
-          "confirm3": CONFIRM3}
+          "confirm3": CONFIRM3, "clean": CLEAN, "clean2": CLEAN2, "clean3": CLEAN3, "clean4": CLEAN4}
 
 
 def manifest(suite):

@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+Loom: plain-text code channel for Weave scripts (`weave.Loom`). The model writes a
+script in its reply instead of inside a JSON tool-call argument; Loom extracts
+fenced or unfenced code, optionally repairs small-model syntax, memoises reads
+across retries, buffers irreversible writes until a clean `answer(...)`, and
+returns a short line-pointing frame. Optional provenance typing rejects answers
+whose values come from the wrong tool fields. `WeaveTool` is unchanged.
+`loom.as_tool()` shares the memo and store buffer with a normal `WeaveTool` for
+hosts that keep a JSON schema.
+
+Loom3.1c (opt-in, defaults unchanged): answer shape check, typed-fact budget of
+2, lineage hints quoting the script's last matching read, type-directed coercion
+when exactly one candidate exists, and sandbox name hints (e.g. `Counter` → dict
+idiom). Bench arm `loom4c`; frozen suite `clean4` (seeds 931–933, hash
+`7ec26e1164794015`). On the locked CLEAN4 set (local Ollama): `loom4c` scored
+21/21 on Qwen2.5 7B, Llama3.1 8B and Gemma3 12B; Loom3 was 19/18/19 and the bare
+plain-text harness 16/18/17 (`bench/results/loom/pro-clean4`). CLEAN3 (11 open
+models) shows the plain-text channel as the main win — bare ties Loom on most
+models, native tool calling near 0; Gemma3 native/weave are HTTP 400 and are not
+scored as 0 (`bench/results/loom/pro-clean3`). No frontier runs yet. Docs:
+`docs/loom.md`.
+
 Declared error convention: `weave.declare(error_key="error")`, `Engine.tool(error_key=...)`,
 `Engine.declare(error_key=...)` and Rust `ToolSpec::with_error_key`. For tools that report failure as a
 value (`{"error": "..."}`) instead of raising, a dict result with that key (and a value other than `None`)
