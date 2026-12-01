@@ -143,6 +143,12 @@ def weave_script(task):
     raise ValueError(f)
 
 
+def loom_script(task):
+    """Weave oracle script with a final ``answer(...)`` so Loom can retire in one turn."""
+    src = weave_script(task)
+    return re.sub(r"print\((.*)\)\s*$", r"answer(\1)", src.rstrip() + "\n", count=1, flags=re.M)
+
+
 class OracleClient:
     provider = "mock"
 
@@ -156,6 +162,11 @@ class OracleClient:
     def complete(self, messages, tools):
         self.n += 1
         usage = {"input": 0, "output": 0, "cached": 0, "reasoning": 0}
+        if self.mode.startswith("loom"):
+            if self.n == 1:
+                src = loom_script(self.task)
+                return {"content": f"```python\n{src}```"}, usage, [{}]
+            return {"content": messages[-1]["content"].strip()}, usage, [{}]
         if self.mode != "native":
             if self.n == 1:
                 src = weave_script(self.task)

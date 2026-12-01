@@ -28,6 +28,13 @@ class Suites(unittest.TestCase):
         self.assertEqual(manifest("held_out")["hash"], manifest("held_out")["hash"])
         families_dev = {t.family for t in SUITES["dev"]}
         self.assertIn("notify_gold", {t.family for t in SUITES["held_out"]} - families_dev)
+        # Loom CLEAN suites: hashes frozen before any Loom arm ran on them.
+        self.assertEqual(manifest("clean")["hash"], "7d659f4b16950a3a")
+        self.assertEqual(manifest("clean2")["hash"], "33858eb798b0eeda")
+        self.assertEqual(manifest("clean3")["hash"], "58db57313f76f04a")
+        self.assertEqual(len(SUITES["clean"]), 21)
+        clean_fps = {t.fingerprint() for t in SUITES["clean"]}
+        self.assertFalse(clean_fps & (dev | held))
 
     def test_suites_do_not_depend_on_the_hash_seed(self):
         import subprocess
@@ -44,6 +51,18 @@ class Suites(unittest.TestCase):
                 for mode in ("weave", "native"):
                     row = trial(task, mode, OracleClient(task, mode), latency_ms=0)
                     self.assertTrue(row["passed"], (task.id, mode, row["status"], row["error_detail"]))
+
+    def test_loom_oracle_passes_sim_dev_and_clean(self):
+        from bench.v4.loom_arm import trial as loom_trial
+
+        for suite_name in ("dev", "clean"):
+            for task in SUITES[suite_name]:
+                if task.backend != "sim":
+                    continue
+                row = loom_trial(task, OracleClient(task, "loom"), variant="loom", latency_ms=0)
+                self.assertTrue(row["passed"], (task.id, row["status"], row["error_detail"], row.get("answer")))
+                bare = loom_trial(task, OracleClient(task, "loom"), variant="loom_bare", latency_ms=0)
+                self.assertTrue(bare["passed"], (task.id, "loom_bare", bare["status"], bare["error_detail"]))
 
     def test_wrong_writes_fail_grading(self):
         task = next(t for t in SUITES["dev"] if t.family == "triage")

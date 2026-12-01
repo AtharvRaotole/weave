@@ -24,6 +24,9 @@ PROVIDERS = {
     "nvidia": {"base": "https://integrate.api.nvidia.com/v1", "env": "GLM_API_KEY"},
     # GLM direct (Zhipu / Z.ai) if such a key is supplied.
     "zai": {"base": "https://api.z.ai/api/paas/v4", "env": "ZAI_API_KEY"},
+    # Local Ollama (OpenAI-compatible). Set OLLAMA_KEY to any non-empty value (e.g. "ollama").
+    # Override the base with OLLAMA_BASE (default http://127.0.0.1:11434/v1).
+    "ollama": {"base": "http://127.0.0.1:11434/v1", "env": "OLLAMA_KEY"},
 }
 
 
@@ -68,7 +71,8 @@ class ChatClient:
         self._key = os.environ.get(spec["env"])
         if not self._key:
             raise ValueError(f"{spec['env']} is not set")
-        self.provider, self.model, self.base = provider, model, spec["base"]
+        base = os.environ.get("OLLAMA_BASE", spec["base"]) if provider == "ollama" else spec["base"]
+        self.provider, self.model, self.base = provider, model, base.rstrip("/")
         self.reasoning_effort, self.temperature, self.max_tokens = reasoning_effort, temperature, max_tokens
         self.timeout_s, self.retries, self.request_cap = timeout_s, retries, request_cap
         self.sent = 0
