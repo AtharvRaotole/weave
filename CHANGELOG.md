@@ -13,7 +13,7 @@ hosts that keep a JSON schema. Bench: `clean` / `clean2` / `clean3` suites,
 `loom*` modes in `bench/v4`, Ollama provider, offline oracle, docs in
 `docs/loom.md`. Measured on the frozen `clean` suite with local Ollama
 `qwen2.5:1.5b` (CPU, temperature 0): Loom 8/21, native 0/21, WeaveTool 0/21
-(`bench/results/loom/20261201T041143Z-clean-ollama-qwen2.5:1.5b`).
+(`bench/results/loom/20261201T041143Z-clean-ollama-qwen2.5_1.5b`).
 
 Declared error convention: `weave.declare(error_key="error")`, `Engine.tool(error_key=...)`,
 `Engine.declare(error_key=...)` and Rust `ToolSpec::with_error_key`. For tools that report failure as a

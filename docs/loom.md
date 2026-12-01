@@ -106,7 +106,7 @@ under `bench/results/`. Cite the run directory.
 
 ## Measured in this tree (CPU Ollama)
 
-Run directory: `bench/results/loom/20261201T041143Z-clean-ollama-qwen2.5:1.5b`
+Run directory: `bench/results/loom/20261201T041143Z-clean-ollama-qwen2.5_1.5b`
 (commit `6cfbaba`, suite `clean` hash `7d659f4b16950a3a`, temperature 0, max_tokens 1200,
 latency 0, one repeat, local Ollama `qwen2.5:1.5b` on CPU).
 

@@ -131,6 +131,14 @@ class Runner(unittest.TestCase):
             self.assertTrue(all(r["passed"] for r in rows))
             self.assertTrue(summary)
 
+    def test_output_dir_sanitizes_ollama_model_colons(self):
+        # Windows forbids `:` in paths; Ollama model ids use them (qwen2.5:1.5b).
+        from bench.v4.run import safe_model_slug
+
+        self.assertEqual(safe_model_slug("qwen2.5:1.5b"), "qwen2.5_1.5b")
+        self.assertEqual(safe_model_slug("org/model:tag"), "org_model_tag")
+        self.assertNotIn(":", safe_model_slug("a:b/c"))
+
     def test_footprints_close_the_write_loop_gap(self):
         # The oracle's triage script reads every ticket and closes some in one
         # loop. With declared footprints the reads of other tickets no longer

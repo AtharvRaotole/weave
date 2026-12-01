@@ -34,6 +34,15 @@ ROOT = Path(__file__).resolve().parents[2]
 DEV_SUITES = ("dev", "real_dev", "real_dev_git")  # tuning allowed; every other suite must be pre-registered
 
 
+def safe_model_slug(name: str) -> str:
+    """Filesystem-safe fragment of a model id for result directory names.
+
+    Ollama uses `:` (``qwen2.5:1.5b``) and some hosts use `/`; both are illegal in
+    Windows paths and break ``actions/checkout`` on windows-latest.
+    """
+    return name.replace("/", "_").replace(":", "_")
+
+
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
 
@@ -143,7 +152,7 @@ def main(argv=None):
 
     name = args.model or "oracle"
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    out = args.out / f"{stamp}-{args.suite}-{args.provider if not args.mock else 'mock'}-{name.replace('/', '_')}{args.tag}"
+    out = args.out / f"{stamp}-{args.suite}-{args.provider if not args.mock else 'mock'}-{safe_model_slug(name)}{args.tag}"
     out.mkdir(parents=True, exist_ok=False)
     import weave
 
