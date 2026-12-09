@@ -63,7 +63,7 @@ def test_anthropic_tool_definition_and_tool_result():
     assert tool.handle_anthropic(block) == {
         "type": "tool_result",
         "tool_use_id": "toolu_123",
-        "content": "ANTHROPIC\\n",
+        "content": "ANTHROPIC\n",
     }
 
     sdk_block = SimpleNamespace(
@@ -71,7 +71,7 @@ def test_anthropic_tool_definition_and_tool_result():
         name="run_weave",
         input={"source": 'print(get_user("sdk")["id"])'},
     )
-    assert tool.handle_anthropic(sdk_block)["content"] == "sdk\\n"
+    assert tool.handle_anthropic(sdk_block)["content"] == "sdk\n"
 
 
 def test_anthropic_tool_errors_are_reported_to_the_model():

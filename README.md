@@ -190,6 +190,7 @@ No API key? `python examples/demo.py`, `python examples/quickstart.py` and `pyth
 |---|---|
 | OpenAI Chat Completions / Responses | `tool.chat_tool()`, `tool.responses_tool()` |
 | OpenAI Agents SDK | `Agent(tools=[tool.agents_tool()])` |
+| Anthropic Messages API | `tool.anthropic_tool()` and `tool.handle_anthropic(block)` |
 | LangChain / LangGraph | `tool.langchain_tool()` |
 | Claude Desktop, Cursor, VS Code, Claude Code | `weave mcp-config --client claude --config tools.json --write` (or `cursor`, `vscode`, `claude-code`) |
 | Rust hosts, the `weave` CLI | [runtime reference](https://github.com/AtharvRaotole/weave/blob/main/docs/runtime.html), [CLI](https://github.com/AtharvRaotole/weave/blob/main/docs/cli.html) |

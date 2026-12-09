@@ -122,13 +122,13 @@ tools = [tool.chat_tool()]          # OpenAI Chat Completions
 
 # For each Anthropic tool_use block in response.content, append the assistant
 # response first, then send the returned tool_result block in a user message:
- messages.append({"role": "assistant", "content": response.content})
+messages.append({"role": "assistant", "content": response.content})
 tool_results = [
     tool.handle_anthropic(block)
     for block in response.content
     if block.type == "tool_use"
 ]
- messages.append({"role": "user", "content": tool_results})
+messages.append({"role": "user", "content": tool_results})
 
 # In your loop, for each tool call the model returns:
 messages.append(tool.handle(call))  # runs the script, returns printed output or a repairable error
