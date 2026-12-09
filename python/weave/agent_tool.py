@@ -12,6 +12,7 @@ parallel, control flow runs locally, and the model sees one result.
     items.append(tool.handle(function_call_item)) # -> function_call_output
 
     agent = Agent(..., tools=[tool.agents_tool()])  # OpenAI Agents SDK, optional
+    client.messages.create(..., tools=[tool.anthropic_tool()])  # Anthropic Messages API
 """
 
 from __future__ import annotations
@@ -671,6 +672,10 @@ class WeaveTool:
         """Tool definition for the Responses API."""
         return {"type": "function", "name": self.name, "description": self.description, "parameters": self.parameters, "strict": True}
 
+    def anthropic_tool(self) -> dict:
+        """Tool definition for the Anthropic Messages API."""
+        return {"name": self.name, "description": self.description, "input_schema": self.parameters}
+
     # ---- running ----------------------------------------------------------
     def note_shown(self, text: str) -> None:
         """Tell the write gate about text the model has seen outside this tool (e.g. the user's message)."""
@@ -853,6 +858,31 @@ class WeaveTool:
             return {"role": "tool", "tool_call_id": get(call, "id"), "content": output}
         output = self._run_arguments(get(call, "arguments") or "{}")
         return {"type": "function_call_output", "call_id": get(call, "call_id"), "output": output}
+
+    def handle_anthropic(self, tool_use: Any) -> dict:
+        """Run an Anthropic Messages API tool_use block and return its tool_result.
+
+        Accepts a dict or SDK content-block object. The Anthropic SDK remains optional;
+        only the block's id, name and input fields are used.
+        """
+        get = (lambda obj, key: obj.get(key)) if isinstance(tool_use, dict) else (lambda obj, key: getattr(obj, key, None))
+        tool_use_id = get(tool_use, "id")
+        if not isinstance(tool_use_id, str) or not tool_use_id:
+            raise ValueError("Anthropic tool_use block must include a non-empty id")
+
+        name = get(tool_use, "name")
+        arguments = get(tool_use, "input")
+        if name != self.name:
+            output = f"error: expected tool {self.name!r}, got {name!r}"
+        elif not isinstance(arguments, dict):
+            output = "error: Anthropic tool input must be an object"
+        else:
+            output = self.run(arguments.get("source"))
+
+        result = {"type": "tool_result", "tool_use_id": tool_use_id, "content": output}
+        if output.startswith("error:"):
+            result["is_error"] = True
+        return result
 
     def _run_arguments(self, arguments: str, _cancel: dict | None = None) -> str:
         try:

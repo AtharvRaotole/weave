@@ -115,15 +115,30 @@ unless you mark them `retry_safe`. Effects are declarations, not permissions.
 ```python
 tool = weave.WeaveTool([list_orders, order_total], worker_pool=2)
 
-tools = [tool.chat_tool()]          # Chat Completions
-# tools = [tool.responses_tool()]   # Responses API
+tools = [tool.chat_tool()]          # OpenAI Chat Completions
+# tools = [tool.responses_tool()]   # OpenAI Responses API
 # Agent(..., tools=[tool.agents_tool()])  # OpenAI Agents SDK
+# tools = [tool.anthropic_tool()]   # Anthropic Messages API
+
+# For each Anthropic tool_use block in response.content, append the assistant
+# response first, then send the returned tool_result block in a user message:
+messages.append({"role": "assistant", "content": response.content})
+tool_results = [
+    tool.handle_anthropic(block)
+    for block in response.content
+    if block.type == "tool_use"
+]
+messages.append({"role": "user", "content": tool_results})
 
 # In your loop, for each tool call the model returns:
 messages.append(tool.handle(call))  # runs the script, returns printed output or a repairable error
 # Or, for all the calls of one model turn at once (read-only scripts run concurrently):
 messages.extend(tool.handle_many(calls))
 ```
+
+The Anthropic adapter uses the same JSON schema and execution path; it accepts
+SDK content-block objects or plain dictionaries and does not require the
+optional anthropic package just to define or handle a tool call.
 
 A script's last bare expression is printed, as in a REPL, so `get_customer(cid)` on its own line shows its
 value.

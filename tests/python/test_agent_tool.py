@@ -45,6 +45,70 @@ def test_definitions_describe_functions_and_rules():
     assert resp["name"] == "run_weave" and resp["strict"] is True
 
 
+def test_anthropic_tool_definition_and_tool_result():
+    tool = make()
+    definition = tool.anthropic_tool()
+    assert definition == {
+        "name": "run_weave",
+        "description": tool.description,
+        "input_schema": tool.parameters,
+    }
+
+    block = {
+        "type": "tool_use",
+        "id": "toolu_123",
+        "name": "run_weave",
+        "input": {"source": 'print(get_user("anthropic")["name"])'},
+    }
+    assert tool.handle_anthropic(block) == {
+        "type": "tool_result",
+        "tool_use_id": "toolu_123",
+        "content": "ANTHROPIC\n",
+    }
+
+    sdk_block = SimpleNamespace(
+        id="toolu_sdk",
+        name="run_weave",
+        input={"source": 'print(get_user("sdk")["id"])'},
+    )
+    assert tool.handle_anthropic(sdk_block)["content"] == "sdk\n"
+
+
+def test_anthropic_tool_errors_are_reported_to_the_model():
+    tool = make()
+    wrong_name = tool.handle_anthropic({
+        "id": "toolu_wrong",
+        "name": "not_run_weave",
+        "input": {"source": "print(1)"},
+    })
+    assert wrong_name["type"] == "tool_result"
+    assert wrong_name["tool_use_id"] == "toolu_wrong"
+    assert wrong_name["is_error"] is True
+    assert "expected tool 'run_weave'" in wrong_name["content"]
+
+    invalid_input = tool.handle_anthropic({
+        "id": "toolu_invalid",
+        "name": "run_weave",
+        "input": [],
+    })
+    assert invalid_input["is_error"] is True
+    assert "input must be an object" in invalid_input["content"]
+
+    invalid_source = tool.handle_anthropic({
+        "id": "toolu_source",
+        "name": "run_weave",
+        "input": {"source": None},
+    })
+    assert invalid_source["is_error"] is True
+    assert invalid_source["content"] == "error: source must be a string"
+
+    try:
+        tool.handle_anthropic({"name": "run_weave", "input": {"source": "print(1)"}})
+    except ValueError as exc:
+        assert "non-empty id" in str(exc)
+    else:
+        raise AssertionError("missing tool_use id accepted")
+
 def test_chat_tool_call_runs_in_parallel():
     tool = make()
     source = 'a = get_user("u1")\nb = get_user("u2")\nprint(a["name"], b["name"])\n'

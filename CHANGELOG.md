@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+Anthropic Messages API adapter: WeaveTool.anthropic_tool() exposes the tool JSON schema and handle_anthropic() converts tool_use blocks into tool_result blocks, including error signaling. The adapter has no mandatory Anthropic SDK dependency.
+
 Declared error convention: `weave.declare(error_key="error")`, `Engine.tool(error_key=...)`,
 `Engine.declare(error_key=...)` and Rust `ToolSpec::with_error_key`. For tools that report failure as a
 value (`{"error": "..."}`) instead of raising, a dict result with that key (and a value other than `None`)
