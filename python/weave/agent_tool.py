@@ -865,7 +865,7 @@ class WeaveTool:
         Accepts a dict or SDK content-block object. The Anthropic SDK remains optional;
         only the block's id, name and input fields are used.
         """
-        get = (lambda obj, key: obj.get(key)) if isinstance(tool_use, dict) else getattr
+        get = (lambda obj, key: obj.get(key)) if isinstance(tool_use, dict) else (lambda obj, key: getattr(obj, key, None))
         tool_use_id = get(tool_use, "id")
         if not isinstance(tool_use_id, str) or not tool_use_id:
             raise ValueError("Anthropic tool_use block must include a non-empty id")
