@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+Anthropic Messages API adapter: WeaveTool.anthropic_tool() exposes the tool JSON schema and handle_anthropic() converts tool_use blocks into tool_result blocks, including error signaling. The adapter has no mandatory Anthropic SDK dependency.
+
 - Build standard CPython 3.9–3.14 wheels on all five release targets. Native
   Linux, macOS and Windows builds run the isolation suite on 3.14.
 
