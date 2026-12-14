@@ -1,0 +1,346 @@
+{
+  "overall": {
+    "exact": {
+      "paths": 294,
+      "mean_max": 2.7083333333333335,
+      "max": 3,
+      "mean": 2.057823129251701,
+      "total_questions": 605,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        24,
+        0
+      ]
+    },
+    "variant_entropy": {
+      "paths": 294,
+      "mean_max": 2.7916666666666665,
+      "max": 3,
+      "mean": 2.1598639455782314,
+      "total_questions": 635,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        2,
+        22,
+        0
+      ]
+    },
+    "action_entropy": {
+      "paths": 294,
+      "mean_max": 2.7083333333333335,
+      "max": 3,
+      "mean": 2.098639455782313,
+      "total_questions": 617,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        24,
+        0
+      ]
+    },
+    "ec2": {
+      "paths": 294,
+      "mean_max": 2.7083333333333335,
+      "max": 3,
+      "mean": 2.0850340136054424,
+      "total_questions": 613,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        24,
+        0
+      ]
+    },
+    "every_field": {
+      "paths": 294,
+      "mean_max": 3.125,
+      "max": 4,
+      "mean": 3.142857142857143,
+      "total_questions": 924,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        7,
+        17,
+        0
+      ]
+    },
+    "majority": {
+      "paths": 294,
+      "mean_max": 0,
+      "max": 0,
+      "mean": 0,
+      "total_questions": 0,
+      "wrong": 153,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        0,
+        24
+      ]
+    }
+  },
+  "availability": {
+    "exact": {
+      "paths": 98,
+      "mean_max": 2.5,
+      "max": 3,
+      "mean": 1.7346938775510203,
+      "total_questions": 170,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        8,
+        0
+      ]
+    },
+    "variant_entropy": {
+      "paths": 98,
+      "mean_max": 2.625,
+      "max": 3,
+      "mean": 1.9183673469387754,
+      "total_questions": 188,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        1,
+        7,
+        0
+      ]
+    },
+    "action_entropy": {
+      "paths": 98,
+      "mean_max": 2.5,
+      "max": 3,
+      "mean": 1.7448979591836735,
+      "total_questions": 171,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        8,
+        0
+      ]
+    },
+    "ec2": {
+      "paths": 98,
+      "mean_max": 2.5,
+      "max": 3,
+      "mean": 1.7346938775510203,
+      "total_questions": 170,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        8,
+        0
+      ]
+    },
+    "every_field": {
+      "paths": 98,
+      "mean_max": 3.125,
+      "max": 4,
+      "mean": 3.142857142857143,
+      "total_questions": 308,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        3,
+        5,
+        0
+      ]
+    },
+    "majority": {
+      "paths": 98,
+      "mean_max": 0,
+      "max": 0,
+      "mean": 0,
+      "total_questions": 0,
+      "wrong": 29,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        0,
+        8
+      ]
+    }
+  },
+  "shortlist": {
+    "exact": {
+      "paths": 98,
+      "mean_max": 2.75,
+      "max": 3,
+      "mean": 1.969387755102041,
+      "total_questions": 193,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        8,
+        0
+      ]
+    },
+    "variant_entropy": {
+      "paths": 98,
+      "mean_max": 2.875,
+      "max": 3,
+      "mean": 2.0714285714285716,
+      "total_questions": 203,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        1,
+        7,
+        0
+      ]
+    },
+    "action_entropy": {
+      "paths": 98,
+      "mean_max": 2.75,
+      "max": 3,
+      "mean": 2.061224489795918,
+      "total_questions": 202,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        8,
+        0
+      ]
+    },
+    "ec2": {
+      "paths": 98,
+      "mean_max": 2.75,
+      "max": 3,
+      "mean": 2.0408163265306123,
+      "total_questions": 200,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        8,
+        0
+      ]
+    },
+    "every_field": {
+      "paths": 98,
+      "mean_max": 3.125,
+      "max": 4,
+      "mean": 3.142857142857143,
+      "total_questions": 308,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        2,
+        6,
+        0
+      ]
+    },
+    "majority": {
+      "paths": 98,
+      "mean_max": 0,
+      "max": 0,
+      "mean": 0,
+      "total_questions": 0,
+      "wrong": 34,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        0,
+        8
+      ]
+    }
+  },
+  "wishlist": {
+    "exact": {
+      "paths": 98,
+      "mean_max": 2.875,
+      "max": 3,
+      "mean": 2.4693877551020407,
+      "total_questions": 242,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        8,
+        0
+      ]
+    },
+    "variant_entropy": {
+      "paths": 98,
+      "mean_max": 2.875,
+      "max": 3,
+      "mean": 2.489795918367347,
+      "total_questions": 244,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        8,
+        0
+      ]
+    },
+    "action_entropy": {
+      "paths": 98,
+      "mean_max": 2.875,
+      "max": 3,
+      "mean": 2.489795918367347,
+      "total_questions": 244,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        8,
+        0
+      ]
+    },
+    "ec2": {
+      "paths": 98,
+      "mean_max": 2.875,
+      "max": 3,
+      "mean": 2.479591836734694,
+      "total_questions": 243,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        8,
+        0
+      ]
+    },
+    "every_field": {
+      "paths": 98,
+      "mean_max": 3.125,
+      "max": 4,
+      "mean": 3.142857142857143,
+      "total_questions": 308,
+      "wrong": 0,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        2,
+        6,
+        0
+      ]
+    },
+    "majority": {
+      "paths": 98,
+      "mean_max": 0,
+      "max": 0,
+      "mean": 0,
+      "total_questions": 0,
+      "wrong": 90,
+      "blocked": 0,
+      "exact_better_equal_worse": [
+        0,
+        0,
+        8
+      ]
+    }
+  }
+}
