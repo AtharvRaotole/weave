@@ -190,3 +190,74 @@ def test_weighted_optimum_against_exhaustive_tree_enumeration():
             costs.append(total)
         assert max(costs) == tree.worst_cost
         assert sorted(costs, reverse=True) == min(enumerate_costs(cases, qs))
+
+
+def test_budget_separates_resolvable_cases_from_ambiguous_ones():
+    cases = [Case({"id": n}, {"area": a}) for n, a in [(0, "North"), (1, "South"), (2, "South")]]
+    questions = [Question("area", "Which area?", cost=2)]
+    src = 'dispatch(fact("id"))'
+    assert run(src, cases, questions).reason == "indistinguishable"
+    assert run(src, cases, questions, max_cost=1).status == "blocked"
+    tree = run(src, cases, questions, max_cost=2)
+    assert (tree.total_cases, tree.resolved_cases, tree.worst_cost) == (3, 1, 2)
+    assert tree.answer("North").proposals[0].arguments["route"] == 0
+    assert tree.answer("South").status == "blocked"
+    assert tree.answer("South").proposals is None
+    assert tree.answer("unknown").status == "blocked"
+    # A missing input invalidates the entire set, even under a budget.
+    invalid = cases + [Case({}, {"area": "West"})]
+    assert run(src, invalid, questions, max_cost=2).reason == "simulation_failed"
+
+
+def test_no_question_if_it_cannot_resolve_anything():
+    cases = [Case({"id": i}, {"first": str(i//2), "second": str(i%2)}) for i in range(4)]
+    qs = [Question("first", "First?"), Question("second", "Second?")]
+    src = 'dispatch(fact("id"))'
+    for cost in (0,1):
+        result = run(src, cases, qs, max_cost=cost)
+        assert (result.status, result.resolved_cases, result.worst_cost) == ("blocked", 0, 0)
+    assert run(src, cases, qs, max_cost=2).resolved_cases == 4
+    assert run("dispatch(0)", cases, qs, max_cost=0).resolved_cases == 4
+    for bad in (True, 1.5, -1):
+        with pytest.raises(ValueError):
+            run(src, cases, qs, max_cost=bad)
+
+
+def test_budgeted_solver_matches_all_weighted_trees_and_no_write_on_disagreement():
+    def enumerate_scores(group, qs, budget):
+        if len({r.facts["id"] for r in group}) == 1:
+            yield (len(group), 0)
+            return
+        yield (0, 0)
+        for q in qs:
+            answers = {r.answers[q.key] for r in group}
+            if q.cost <= budget and len(answers) > 1:
+                sub = [enumerate_scores([r for r in group if r.answers[q.key] == answer],
+                                        qs, budget-q.cost) for answer in answers]
+                for combination in itertools.product(*sub):
+                    yield (sum(n for n,_ in combination), sum(c for _,c in combination)-q.cost*len(group))
+
+    rng = random.Random(313)
+    for _ in range(120):
+        qs = [Question(k, k+"?", rng.randint(1,3)) for k in ("a","b","c")]
+        cases = [Case({"id": rng.randrange(3)}, dict(zip("abc",bits)))
+                 for bits in itertools.product("01",repeat=3)]
+        budget = rng.randrange(6)
+        root = run('mark(fact("id"))', cases, qs, max_cost=budget)
+        correct, spent = 0, 0
+        for case in cases:
+            cost, node, candidates = 0, root, cases
+            while node.status == "ask":
+                cost += node.question.cost
+                k = node.question.key
+                candidates = [c for c in candidates if c.answers[k]==case.answers[k]]
+                node = node.answer(case.answers[k])
+            assert cost <= budget
+            spent += cost
+            if node.status=="stable":
+                assert all(c.facts["id"] == node.proposals[0].arguments["code"] for c in candidates)
+                correct += 1
+            else:
+                assert node.proposals is None
+        assert root.resolved_cases == correct
+        assert (correct,-spent) == max(enumerate_scores(cases,qs,budget))
