@@ -102,6 +102,26 @@ to every element also preserves it. This is why solving each child
 independently gives the optimum for the enumerated inputs and questions.
 The objective does not minimize expected cost under a user distribution.
 
+### A limited number of questions
+
+If the user has time for just two questions, pass `max_cost=2` with the
+default unit costs. For a weighted budget set, for example,
+`Question("area", "Which region?", cost=2)`. The limit applies per path.
+The solver maximizes the number of cases reaching a stable answer, counting
+each supplied case once. It breaks ties by total cost across all cases
+(including those ultimately blocked), descending path costs and field name.
+The cache key includes the remaining budget. A zero budget still permits
+an already unanimous answer.
+
+Read `review.resolved_cases` and `review.total_cases` to inspect coverage for
+the current subtree. In this mode an indistinguishable conflict may block
+just one branch. If asking cannot increase coverage the solver stops with
+`status="blocked"` and `reason="budget"`. Without a budget a conflicting
+indistinguishable pair still blocks the whole request. These calculations
+assume truthful answers and a correct script. A mistaken choice of workflow
+can lead to confidently wrong proposals. The
+[agent trials](research/field-results.md) show examples of that failure.
+
 ### Avoiding redundant executions
 
 When the script uses `fact(key)`, the recorder tracks all requested keys,

@@ -1,0 +1,9 @@
+{
+  "model": "qwen3:1.7b",
+  "digest": "8f68893c685c3ddff2aa3fffce2aa60a30bb2da65ca488b61fff134a4d1730e7",
+  "mode": "test",
+  "settings": {
+    "temperature": 0,
+    "seed": 7109
+  }
+}

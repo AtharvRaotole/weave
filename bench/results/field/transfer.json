@@ -1,0 +1,78 @@
+{
+  "qtest": {
+    "original": {
+      "policy_ok": 30,
+      "valid": 29,
+      "resolved": 23,
+      "wins": 0,
+      "losses": 0,
+      "questions": 88,
+      "model_fallbacks": 57
+    },
+    "select": {
+      "policy_ok": 46,
+      "valid": 45,
+      "resolved": 33,
+      "wins": 11,
+      "losses": 1,
+      "questions": 85,
+      "model_fallbacks": 23
+    },
+    "bm25": {
+      "policy_ok": 37,
+      "valid": 36,
+      "resolved": 24,
+      "wins": 11,
+      "losses": 10,
+      "questions": 85,
+      "model_fallbacks": 0
+    },
+    "embedding": {
+      "policy_ok": 50,
+      "valid": 49,
+      "resolved": 38,
+      "wins": 20,
+      "losses": 5,
+      "questions": 85,
+      "model_fallbacks": 0
+    }
+  },
+  "ltest": {
+    "original": {
+      "policy_ok": 31,
+      "valid": 31,
+      "resolved": 22,
+      "wins": 0,
+      "losses": 0,
+      "questions": 88,
+      "model_fallbacks": 57
+    },
+    "select": {
+      "policy_ok": 37,
+      "valid": 37,
+      "resolved": 26,
+      "wins": 5,
+      "losses": 1,
+      "questions": 87,
+      "model_fallbacks": 23
+    },
+    "bm25": {
+      "policy_ok": 37,
+      "valid": 37,
+      "resolved": 25,
+      "wins": 5,
+      "losses": 2,
+      "questions": 87,
+      "model_fallbacks": 0
+    },
+    "embedding": {
+      "policy_ok": 50,
+      "valid": 50,
+      "resolved": 39,
+      "wins": 19,
+      "losses": 2,
+      "questions": 87,
+      "model_fallbacks": 0
+    }
+  }
+}

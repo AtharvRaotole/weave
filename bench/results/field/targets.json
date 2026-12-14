@@ -1,0 +1,49 @@
+{
+  "counts": {
+    "qwen3:1.7b": {
+      "direct": 15,
+      "bounded": 23,
+      "valid": 29,
+      "n": 57,
+      "wins": 8,
+      "losses": 0
+    },
+    "retail": {
+      "direct": 20,
+      "bounded": 31,
+      "valid": 38,
+      "n": 78,
+      "wins": 11,
+      "losses": 0
+    },
+    "all": {
+      "direct": 28,
+      "bounded": 45,
+      "valid": 60,
+      "n": 114,
+      "wins": 17,
+      "losses": 0
+    },
+    "pypi": {
+      "direct": 8,
+      "bounded": 14,
+      "valid": 22,
+      "n": 36,
+      "wins": 6,
+      "losses": 0
+    },
+    "llama3.2:3b": {
+      "direct": 13,
+      "bounded": 22,
+      "valid": 31,
+      "n": 57,
+      "wins": 9,
+      "losses": 0
+    }
+  },
+  "difference": 0.14912280701754385,
+  "ci95": [
+    0.08771929824561403,
+    0.21929824561403508
+  ]
+}
