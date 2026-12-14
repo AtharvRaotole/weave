@@ -12,14 +12,19 @@ which is what GitHub Pages serves.
 
 ## What's on the page
 
-The top says what Weave is and walks a first-time visitor through three
-steps: pick an example (each one states its task), read the check and the
-plan (every tool call and every write, worked out before anything runs), and
-hit Run (a timeline of which calls overlapped, the writes in the order they
-ran, and the output). After each run a short note says what happened in plain
-words. `playground/tests/e2e.py` clicks through all of it in headless
-Chromium and prints a pass or fail line per check. CI runs it on every build,
-and you can point it at the live site too.
+Open [Draft only](https://atharvraotole.github.io/weave/#review) and inspect the proposed Slack post.
+Select **Reject**, then **Run draft only**. The starter drops its final line and runs three reads.
+The **Python starter** download reproduces these two decisions against offline Python tools.
+It always downloads the bundled example, never edited or shared code.
+
+The browser checks the script and displays its plan. For any plan that might write, the page
+waits for a decision before calling the WebAssembly runner. **Approve and run** allows the entire
+simulated script once. Editing invalidates that decision. Read-only examples run straight away.
+The browser implements this review step as the host. Python apps opt in with `WeaveTool(approve=...)`.
+
+**Share** encodes the script in the URL fragment. Anyone with the link can read it. Remove private
+data before sharing. Decisions are never included. `playground/tests/e2e.py` runs the desktop and
+mobile flows in headless Chromium. CI runs it on every playground build.
 
 ## How it runs without threads
 

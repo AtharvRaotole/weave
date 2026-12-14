@@ -41,6 +41,11 @@ python3 -m venv .venv
 .venv/bin/python examples/speedup.py
 ```
 
+On Apple Silicon, if the debug build of `wall_time_limit_stops_compute_loops`
+overflows its worker stack, try `RUST_MIN_STACK=16777216 cargo test --workspace`.
+Run `cargo test --release -p weave --test limits` separately with the default stack.
+Report the toolchain and platform if you see this failure in a release build.
+
 CI (`.github/workflows/ci.yml`) also runs every script in `examples/`, the CLI,
 and the MCP client against `weave-mcp`. Run the ones your change touches.
 

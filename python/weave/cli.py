@@ -1,4 +1,4 @@
-"""`weave check`, `run`, `replay`, `trace`, `plan`, and `mcp-config`.
+"""`weave demo`, `check`, `run`, `replay`, `trace`, `plan`, and `mcp-config`.
 
 Scripted tools are `echo` (return the positional argument) or `const` (return
 a fixed string). Real host functions are registered in Python with
@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 HELP = """\
+weave demo [--source]    # offline example, or print its runnable Python source
 weave check FILE [--tool name=...,effect=read,arity=1]
 weave run FILE [--tool name=...,effect=read,behavior=echo] [--trace-out PATH]
 weave replay FILE --trace PATH [--tool ...]
@@ -46,6 +47,15 @@ def dispatch(args: list[str]) -> str:
 
         return f"weave {__version__}"
     cmd, rest = args[0], args[1:]
+    if cmd == "demo":
+        from weave import demo
+
+        if rest == ["--source"]:
+            return Path(demo.__file__).read_text(encoding="utf-8")
+        if rest:
+            raise RuntimeError("usage: weave demo [--source]")
+        demo.main()
+        return ""
     if cmd == "check":
         return cmd_check(rest)
     if cmd == "run":

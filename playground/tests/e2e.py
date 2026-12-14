@@ -15,7 +15,8 @@ from playwright.sync_api import sync_playwright, expect
 URL = sys.argv[1] if len(sys.argv) > 1 else "http://localhost:8765/"
 SHOTS = sys.argv[2] if len(sys.argv) > 2 else None
 # Timeline rows each example should produce.
-EXPECT_ROWS = {"morning": 5, "fanout": 5, "chain": 5, "triage": 3, "writes": 5, "check": 0, "errors": 3}
+WRITES = {"review", "morning", "triage", "writes"}
+EXPECT_ROWS = {"review": 4, "morning": 5, "fanout": 5, "chain": 5, "triage": 3, "writes": 5, "check": 0, "errors": 3}
 TEXT_FILES = ["", "index.html", "app.js", "presets.js", "style.css"]
 
 results = []
@@ -52,9 +53,9 @@ def main():
         status = page.locator("#status")
         explain = page.locator("#explain")
 
-        @check("wasm loads and the default example runs on its own")
+        @check("wasm loads and the first script waits for review")
         def _():
-            expect(status).to_contain_text("Done", timeout=20000)
+            expect(status).to_contain_text("Waiting for review", timeout=20000)
             assert wasm and wasm[0] == 200, wasm
             expect(page.locator("#ver")).to_contain_text("Runtime v")
 
@@ -66,16 +67,86 @@ def main():
             loaded = page.evaluate("[...document.fonts].filter(f => f.status === 'loaded').map(f => f.family)")
             assert any("Inter" in f for f in loaded) and any("JetBrains" in f for f in loaded), loaded
 
-        @check("hero says what Weave is, with install and GitHub links")
+        @check("hero offers the plan, Python and LangGraph")
         def _():
-            expect(page.locator(".hero h1")).to_contain_text("one short script instead of a dozen tool calls")
-            expect(page.locator(".hero .lede")).to_contain_text("Python-like language")
-            expect(page.locator(".hero [data-copy]")).to_contain_text("pip install weave-lang")
-            expect(page.locator(".hero a.gh-link")).to_have_attribute("href", "https://github.com/AtharvRaotole/weave")
-            expect(page.locator(".steps li")).to_have_count(3)
+            expect(page.locator(".hero h1")).to_contain_text("before any tool runs")
+            expect(page.locator(".hero .lede")).to_contain_text("Python-like")
+            expect(page.locator(".hero a.gh-link")).to_have_count(2)
+            page.click(".hero [data-go]")
+            expect(page.locator("#reject")).to_be_focused()
 
-        @check("default example: task, check, plan with its write, timeline, explanation")
+        @check("download contains the standalone Python starter")
         def _():
+            with page.expect_download() as event:
+                page.click(".hero [download]")
+            download = event.value
+            assert download.suggested_filename == "weave_demo.py"
+            assert "weave.WeaveTool" in download.path().read_text()
+
+        @check("reject prevents even reads, then draft only makes three reads")
+        def _():
+            expect(page.locator("#plan-box")).to_contain_text("4 tool calls")
+            expect(page.locator("#plan .plan-write")).to_contain_text("#general")
+            expect(page.locator("#timeline .row")).to_have_count(0)
+            if SHOTS:
+                page.evaluate("window.scrollTo(0, 0)")
+                page.wait_for_timeout(800)
+                page.screenshot(path=f"{SHOTS}/review.png")
+            page.click("#reject")
+            expect(status).to_contain_text("Rejected. 0 tools called.")
+            expect(page.locator("#effects li")).to_have_count(0)
+            expect(page.locator("#approve")).to_be_hidden()
+            page.click("#draft")
+            expect(page.locator("#output .stdout")).to_contain_text("9 open issues across 3 repos")
+            expect(page.locator("#src")).not_to_have_value(re.compile("post_slack"))
+            expect(page.locator("#timeline .row")).to_have_count(3)
+            expect(explain).to_contain_text("No post was made")
+            expect(page.locator("#effects li")).to_have_count(0)
+
+        @check("edits clear any pending decision and previous timeline")
+        def _():
+            page.click("#reset")
+            expect(page.locator("#timeline .row")).to_have_count(0)
+            page.click("#run")
+            expect(page.locator("#approve")).to_be_visible()
+            page.fill("#src", 'post_slack("#team", "hello")\n')
+            expect(page.locator("#approve")).to_be_hidden()
+            page.focus("#src")
+            page.keyboard.press("Control+Enter")
+            expect(page.locator("#plan")).to_contain_text("#team")
+            expect(page.locator("#timeline .row")).to_have_count(0)
+            page.click("#reject")
+            expect(page.locator("#draft")).to_be_hidden()
+            page.click("#again")
+            page.click("#approve")
+            expect(page.locator("#effects li")).to_have_count(1)
+            expect(page.locator("#effects")).to_contain_text("#team")
+            expect(page.locator("#approve")).to_be_hidden()
+            page.click("#run")
+            expect(status).to_contain_text("Waiting for review")
+            expect(page.locator("#timeline .row")).to_have_count(0)
+            expect(page.locator("#replay")).to_be_hidden()
+
+        @check("loop bounds count repeated writes, including a dependent target")
+        def _():
+            page.fill("#src", 'for i in range(4):\n    db_put(str(i), 1)\n')
+            page.click("#run")
+            expect(page.locator("#plan-box .chip.write")).to_contain_text("up to 4 writes")
+            expect(page.locator("#timeline .row")).to_have_count(0)
+
+        @check("shared scripts with writes also wait for review")
+        def _():
+            page.click("#share")
+            shared = ctx.new_page()
+            shared.goto(page.url)
+            expect(shared.locator("#status")).to_contain_text("Waiting for review", timeout=20000)
+            expect(shared.locator("#timeline .row")).to_have_count(0)
+            shared.close()
+
+        @check("morning example: approval, timeline and explanation")
+        def _():
+            page.click('#presets button[data-id="morning"]')
+            page.click("#approve")
             expect(page.locator('#presets button[aria-selected="true"]')).to_have_attribute("data-id", "morning")
             expect(page.locator("#task")).to_contain_text("The task:")
             expect(page.locator("#check")).to_contain_text("Looks good")
@@ -103,6 +174,10 @@ def main():
                 page.click(f'#presets button[data-id="{pid}"]')
                 expect(page.locator('#presets button[aria-selected="true"]')).to_have_attribute("data-id", pid)
                 expect(page.locator("#task")).not_to_be_empty()
+                if pid in WRITES:
+                    expect(status).to_contain_text("Waiting for review")
+                    expect(page.locator("#timeline .row")).to_have_count(0)
+                    page.click("#approve")
                 if pid == "check":
                     expect(status).to_contain_text("Rejected by the check. 0 tools called.")
                 else:
@@ -115,7 +190,8 @@ def main():
         def _():
             page.click('#presets button[data-id="writes"]')
             expect(page.locator("#plan li")).to_have_count(5)
-            expect(page.locator("#plan-box .chip.write")).to_contain_text("2 writes")
+            expect(page.locator("#plan-box .chip.write")).to_contain_text("up to 2 writes")
+            page.click("#approve")
             expect(page.locator("#plan")).to_contain_text("writes db:visits")
             expect(page.locator("#plan .plan-write")).to_have_count(2)
             expect(page.locator("#effects li")).to_have_count(2)
@@ -184,13 +260,14 @@ def main():
 
         @check("install button copies the pip command")
         def _():
-            page.locator(".hero [data-copy]").click()
+            page.locator(".top [data-copy]").click()
             assert page.evaluate("navigator.clipboard.readText()") == "pip install weave-lang"
             expect(page.locator(".toast")).to_contain_text("pip install weave-lang")
 
         @check("timeline rows open details, replay works")
         def _():
             page.click('#presets button[data-id="morning"]')
+            page.click("#approve")
             expect(status).to_contain_text("Done")
             page.locator("#timeline .row").first.click()
             expect(page.locator("#timeline .detail")).to_contain_text("result")
@@ -202,15 +279,6 @@ def main():
             page.fill("#src", "print(1)\n")
             page.click("#reset")
             expect(page.locator("#src")).to_have_value(re.compile(r"post_slack"))
-
-        @check("step 3 button runs and scrolls to the timeline")
-        def _():
-            page.evaluate("window.scrollTo(0, 0)")
-            page.locator('.steps button[data-go="timeline-card"]').click()
-            page.wait_for_timeout(900)
-            top = page.evaluate("document.getElementById('timeline-card').getBoundingClientRect().top")
-            assert 0 <= top < 200, top
-            expect(status).to_contain_text("Done")
 
         @check("a runaway loop hits the step limit instead of hanging")
         def _():
@@ -239,7 +307,8 @@ def main():
             p3 = ctx.new_page()
             p3.goto(URL.split("#")[0] + "#triage")
             expect(p3.locator('#presets button[aria-selected="true"]')).to_have_attribute("data-id", "triage", timeout=20000)
-            expect(p3.locator("#status")).to_contain_text("Done", timeout=20000)
+            expect(p3.locator("#status")).to_contain_text("Waiting for review", timeout=20000)
+            p3.click("#approve")
             expect(p3.locator("#timeline .row")).to_have_count(3)
             p3.close()
 
@@ -247,21 +316,23 @@ def main():
         mobile.on("console", lambda m: m.type == "error" and errors.append(m.text))
         mobile.on("pageerror", lambda e: errors.append(str(e)))
 
-        @check("mobile: no sideways scroll, hero and install visible, Run works by tap")
+        @check("mobile: no sideways scroll, reject and approve work by tap")
         def _():
             mobile.goto(URL.split("#")[0])
-            expect(mobile.locator("#status")).to_contain_text("Done", timeout=20000)
+            expect(mobile.locator("#status")).to_contain_text("Waiting for review", timeout=20000)
             width = mobile.evaluate("document.documentElement.scrollWidth")
             assert width <= 392, f"horizontal overflow on mobile: {width}px"
             expect(mobile.locator(".hero h1")).to_be_visible()
-            expect(mobile.locator(".hero [data-copy]")).to_be_visible()
-            expect(mobile.locator(".steps")).to_be_visible()
+            expect(mobile.locator(".hero [data-go]")).to_be_visible()
             if SHOTS:
                 mobile.wait_for_timeout(1500)
                 mobile.screenshot(path=f"{SHOTS}/mobile.png")
                 mobile.screenshot(path=f"{SHOTS}/mobile-full.png", full_page=True)
+            mobile.locator("#reject").tap()
+            mobile.locator("#draft").tap()
+            expect(mobile.locator("#output .stdout")).to_contain_text("9 open issues")
             mobile.click('#presets button[data-id="triage"]')
-            mobile.locator("#run").tap()
+            mobile.locator("#approve").tap()
             expect(mobile.locator("#status")).to_contain_text("Done")
             expect(mobile.locator("#timeline .row")).to_have_count(3)
             width = mobile.evaluate("document.documentElement.scrollWidth")

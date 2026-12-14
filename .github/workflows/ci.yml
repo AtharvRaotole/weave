@@ -49,7 +49,7 @@ jobs:
           python examples/run_weave_tool.py
           python tests/python/test_agent_tool.py
           python tests/python/test_arg_check.py
-          python -m pip install pytest && python -m pytest -q tests/python/test_plan.py tests/python/test_returns.py tests/python/test_error_key.py
+          python -m pip install pytest && python -m pytest -q tests/python/test_plan.py tests/python/test_demo.py tests/python/test_returns.py tests/python/test_error_key.py
           timeout 300 python tests/python/test_isolation.py
           timeout 120 python tests/python/test_privacy.py
           timeout 120 python tests/python/test_bounded_phases.py
@@ -60,6 +60,7 @@ jobs:
           python tests/python/test_integrations.py
           python examples/agents_sdk_agent.py
           python examples/langgraph_agent.py
+          python examples/langgraph_review.py
           python examples/apps/dep_audit.py
           python examples/apps/repo_scan.py
           python -m venv /tmp/insttest

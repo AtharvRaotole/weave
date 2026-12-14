@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- The browser playground waits for explicit approval before simulated writes. The new
+  draft example offers a read-only retry and a downloadable Python starter.
+- `weave demo` runs the same example offline from the installed Python package.
+  `weave demo --source` prints its runnable source.
+- `examples/langgraph_review.py` demonstrates how to pause and resume a plan in LangGraph.
+
 `WeaveTool.plan()` now applies the same final-expression echo as `run()`, so a preview
 and the plan passed to `approve=` agree even on the final call's column.
 
