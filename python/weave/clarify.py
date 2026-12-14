@@ -57,6 +57,8 @@ class Decision:
     witness: tuple[int, ...] = ()
     reason: str = ""
     simulations: int = 0  # Work done to build this tree. Answering does no further work.
+    resolved_cases: int = 0
+    total_cases: int = 0
 
     @property
     def options(self) -> tuple[str, ...]:
@@ -172,7 +174,7 @@ def _simulate(source, facts, signatures, remaining_ms):
     return tuple(calls), frozenset(observed)
 
 
-def _solve(outcomes, answers, questions, max_states, deadline):
+def _solve(outcomes, answers, questions, max_states, deadline, max_cost):
     """Find the lexicographically smallest descending vector of path costs.
 
     Adding a fixed question cost and merging with any fixed multiset of sibling
@@ -181,7 +183,7 @@ def _solve(outcomes, answers, questions, max_states, deadline):
     visits = 0
 
     @lru_cache(maxsize=None)
-    def solve(ids):
+    def solve(ids, remaining):
         nonlocal visits
         visits += 1
         if visits > max_states or monotonic() >= deadline:
@@ -189,29 +191,42 @@ def _solve(outcomes, answers, questions, max_states, deadline):
         first = ids[0]
         other = next((i for i in ids if outcomes[i] != outcomes[first]), None)
         if other is None:
-            return (0,) * len(ids), Decision("stable", proposals=outcomes[first], worst_cost=0)
+            return (0,) * len(ids), Decision("stable", proposals=outcomes[first], worst_cost=0,
+                                              resolved_cases=len(ids), total_cases=len(ids))
         best = None
+        if remaining is not None:
+            # Abstention costs no questions. A split must resolve at least
+            # one additional case to beat this option.
+            zero = (0,) * len(ids)
+            stop = Decision("blocked", reason="budget", worst_cost=0,
+                            witness=(first, other), total_cases=len(ids))
+            best = (0, 0, zero), zero, stop
         for q in questions:
+            if remaining is not None and q.cost > remaining:
+                continue
             groups = {}
             for i in ids:
                 groups.setdefault(answers[i][q.key], []).append(i)
             if len(groups) == 1:
                 continue
             branches, costs = [], []
+            resolved = 0
             for value, group in sorted(groups.items()):
-                subcosts, child = solve(tuple(group))
+                subcosts, child = solve(tuple(group), None if remaining is None else remaining - q.cost)
                 branches.append((value, child))
                 costs.extend(q.cost + c for c in subcosts)
+                resolved += child.resolved_cases
             vector = tuple(sorted(costs, reverse=True))
-            if best is None or vector < best[0]:
-                best = vector, Decision("ask", question=q, branches=tuple(branches),
-                                        worst_cost=vector[0], witness=(first, other))
-        # Indistinguishable pairs were rejected before search.
+            score = (-resolved, sum(costs), vector) if remaining is not None else (0, 0, vector)
+            if best is None or score < best[0]:
+                best = score, vector, Decision("ask", question=q, branches=tuple(branches),
+                                               worst_cost=vector[0], witness=(first, other),
+                                               resolved_cases=resolved, total_cases=len(ids))
         assert best is not None
-        return best
+        return best[1], best[2]
 
     try:
-        return solve(tuple(range(len(outcomes))))[1]
+        return solve(tuple(range(len(outcomes))), max_cost)[1]
     finally:
         solve.cache_clear()
 
@@ -219,18 +234,23 @@ def _solve(outcomes, answers, questions, max_states, deadline):
 def clarify(source: str, *, actions: Sequence[Callable], cases: Sequence[Case],
             questions: Sequence[Question], complete: bool,
             accept: Callable[[dict, tuple[Proposal, ...]], bool] | None = None,
-            reuse: bool = True, max_states: int = 4096, timeout_ms: int = 2000) -> Decision:
+            reuse: bool = True, max_states: int = 4096, timeout_ms: int = 2000,
+            max_cost: int | None = None) -> Decision:
     """Compile a finite clarification tree without calling any action.
 
     The host supplies trusted facts, answer labels and questions. Set complete
     only for a closed set of possibilities. The optional, trusted, side-effect-free
     accept(facts, proposals) must return True for every case. A failure blocks
-    the entire request, never just the inconvenient case. With reuse enabled,
+    the entire request, never just the inconvenient case. With max_cost, maximize
+    the number of cases resolved within that cost, then minimize total cost.
+    Unresolved branches stop without a proposal. With reuse enabled,
     a successful run can cover another case that agrees on every value it read
     through fact(key). candidate() disables reuse for that path. This is a preview.
     """
     if complete is not True or not cases:
         return Decision("blocked", reason="incomplete_candidates")
+    if max_cost is not None and (type(max_cost) is not int or max_cost < 0):
+        raise ValueError("max_cost must be a nonnegative integer or None")
     if type(timeout_ms) is not int or type(max_states) is not int or min(timeout_ms, max_states) <= 0:
         raise ValueError("timeout_ms and max_states must be positive integers")
     if len(cases) > 64 or len(questions) > 12 or len(actions) > 32 or len(source) > 16_384:
@@ -286,11 +306,11 @@ def clarify(source: str, *, actions: Sequence[Callable], cases: Sequence[Case],
                     return Decision("blocked", reason="policy_rejected", witness=(i,))
             key = tuple(labels.values())
             previous = seen.setdefault(key, i)
-            if previous != i and outcomes[previous] != result:
+            if max_cost is None and previous != i and outcomes[previous] != result:
                 return Decision("blocked", reason="indistinguishable", witness=(previous, i))
             outcomes.append(result)
             answers.append(labels)
-        decision = _solve(outcomes, answers, ordered, max_states, deadline)
+        decision = _solve(outcomes, answers, ordered, max_states, deadline, max_cost)
         return replace(decision, simulations=simulations)
     except _Limit:
         return Decision("blocked", reason="limit")
