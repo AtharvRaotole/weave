@@ -312,6 +312,11 @@ traces and replay record it as a failed call. Any other result (a dict without t
 a list, a string) is returned unchanged. The same parameter exists on `Engine.tool` and `Engine.declare`;
 in Rust it is `ToolSpec::with_error_key`. Tools without it behave as before.
 
+When you enable a write gate on `WeaveTool`, a later write pauses even if the script
+catches a declared failure or a host exception. The gate honors custom keys and treats
+`{"error": None}` as success for a tool declaring `error_key="error"`. A custom
+`gate_is_error` can flag additional results. It cannot suppress a declared failure.
+
 Measured by replaying recorded scripts against their recorded results (no model calls;
 [`bench/bfcl/replay_error_key.py`](../bench/bfcl/replay_error_key.py)). Of 5,647 BFCL Weave scripts from
 rounds 11 to 14 that recorded their calls, 5,130 replay faithfully (the others cannot, mostly because the

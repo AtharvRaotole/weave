@@ -12,6 +12,10 @@ got an error dict; 487 of the 494 that had finished without an error now fail at
 `try`), 145 of 146 that failed later now name the failed call, 39 state-changing calls in 25 scripts no
 longer run, and the 4,490 without an error dict are unchanged.
 
+The optional `WeaveTool` write gate now honors declared error keys and pauses writes
+after caught host exceptions. A successful `{"error": None}` result on a tool declaring
+`error_key="error"` no longer causes an unnecessary pause.
+
 Declared results: `weave.declare(returns=...)`, `Engine.tool(returns=...)` and Rust
 `ToolSpec::with_returns` take a JSON Schema or a shape string (`{"id": str, "items": list[{"sku": str}],
 "note": str?}`, `...` for open objects; `weave::schema_from_shape` in Rust). The pre-run check follows

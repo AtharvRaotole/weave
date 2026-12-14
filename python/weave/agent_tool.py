@@ -399,8 +399,9 @@ class WriteGate:
     * **Choices (`choice`, the default).** As `flow`, but only for a leaf that the script picked out of a list of
       two or more items it has not seen (which order, which file, which flight). A value read from a single field,
       such as a price or an id looked up by name, passes: the model asked for exactly that value.
-    * **Failures (all modes; `errors` is this rule alone).** A write after a call of this script that raised a ToolError the script caught, or
-      returned an error value (`is_error`), is control-dependent on an outcome the model has not seen.
+    * **Failures (all modes, or `errors` alone).** A write after a host exception, a declared
+      `error_key` failure or an error value reported by `is_error` depends on an outcome the
+      model has not seen. This includes failures caught by the script.
 
     The paused write is refused before it runs (its function is never called), every later write of the script is
     refused too, and reads may continue. The tool then returns the printed output plus every call and result of the
@@ -451,12 +452,23 @@ class WriteGate:
     def wrap(self, func: Callable) -> Callable:
         import functools
 
-        from weave.errors import ToolError
+        from weave.errors import ToolError, describe_exception
 
         meta = getattr(func, "__weave__", None) or {}
+        error_key = meta.get("error_key")
         name = getattr(func, "__name__", "tool")
         is_write = (meta.get("effect") or "irreversible") in _WRITE_EFFECTS and name not in self.read_names
         gate = self
+
+        def reports_error(value):
+            # The engine raises *after* this wrapper returns. Record the same
+            # failures here even when a script catches them and keeps going.
+            if error_key and isinstance(value, dict) and value.get(error_key) is not None:
+                return True
+            if error_key == "error" and gate.is_error is default_is_error:
+                # The declared convention explicitly allows {"error": None}.
+                return False
+            return gate.is_error(value)
 
         @functools.wraps(func)
         def gated(*args, **kwargs):
@@ -480,9 +492,10 @@ class WriteGate:
                     raise ToolError(f"paused before {shown_call}: check the results first")
             try:
                 value = func(*args, **kwargs)
-            except ToolError as exc:
+            except Exception as exc:  # record the failure, then preserve the engine's handling
+                detail = describe_exception(exc)
                 with gate._lock:
-                    gate._calls.append((shown_call, f"error: {exc}"))
+                    gate._calls.append((shown_call, f"error: {detail}"))
                     gate._failed = gate._failed or shown_call
                 raise
             with gate._lock:
@@ -494,7 +507,7 @@ class WriteGate:
                 gate._calls.append((shown_call, text))
                 if gate.mode == "choice":
                     _choice_leaves(value, gate._choices)
-                if gate.is_error(value):
+                if reports_error(value):
                     gate._failed = gate._failed or shown_call
             return value
 
@@ -560,8 +573,10 @@ class WeaveTool:
         text, saving the model call that would only restate the output. After `run`, `take_reply()` returns the
         text (or None); the host decides whether to end the turn with it.
         `write_gate="choice"` pauses a script before a write whose arguments were picked from a list the model has not
-        seen, or that follows a failed call (`"flow"`: any argument computed from unseen results; `"errors"`: failures only), and returns those results instead (see `WriteGate`). `gate_is_error` decides
-        which results count as failures (default: a dict with an "error" key); `gate_read_names` lists functions the
+        seen, or that follows a failed call (`"flow"` checks any argument computed from unseen results,
+        `"errors"` checks failures only), and returns those results instead (see `WriteGate`). In addition
+        to host exceptions and declared `error_key` failures, `gate_is_error` can flag other results.
+        By default the gate checks for an "error" key. `gate_read_names` lists functions the
         gate treats as reads although they are declared writes (e.g. for scheduling). Call `note_shown(text)` with
         other text the model sees, such as the user's messages. Not available with `worker_pool` or an `engine`.
         `approve=fn` shows each script's static plan (`Engine.plan`) to `fn` before anything runs, when the script
