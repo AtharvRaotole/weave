@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+`WeaveTool.plan()` now applies the same final-expression echo as `run()`, so a preview
+and the plan passed to `approve=` agree even on the final call's column.
+
 Declared error convention: `weave.declare(error_key="error")`, `Engine.tool(error_key=...)`,
 `Engine.declare(error_key=...)` and Rust `ToolSpec::with_error_key`. For tools that report failure as a
 value (`{"error": "..."}`) instead of raising, a dict result with that key (and a value other than `None`)

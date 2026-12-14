@@ -165,3 +165,14 @@ def test_cli_plan_text_and_json(tmp_path: Path):
                                      capture_output=True, text=True, env=env, check=True).stdout)
     assert data["calls"][0]["writes"] == {"kind": "names", "names": ["ticket:T-1", "ticket:T-2"]}
     assert "text" not in data
+
+
+def test_plan_matches_approval_for_a_final_bare_call():
+    # run() echoes the last expression. That changes the call's source column.
+    seen = []
+    tool = weave.WeaveTool([send_email], approve=lambda plan: seen.append(plan) or False)
+    source = 'send_email("ops@example.com", "draft")'
+    preview = tool.plan(source)
+    assert tool.run(source).startswith("[not approved]")
+    assert seen == [preview]
+    assert CALLS == []
