@@ -550,7 +550,8 @@ class WeaveTool:
         `persist_variables=True` keeps the variables of earlier scripts, like a notebook: a later script
         can use `order` from the script before instead of fetching it again. Values are snapshots taken
         when the earlier script ended; they reach the engine as literal assignments, so effect analysis
-        and scheduling see plain constants.
+        and scheduling see plain constants. Use one instance per conversation. Await each script before
+        submitting the next one, or use `run_many` for an ordered batch.
         `compact=True` sends shorter rules and a listing with repeated doc sentences factored out
         (`compact_listing`); the description is part of every request.
         `listing=False` (with `compact=True`) leaves the function list out of the description, for hosts that
@@ -647,8 +648,8 @@ class WeaveTool:
         **tool.request_options)``.
 
         Weave already runs independent calls in parallel inside one script, so the model gains
-        nothing from several parallel calls of this tool, and splitting the work loses it: scripts
-        do not share variables. Measured on the round-4 dev suite (GPT-4.1, temperature 0, first
+        nothing from several parallel calls of this tool. Scripts have separate variables by
+        default. Measured on the round-4 dev suite (GPT-4.1, temperature 0, first
         turn of a 14-file git task): with parallel tool calls on, 6 of 64 responses sent two
         scripts and then ran away to max_output_tokens with nothing more in the output; with them
         off, 0 of 28 did, and each sent a single script."""
@@ -715,12 +716,17 @@ class WeaveTool:
                     if _cancel["cancelled"]:
                         handle.cancel()
                 session.push(source)
-                out = session.finish().stdout
+                result = session.finish()
             else:
                 result = self.engine.run(source)
-                out = result.stdout
-                if self.persist_variables:
-                    self._keep(result.bindings)
+            out = result.stdout
+            if self.persist_variables:
+                updates = self._snapshots(result.bindings)
+                if _cancel is None:
+                    self._keep(updates)
+                else:
+                    # Serialize in the worker, but only the awaiting task can commit.
+                    _cancel["updates"] = updates
         except Exception as exc:  # noqa: BLE001 - every Weave failure goes back to the model
             return f"error: {_shift_lines(str(exc), prelude)}"
         if len(out) > self.max_output_chars:
@@ -779,12 +785,20 @@ class WeaveTool:
         parts = [f"{k} = {v}" for k, v in self.variables.items() if k in used]
         return ("; ".join(parts) + "\n") if parts else ""
 
-    def _keep(self, bindings: dict) -> None:
+    @staticmethod
+    def _snapshots(bindings: dict) -> dict:
+        updates = {}
         for name, value in bindings.items():
             if name.startswith("_") or name in ("ToolError",):
                 continue
             text = _literal(value)
-            if text is not None and len(text) <= 200_000:
+            # An unrepresentable replacement must evict the old snapshot.
+            updates[name] = text if text is not None and len(text) <= 200_000 else None
+        return updates
+
+    def _keep(self, updates: dict) -> None:
+        for name, text in updates.items():
+            if text is not None:
                 self.variables[name] = text
             else:
                 self.variables.pop(name, None)
@@ -793,7 +807,12 @@ class WeaveTool:
         """Run the scripts of one model turn (parallel tool calls) and return
         their outputs in order. Consecutive scripts that only read run
         concurrently; a script that may write waits for the scripts before
-        it and blocks the ones after it, like native parallel tool calls."""
+        it and blocks the ones after it, like native parallel tool calls.
+        With shared variables, replies or a write gate, scripts instead run
+        in input order. Independent reads within a script can still overlap."""
+        if self.persist_variables or self.reply or self.gate is not None or len(sources) < 2:
+            return [self.run(source) for source in sources]
+
         from concurrent.futures import ThreadPoolExecutor
 
         def effect(source):
@@ -803,7 +822,7 @@ class WeaveTool:
                 return "pure"
 
         outputs: list = [None] * len(sources)
-        with ThreadPoolExecutor(max_workers=max(1, min(8, len(sources)))) as pool:
+        with ThreadPoolExecutor(max_workers=min(8, len(sources))) as pool:
             group: list = []
             for i, source in enumerate(sources):
                 if effect(source) in ("pure", "read"):
@@ -864,7 +883,7 @@ class WeaveTool:
     async def _cancellable(self, arguments: str) -> str:
         state = {"lock": threading.Lock(), "handle": None, "cancelled": False}
         try:
-            return await asyncio.to_thread(self._run_arguments, arguments, state)
+            out = await asyncio.to_thread(self._run_arguments, arguments, state)
         except asyncio.CancelledError:
             # Cancel the session: isolated workers are killed, in-process tools
             # stop being waited on (they may still finish in their thread).
@@ -873,6 +892,9 @@ class WeaveTool:
                 if state["handle"] is not None:
                     state["handle"].cancel()
             raise
+        if "updates" in state:
+            self._keep(state["updates"])
+        return out
 
     async def run_async(self, source: str) -> str:
         """`run` for asyncio hosts. Cancelling the awaiting task cancels the
