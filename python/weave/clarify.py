@@ -1,15 +1,16 @@
 """Offline clarification for a finite set of candidate inputs.
 
-The script reads candidate() and proposes writes using declared tool names.
+The script reads fact(key) or candidate() and proposes writes using declared tool names.
 Only local recorders are installed. A stable proposal still needs validation,
 freshness checks and the host's normal approval. See docs/clarify.md.
 """
 from __future__ import annotations
 
 import ast
+import builtins
 import inspect
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from time import monotonic
 from typing import Any, Callable, Sequence
@@ -55,6 +56,7 @@ class Decision:
     worst_cost: int | None = None
     witness: tuple[int, ...] = ()
     reason: str = ""
+    simulations: int = 0  # Work done to build this tree. Answering does no further work.
 
     @property
     def options(self) -> tuple[str, ...]:
@@ -97,8 +99,9 @@ def _signatures(actions):
     signatures = {}
     for fn in actions:
         name = fn.__name__
-        if name == "candidate" or name in signatures or not name.isidentifier():
-            raise ValueError("actions need distinct names other than candidate")
+        if (name in {"candidate", "fact", "parse_json"} or name.startswith("__weave_") or
+                hasattr(builtins, name) or name in signatures or not name.isidentifier()):
+            raise ValueError("actions need distinct, non-reserved names")
         effect = getattr(fn, "__weave__", {}).get("effect")
         if effect not in ("reversible", "irreversible"):
             raise ValueError(f"declare the write effect of {name}")
@@ -118,21 +121,35 @@ def _check_source(source, names):
     # Recorders cannot supply a real return value. In particular an agent
     # cannot branch on the supposed success of a write or catch a failed probe.
     tree = ast.parse(source)
-    bare = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
+    bare = {id(n.value.func) for n in ast.walk(tree) if isinstance(n, ast.Expr)
+            and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Name)}
     for node in ast.walk(tree):
-        if isinstance(node, ast.Try) or type(node).__name__ == "TryStar":
-            raise ValueError("exception handlers are unsupported in a proposal")
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if node.func.id in names and id(node) not in bare:
-                raise ValueError("a proposed write must be a standalone statement")
+        if isinstance(node, (ast.Try, ast.FunctionDef, ast.AsyncFunctionDef)) or type(node).__name__ == "TryStar":
+            raise ValueError("handlers and function definitions are unsupported in a proposal")
+        if isinstance(node, ast.Name) and node.id in names and id(node) not in bare:
+            raise ValueError("a proposed write must be a standalone statement")
+        if isinstance(node, ast.Attribute) and node.attr in names:
+            raise ValueError("use the bare action name")
 
 
 def _simulate(source, facts, signatures, remaining_ms):
     calls = []
+    observed = set()
+
+    def fact(key):
+        observed.add(key)
+        return facts[key]
+
+    def candidate():
+        # Whole-object reads can observe absent fields too. Do not share them.
+        observed.add(None)
+        return facts
+
     engine = Engine()
     engine.set_limits(max_wall_time_ms=min(250, remaining_ms), max_steps=50_000,
                       max_trace_bytes=1_048_576, max_output_bytes=4096)
-    engine.tool("candidate", lambda: facts, effect="pure")
+    engine.tool("candidate", candidate, effect="pure")
+    engine.tool("fact", fact, effect="pure")
 
     def recorder(name, sig):
         def record(*args, **kwargs):
@@ -152,7 +169,7 @@ def _simulate(source, facts, signatures, remaining_ms):
     if problems:
         raise ValueError("invalid program")
     engine.run(source)
-    return tuple(calls)
+    return tuple(calls), frozenset(observed)
 
 
 def _solve(outcomes, answers, questions, max_states, deadline):
@@ -202,13 +219,15 @@ def _solve(outcomes, answers, questions, max_states, deadline):
 def clarify(source: str, *, actions: Sequence[Callable], cases: Sequence[Case],
             questions: Sequence[Question], complete: bool,
             accept: Callable[[dict, tuple[Proposal, ...]], bool] | None = None,
-            max_states: int = 4096, timeout_ms: int = 2000) -> Decision:
+            reuse: bool = True, max_states: int = 4096, timeout_ms: int = 2000) -> Decision:
     """Compile a finite clarification tree without calling any action.
 
     The host supplies trusted facts, answer labels and questions. Set complete
     only for a closed set of possibilities. The optional, trusted, side-effect-free
     accept(facts, proposals) must return True for every case. A failure blocks
-    the entire request, never just the inconvenient case. This is a preview.
+    the entire request, never just the inconvenient case. With reuse enabled,
+    a successful run can cover another case that agrees on every value it read
+    through fact(key). candidate() disables reuse for that path. This is a preview.
     """
     if complete is not True or not cases:
         return Decision("blocked", reason="incomplete_candidates")
@@ -224,6 +243,8 @@ def clarify(source: str, *, actions: Sequence[Callable], cases: Sequence[Case],
         raise ValueError("question keys must be unique")
     ordered = sorted(questions, key=lambda q: q.key)
     outcomes, answers, seen = [], [], {}
+    paths = []
+    simulations = 0
     try:
         signatures = _signatures(actions)
         try:
@@ -241,7 +262,17 @@ def clarify(source: str, *, actions: Sequence[Callable], cases: Sequence[Case],
                 facts = json.loads(_json(case.facts))
                 if type(facts) is not dict:
                     raise ValueError("case facts must be an object")
-                result = _simulate(source, facts, signatures, remaining)
+                # Canonical JSON preserves distinctions such as True vs 1.
+                # Match all consulted values, including dynamic key selectors.
+                fields = {k: _json(v) for k, v in facts.items()} if reuse else {}
+                for required, result in paths:
+                    if all(fields.get(k) == text for k, text in required):
+                        break
+                else:
+                    result, observed = _simulate(source, facts, signatures, remaining)
+                    simulations += 1
+                    if reuse and None not in observed:
+                        paths.append((tuple((k, fields[k]) for k in sorted(observed)), result))
             except _Limit:
                 raise
             except Exception:
@@ -259,6 +290,7 @@ def clarify(source: str, *, actions: Sequence[Callable], cases: Sequence[Case],
                 return Decision("blocked", reason="indistinguishable", witness=(previous, i))
             outcomes.append(result)
             answers.append(labels)
-        return _solve(outcomes, answers, ordered, max_states, deadline)
+        decision = _solve(outcomes, answers, ordered, max_states, deadline)
+        return replace(decision, simulations=simulations)
     except _Limit:
         return Decision("blocked", reason="limit")
