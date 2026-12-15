@@ -1,0 +1,36 @@
+name: Share a workflow
+description: Tell us where you tried Weave, including where native calls worked better.
+title: "[Workflow] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Please use invented examples. Omit private data, secrets and raw traces.
+        For security issues, follow [SECURITY.md](https://github.com/AtharvRaotole/weave/blob/main/SECURITY.md).
+  - type: dropdown
+    id: stage
+    attributes:
+      label: How far did you get?
+      options:
+        - Explored the playground
+        - Ran a Python example
+        - Connected one of my own tools
+        - Used my own tools again on a different day
+        - Decided against using Weave
+    validations:
+      required: true
+  - type: textarea
+    id: task
+    attributes:
+      label: What were you trying to do?
+      description: Include your framework, the tools involved and any change you needed to review.
+      placeholder: "LangGraph reads issues from five repos and drafts a release note. A person approves publishing."
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What happened?
+      description: What worked, where did you stop, and what would make you use it again?
+    validations:
+      required: true

@@ -249,6 +249,8 @@ Schema is checked (`type`, `enum`, `const`, `anyOf`/`oneOf`/`allOf`, `items`, `p
 
 #### Declared results: wrong keys caught before anything runs
 
+**Version note.** Both `returns=` and `error_key=` below require a build newer than PyPI 1.3.0.
+
 Declare what a tool returns and the check also follows its results through the script:
 
 ```python

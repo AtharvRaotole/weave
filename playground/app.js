@@ -11,6 +11,9 @@ let EFFECT = {};
 let ready = false;
 let current = PRESETS[0];
 let lastRun = null;
+let pending = null;
+let sharedSource = null;
+const example = PRESETS.find(p => p.id === "review");
 let animation = 0;
 let errLines = new Set();
 
@@ -92,6 +95,13 @@ function insert(text) {
 
 let checkTimer = 0;
 function onEdit() {
+  pending = null;
+  $("review").hidden = true;
+  $("run-text").textContent = "Run";
+  if (ready) {
+    clearResults("Run the new script to see its timeline.");
+    setStatus("Ready for a new run.");
+  }
   render();
   clearTimeout(checkTimer);
   checkTimer = setTimeout(liveCheck, 180);
@@ -116,6 +126,7 @@ function presetButtons() {
 
 function selectPreset(p) {
   current = p;
+  sharedSource = null;
   for (const b of $("presets").children) b.setAttribute("aria-selected", String(b.dataset.id === p?.id));
   $("blurb").textContent = p ? p.blurb : "A script someone shared with you. Check the plan, then hit Run.";
   const task = $("task");
@@ -141,7 +152,8 @@ function fromHash() {
   if (h.startsWith("code=")) {
     try {
       selectPreset(null);
-      src.value = b64.dec(h.slice(5));
+      sharedSource = b64.dec(h.slice(5));
+      src.value = sharedSource;
       onEdit();
       return true;
     } catch { /* fall through */ }
@@ -165,11 +177,20 @@ for (const el of document.querySelectorAll("[data-copy]")) {
 for (const el of document.querySelectorAll("[data-go]")) {
   el.addEventListener("click", () => {
     const target = $(el.dataset.go);
-    if (el.dataset.go === "timeline-card") doRun(false);
+    if (el.dataset.go === "plan-card" && !$("review").hidden) {
+      ($("reject").hidden ? $("again") : $("reject")).focus({preventScroll: true});
+    }
     target.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
   });
 }
-$("reset").addEventListener("click", () => { if (current) loadPreset(current, false); });
+$("reset").addEventListener("click", () => {
+  if (current) loadPreset(current, current.expect === "ok" && current.id === "review");
+  else if (sharedSource !== null) {
+    src.value = sharedSource;
+    onEdit();
+    liveCheck();
+  }
+});
 
 function toast(msg) {
   let t = document.querySelector(".toast");
@@ -216,8 +237,9 @@ function countText(c) {
 
 function writesText(c) {
   if (!c.writes) return "";
+  if (c.writes.kind === "templates") return "target known at run time: " + c.writes.templates.join(", ");
   if (c.writes.kind === "names") return `writes ${c.writes.names.join(", ")}`;
-  return "could write anything (no footprint declared)";
+  return "no write targets declared";
 }
 
 function renderPlan(plan, diags) {
@@ -236,11 +258,15 @@ function renderPlan(plan, diags) {
   const writes = plan.calls.filter((c) => c.effect === "reversible" || c.effect === "irreversible");
   const stages = Math.max(...plan.calls.map((c) => c.stage || 1));
   note.textContent = "Before anything runs";
+  const count = plan.max_calls == null ? `at least ${plan.min_calls}` :
+    plan.min_calls === plan.max_calls ? plan.max_calls : `${plan.min_calls} to ${plan.max_calls}`;
+  const maxWrites = writes.every(c => c.max_count != null)
+    ? writes.reduce((total, c) => total + c.max_count, 0) : null;
   const chips = [
-    `<span class="chip"><b>${plan.calls.length}</b> ${plan.calls.length === 1 ? "tool call in the code" : "tool calls in the code"}</span>`,
+    `<span class="chip"><b>${count}</b> ${count === 1 ? "tool call" : "tool calls"}</span>`,
     `<span class="chip"><b>${stages}</b> ${stages === 1 ? "stage" : "stages"}</span>`,
     writes.length
-      ? `<span class="chip write"><b>${writes.length}</b> ${writes.length === 1 ? "write" : "writes"}</span>`
+      ? `<span class="chip write">${Number.isSafeInteger(maxWrites) ? "up to " + plural(maxWrites, "write") : "write count unknown"}</span>`
       : `<span class="chip">no writes</span>`,
   ].join("");
   const rows = plan.calls.map((c, i) => {
@@ -257,7 +283,7 @@ function renderPlan(plan, diags) {
     </li>`;
   }).join("");
   box.innerHTML = `<div class="plan-sum">${chips}</div><ol class="plan" id="plan">${rows}</ol>` +
-    `<p class="note">Stage 1 calls can start right away. Stage 2 calls need a result from stage 1, and so on. <code>&lt;#1&gt;</code> means "uses the result of call #1". When it runs, calls that touch the same key also keep your order.</p>`;
+    `<p class="note">A loop can call the same tool many times. <code>&lt;#1&gt;</code> uses a result from row 1.</p>`;
   box.querySelectorAll(".plan li").forEach((li) => li.addEventListener("click", () => jumpTo(+li.dataset.line, 1)));
 }
 
@@ -284,33 +310,105 @@ function liveCheck() {
   try {
     const out = JSON.parse(check(src.value));
     showCheck(out.diagnostics, out.plan);
+    $("run-text").textContent = out.plan?.may_write ? "Review" : "Run";
+    return out;
   } catch (e) { crashed(e); }
 }
 
 // ---------- run ----------
 
+function clearResults(message) {
+  cancelAnimationFrame(animation);
+  lastRun = null;
+  $("replay").hidden = true;
+  $("stats").replaceChildren();
+  $("timeline").innerHTML = `<p class="empty">${esc(message)}</p>`;
+  $("effects").innerHTML = '<p class="empty">Nothing was written.</p>';
+  $("output").innerHTML = '<p class="empty">Nothing ran.</p>';
+  $("status").removeAttribute("title");
+  explain("");
+}
+
+function reviewDecision(rejected) {
+  $("review").hidden = false;
+  $("approve").hidden = $("reject").hidden = rejected;
+  $("draft").hidden = !rejected || src.value !== example.code;
+  $("again").hidden = !rejected;
+  $("review-message").textContent = rejected
+    ? "Rejected. No tools ran, including the reads."
+    : "Approve the whole script? No tools have run yet.";
+  setStatus(rejected ? "Rejected. 0 tools called." : "Waiting for review.");
+  clearResults(rejected ? "You rejected the plan." : "Waiting for your decision.");
+}
+
 function doRun(scroll = true) {
   if (!ready) return;
+  clearTimeout(checkTimer);
+  pending = null;
+  $("review").hidden = true;
+  const checked = liveCheck();
+  if (!checked) return;
+  if (!checked.ok) {
+    setStatus("Rejected by the check. 0 tools called.", "bad");
+    clearResults("The check failed, so nothing got scheduled.");
+    explain("<b>The check turned this script away, so no tool was called.</b> Select a problem to see its line.", "bad");
+    if (scroll) $("check-card").scrollIntoView({block: "nearest"});
+    return;
+  }
+  if (typeof checked.plan?.may_write !== "boolean") {
+    clearResults("No plan available.");
+    setStatus("Cannot review this script. 0 tools called.", "bad");
+    return;
+  }
+  // The browser is the host. Hold all calls, even reads, until the decision.
+  if (checked.plan.may_write) {
+    pending = src.value;
+    reviewDecision(false);
+    if (scroll) $("plan-card").scrollIntoView({block: "nearest"});
+    return;
+  }
+  execute(src.value, scroll);
+}
+
+$("approve").addEventListener("click", () => {
+  if (pending === null || src.value !== pending) return;
+  const reviewed = pending;
+  pending = null;
+  $("review").hidden = true;
+  execute(reviewed, true);
+});
+$("reject").addEventListener("click", () => {
+  if (pending === null) return;
+  pending = null;
+  reviewDecision(true);
+  ($("draft").hidden ? $("again") : $("draft")).focus({preventScroll: true});
+});
+$("again").addEventListener("click", () => doRun());
+$("draft").addEventListener("click", () => {
+  // Only offer this edit for the exact bundled example, never arbitrary code.
+  if (src.value !== example.code) return;
+  src.value = example.code.replace(/post_slack\("#general", report\)\s*$/, "");
+  $("blurb").textContent = "With the post removed, the three reads can run together. The report stays here.";
+  onEdit();
+  doRun();
+  if (lastRun?.ok) explain(`<b>${esc(lastRun.stdout.trim())}.</b> Three reads ran together. No post was made.`);
+});
+
+function execute(source, scroll) {
   const btn = $("run");
   btn.disabled = true;
   let out;
   const t0 = performance.now();
-  try { out = JSON.parse(run(src.value)); } catch (e) { crashed(e); return; }
+  try { out = JSON.parse(run(source)); } catch (e) { crashed(e); return; }
   const wall = performance.now() - t0;
   btn.disabled = false;
   lastRun = out;
   if (out.stage === "check") {
     showCheck(out.diagnostics);
     setStatus(`Rejected by the check. 0 tools called.`, "bad");
-    $("stats").innerHTML = "";
-    $("timeline").innerHTML = `<p class="empty">The check failed, so nothing got scheduled.</p>`;
-    $("effects").innerHTML = `<p class="empty">Nothing was written.</p>`;
-    $("output").innerHTML = `<p class="empty">Nothing ran. Fix what the check found and try again.</p>`;
-    $("replay").hidden = true;
-    explain(`<b>The check turned this script away, so no tool was called.</b> That's the point: a typo can't leave a job half done, with an email already sent and the next step broken. The problems are listed under Check. Click one to jump to its line.`, "bad");
+    clearResults("The script failed validation.");
     return;
   }
-  liveCheck();
   explainRun(out);
   const n = out.calls.length;
   setStatus(out.ok ? `Done. ${plural(n, "call")}, ${fmtMs(out.total_ms)} virtual` : `Stopped on an error after ${plural(n, "call")}`, out.ok ? "ok" : "bad");
@@ -320,7 +418,7 @@ function doRun(scroll = true) {
   renderEffects(out);
   renderOutput(out);
   $("replay").hidden = n === 0;
-  if (scroll && matchMedia("(max-width: 1000px)").matches) $("timeline-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  if (scroll) $("timeline-card").scrollIntoView({block: "start"});
 }
 
 function explain(html, cls) {
@@ -522,7 +620,6 @@ init().then(() => {
   $("ver").textContent = `Runtime v${version()}, compiled to WebAssembly`;
   setStatus("Ready. Pick an example or edit the script.");
   render();
-  liveCheck();
   doRun(false);
 }).catch((e) => {
   console.error(e);

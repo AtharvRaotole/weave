@@ -1,0 +1,5 @@
+repos = ["acme/api", "acme/web", "acme/cli"]
+counts = [len(gh_issues(r)) for r in repos]
+report = f"{sum(counts)} open issues across {len(repos)} repos"
+print(report)
+post_slack("#general", report)

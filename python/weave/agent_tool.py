@@ -710,10 +710,7 @@ class WeaveTool:
             self._pending_reply = None
         if not isinstance(source, str):
             return 'error: source must be a string'
-        if not source.endswith("\n"):
-            source += "\n"
-        source = echo_last_expression(source)
-        prelude = self._prelude(source) if self.persist_variables else ""
+        source, prelude = self._prepare_source(source)
         problems = self.engine.check(prelude + source)
         if problems:
             return "error: the script did not pass the static check\n" + "\n".join(_shift_lines(p, prelude) for p in problems)
@@ -751,15 +748,20 @@ class WeaveTool:
             return out if out.strip() else "(replied)"
         return out if out.strip() else "(the script printed nothing; print the values you need)"
 
+    def _prepare_source(self, source: str) -> tuple[str, str]:
+        """Use exactly the same script and persisted inputs for preview and approval."""
+        if not source.endswith("\n"):
+            source += "\n"
+        source = echo_last_expression(source)
+        return source, self._prelude(source) if self.persist_variables else ""
+
     def plan(self, source: str) -> dict:
         """The static plan of a script, without running anything (see `Engine.plan`).
 
         Lists every tool call site: its effect, how many times it can run, where each argument comes from (a
         literal, or the results of other calls), what it may write, and which calls it waits for. Line numbers
         are the script's own, as in error messages."""
-        if not source.endswith("\n"):
-            source += "\n"
-        prelude = self._prelude(source) if self.persist_variables else ""
+        source, prelude = self._prepare_source(source)
         return _shift_plan(self.engine.plan(prelude + source), prelude)
 
     def _ask_approval(self, source: str, prelude: str) -> str | None:

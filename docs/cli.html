@@ -18,7 +18,11 @@
     <h1>CLI</h1>
   </header>
   <main>
-    <p><code>pip install</code> installs the <code>weave</code> command. <code>cargo run -p weave-cli --</code> is the same four commands for echo and const tools, without Python.</p>
+    <p><code>pip install weave-lang</code> installs the Python <code>weave</code> command. Builds after 1.3.0 include a simulated draft review that runs offline. Use a new filename for the redirect.</p>
+    <pre>weave demo
+weave demo --source &gt; my_weave_demo.py
+python my_weave_demo.py</pre>
+    <p>The Rust CLI also supports the following commands with echo and const tools.</p>
     <pre>weave check FILE [--tool name=weather,effect=read,arity=1]
 weave run FILE [--tool name=weather,effect=read,behavior=echo] [--trace-out trace.json]
 weave replay FILE --trace trace.json [--tool ...]

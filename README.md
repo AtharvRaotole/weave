@@ -2,51 +2,81 @@
 
 # Weave
 
-**Your agent writes one short script. Weave checks it, shows you every call and write it can make, then runs the calls in parallel where it can.**
+**Review an agent’s plan before the first tool call. Run independent reads in parallel.**
 
 [![CI](https://github.com/AtharvRaotole/weave/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AtharvRaotole/weave/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/AtharvRaotole/weave)](https://github.com/AtharvRaotole/weave/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/AtharvRaotole/weave/blob/main/LICENSE)
 [![AtharvRaotole/weave MCP server](https://glama.ai/mcp/servers/AtharvRaotole/weave/badges/score.svg)](https://glama.ai/mcp/servers/AtharvRaotole/weave)
 
-[Quickstart](#quickstart) · [Plan preview](#see-the-plan-before-anything-runs) · [How it compares](#how-it-compares) · [Getting started](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md) · [Benchmarks](https://github.com/AtharvRaotole/weave/blob/main/docs/benchmarks.md) · [Paper](https://github.com/AtharvRaotole/weave/blob/main/docs/paper/weave.md) · [Production](https://github.com/AtharvRaotole/weave/blob/main/docs/production.md) · [Full reference](https://github.com/AtharvRaotole/weave/blob/main/docs/reference.md)
-
-**[Try it in your browser](https://atharvraotole.github.io/weave/)**: the real parser, check and scheduler compiled to WebAssembly, with mock tools. Nothing to install.
-
-<img src="https://raw.githubusercontent.com/AtharvRaotole/weave/main/assets/demo.gif" alt="Terminal recording of python examples/demo.py: one Weave script makes 13 tool calls in 4 overlapping waves in 1.2 s" width="720">
+**[Try the playground](https://atharvraotole.github.io/weave/#review)** · [Python quickstart](#quickstart) · [LangGraph review](https://github.com/AtharvRaotole/weave/blob/main/examples/langgraph_review.py) · [MCP](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md#recipe-3-an-mcp-client-through-weave-mcp) · [Benchmarks](#results)
 
 </div>
 
-With native function calling, every round of tool calls costs a model round trip, and every raw result goes back
-into context. With Weave, the model writes one script in a restricted Python subset (loops, comprehensions,
-helpers). A Rust runtime runs the script's independent reads together, orders writes by their declared effects, and
-returns only what the script printed.
-
-```bash
-pip install weave-lang
-```
-
-Say the model is asked which of three cities is warmest. Instead of three tool calls and three round trips, it sends
-one script:
+You asked for a **draft**. Your agent wrote a script that reads issues from three repos,
+summarizes them, then posts to `#general`. Would you catch the last line?
 
 ```python
-temps = {c: get_weather(c) for c in ["Paris", "Tokyo", "Lima"]}
-warmest = max(temps, key=lambda c: temps[c])
-print(warmest, temps[warmest])
+repos = ["acme/api", "acme/web", "acme/cli"]
+counts = [len(gh_issues(r)) for r in repos]
+report = f"{sum(counts)} open issues across {len(repos)} repos"
+print(report)
+post_slack("#general", report)
 ```
 
-Weave runs the three `get_weather` calls at the same time and hands back one line: `Tokyo 22`.
+[Reject the plan in your browser](https://atharvraotole.github.io/weave/#review).
+**Zero tools run**, including the reads. Choose **Run draft only** to remove the post,
+run three simulated lookups in parallel and see the report. No API key or installation.
 
-The whole script is checked before the first call runs: unknown tools, a misspelled keyword
-(`get_weather(cty="Paris")` gets "did you mean `city`?"), a missing argument, or for MCP tools a
-literal that doesn't match the tool's JSON schema. So a typo on the last line stops the script before
-the first line's write happens. [What the check covers](https://github.com/AtharvRaotole/weave/blob/main/docs/reference.md#what-the-check-catches-before-anything-runs).
+Weave gives your agent one tool, `run_weave(source)`. A Rust runtime checks a restricted Python
+subset, plans the possible calls and their dependencies, and can ask your application for approval
+before executing a script that may write. Independent reads can overlap. Your model gets the
+printed summary without needing the raw issues in its context.
 
-Declare what a tool returns (`weave.declare(returns='{"temp_c": int, "sky": str}')`) and the check follows its
-results too: `get_weather("Paris")["temp"]` gets "did you mean 'temp_c'?" before any call goes out. Replaying the
-6,653 scripts from our recorded BFCL runs, it flagged 50: 45 had really failed at run time on that line (29 after an
-earlier call had already run), and 3 were false alarms from a learned shape that missed a variant.
-[How it works and what it skips](https://github.com/AtharvRaotole/weave/blob/main/docs/reference.md#declared-results-wrong-keys-caught-before-anything-runs).
+## Quickstart
+
+Install [`weave-lang`](https://pypi.org/project/weave-lang/) in a fresh environment with
+Python 3.9–3.13. The unrelated W&B package also imports as `weave`.
+
+```bash
+python -m pip install weave-lang
+```
+
+Paste this into Python. It works offline with the published 1.3.0 wheel.
+
+```python
+import weave
+
+calls = []
+
+@weave.declare(effect="read", arity=1)
+def issue_count(repo):
+    calls.append(repo)
+    return {"api": 3, "web": 4, "cli": 2}[repo]
+
+@weave.declare(effect="irreversible", arity=2)
+def post_slack(channel, text):
+    calls.append(channel)  # mock only
+
+tool = weave.WeaveTool([issue_count, post_slack], approve=lambda plan: "Draft only")
+draft = 'total = sum(issue_count(r) for r in ["api", "web", "cli"])\nprint(total)\n'
+proposal = draft + 'post_slack("#general", str(total))\n'
+
+print(tool.plan(proposal)["text"])
+print(tool.run(proposal))  # [not approved] Nothing ran ...
+assert calls == []
+print(tool.run(draft))     # 9
+assert sorted(calls) == ["api", "cli", "web"]
+```
+
+**Try your own tool.** Replace `issue_count` with one read-only function from your app.
+Keep the write simulated. Compare the plan and the actual calls before connecting real writes.
+The host must declare effects accurately and enforce permissions. The plan can flag a future
+write even when its exact contents will only be known at run time.
+
+- [Standalone Python starter](https://github.com/AtharvRaotole/weave/blob/main/python/weave/demo.py) matches the browser task. With a build from this branch, `weave demo` runs it and `weave demo --source` prints the editable file. The 1.3.0 wheel predates these CLI commands.
+- [LangGraph with a review step](https://github.com/AtharvRaotole/weave/blob/main/examples/langgraph_review.py) pauses before the first read, then resumes on approval or rejection.
+- [Agent integrations](#works-with) · [Install options](#install) · [Report a workflow](https://github.com/AtharvRaotole/weave/issues/new?template=workflow.yml)
 
 ## See the plan before anything runs
 
@@ -89,12 +119,9 @@ against real runs on tens of thousands of random scripts; anything it can't know
 never guessed. Full example: [`examples/plan_preview.py`](https://github.com/AtharvRaotole/weave/blob/main/examples/plan_preview.py),
 details in the [reference](https://github.com/AtharvRaotole/weave/blob/main/docs/reference.md#see-the-plan-before-it-runs).
 
-Does it help? On a pre-registered fan-out suite against real services it passed 40/40 tasks vs 27/40 for plain
-function calling, at about half the cost. It's not a win everywhere though: on BFCL multi-turn it was a small,
-not significant gain in one round (159/378 vs 140/378), a clear loss with GPT-5.4 mini in another (18/60 vs 27/60),
-a barely-met long-context result that a later confirmation run did not confirm, and a draw on tau-bench. Details below.
-
-Try it, break it, and tell us what went wrong. Issues and PRs are very welcome.
+Weave also checks tool names, keywords, required arguments and supported MCP schema constraints
+before running a script. The development branch adds [declared result checks](https://github.com/AtharvRaotole/weave/blob/main/docs/reference.md#declared-results-wrong-keys-caught-before-anything-runs)
+and `error_key=`. Both require a newer build than 1.3.0.
 
 ## Results
 
@@ -103,7 +130,7 @@ Try it, break it, and tell us what went wrong. Issues and PRs are very welcome.
 Pre-registered, on fresh tasks, against native function calling with the same model, tools and settings
 ([paper §5.17–5.19](https://github.com/AtharvRaotole/weave/blob/main/docs/paper/weave.md), [all rounds](https://github.com/AtharvRaotole/weave/blob/main/docs/benchmarks.md)):
 
-- **Fan-out on real services** (SQLite, git, files, HTTP, PyPI): **40/40 vs 27/40** passed, **2.1–2.7 s vs 4.3 s** per
+- **Fan-out on real services** (SQLite, git, files, HTTP, PyPI): **40/40 vs 27/40** trials passed (10 tasks × 2 repeats × 2 models, [raw summary](https://github.com/AtharvRaotole/weave/blob/main/bench/results/v12/confirm9-summary.json)), **2.1–2.7 s vs 4.3 s** per
   task, at **0.45–0.50× the cost** (GPT-4.1 and GPT-5.4 mini).
 - **BFCL v4 multi-turn** (round 9, public tasks and grader): **0.86× the cost** and 25 % fewer tokens. Success: **+3 tasks with
   GPT-4.1 (38 vs 35 of 60), but −9 with GPT-5.4 mini (18 vs 27), a significant loss.**
@@ -133,15 +160,16 @@ the model sees them. Skip it when each step waits for a person, or when a small 
 Letting the model write code instead of one JSON call at a time is not new, and Weave builds on that work.
 What's different is where the code runs and what you know before it does.
 
-| | the model writes | runs where | parallel calls | known before the first call |
+| | the model writes | runs where | parallel calls | planning and approval |
 |---|---|---|---|---|
 | Native function calling | one JSON call per tool | your app | several per turn if the model asks | this round's calls, one round at a time |
 | [LLMCompiler](https://arxiv.org/abs/2312.04511) | a DAG of calls | your app | yes, from the DAG | the DAG (no loops or branches) |
 | [CodeAct](https://arxiv.org/abs/2402.01030), [smolagents](https://github.com/huggingface/smolagents) | full Python | a Python executor or a sandbox | if the code does it | the code; bad tool calls fail at run time |
-| [Anthropic programmatic tool calling](https://www.anthropic.com/research/advanced-tool-use) | Python | Anthropic's code execution container | if the code uses async | the code |
-| [OpenAI programmatic tool calling](https://developers.openai.com/api/docs/guides/tools-programmatic-tool-calling) | JavaScript | OpenAI's hosted V8 | if the code uses promises | the code (their docs suggest direct calls for writes) |
-| [Cloudflare Code Mode](https://blog.cloudflare.com/code-mode/) | TypeScript | a V8 isolate on Workers | if the code uses promises | the code |
-| **Weave** | a Python subset | a Rust runtime in your process | automatic, from data flow and declared effects | tool names, arguments, schemas and declared result keys checked, plus a plan of every call and write you can approve |
+| [Anthropic programmatic tool calling](https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling) | Python | Anthropic's code execution container | if the code uses async | the code |
+| [OpenAI programmatic tool calling](https://developers.openai.com/api/docs/guides/tools-programmatic-tool-calling) | JavaScript | OpenAI's hosted V8 | if the code uses promises | their docs suggest direct calls for writes and support MCP approval during execution |
+| [Cloudflare Code Mode](https://developers.cloudflare.com/agents/tools/codemode/how-it-works/) | TypeScript | isolated executor | if the code uses promises | its runtime supports action approvals and replay |
+| [Pydantic AI Code Mode](https://pydantic.dev/docs/ai/harness/code-mode/) | Python | Monty sandbox | explicit in the script | tools requiring approval stay native |
+| **Weave** | a Python subset | a Rust runtime in your process | automatic, from data flow and declared effects | tool names, arguments, schemas and declared result keys checked, plus a plan of possible calls and writes you can approve |
 
 When to pick something else: the hosted options need no runtime on your side, and full Python can import
 libraries, which Weave's subset can't. And if a small model has to think after every single result, plain
@@ -158,7 +186,9 @@ pip install weave-lang
 The package is `weave-lang` (import `weave`). Python 3.9–3.13, Linux, macOS and Windows.
 More options: [getting started](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md).
 
-## Quickstart
+## Connect an OpenAI model
+
+Install `openai` and set `OPENAI_API_KEY` for this example. It makes paid model calls.
 
 ```python
 import weave
@@ -182,7 +212,7 @@ while True:
 print(msg.content)
 ```
 
-No API key? `python examples/demo.py`, `python examples/quickstart.py` and `python examples/plan_preview.py` run offline.
+From a repository checkout, `python examples/demo.py`, `python examples/quickstart.py` and `python examples/plan_preview.py` run offline.
 
 ## When should an agent ask a question?
 
@@ -200,10 +230,10 @@ stops when a proposed write is still ambiguous. See the
 
 | stack | how |
 |---|---|
-| OpenAI Chat Completions / Responses | `tool.chat_tool()`, `tool.responses_tool()` |
+| OpenAI Chat Completions / Responses | [Chat loop](#connect-an-openai-model), `tool.chat_tool()`, `tool.responses_tool()` |
 | OpenAI Agents SDK | `Agent(tools=[tool.agents_tool()])` |
 | LangChain / LangGraph | `tool.langchain_tool()` |
-| Claude Desktop, Cursor, VS Code, Claude Code | `weave mcp-config --client claude --config tools.json --write` (or `cursor`, `vscode`, `claude-code`) |
+| Claude Desktop, Cursor, VS Code, Claude Code | [Install the separate `weave-mcp` binary](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md#recipe-3-an-mcp-client-through-weave-mcp) and configure your client |
 | Rust hosts, the `weave` CLI | [runtime reference](https://github.com/AtharvRaotole/weave/blob/main/docs/runtime.html), [CLI](https://github.com/AtharvRaotole/weave/blob/main/docs/cli.html) |
 
 ## Learn more

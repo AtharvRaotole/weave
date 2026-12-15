@@ -21,7 +21,7 @@ See [benchmarks](benchmarks.md) for what has and has not been measured.
 
 ## Where you can use it
 
-| You have | Use | Status in 1.0 |
+| You have | Use | Support |
 | --- | --- | --- |
 | A Python app calling any function-calling model API (OpenAI Chat Completions or Responses, or anything that takes a JSON-schema tool) | `weave.WeaveTool` | Supported |
 | The OpenAI Agents SDK | `WeaveTool.agents_tool()` (`pip install openai-agents`) | Supported; tested in CI |
@@ -29,8 +29,8 @@ See [benchmarks](benchmarks.md) for what has and has not been measured.
 | A script you want to run, check or replay from a shell | the `weave` CLI | Supported |
 | A Rust host | the `weave` crate (`crates/weave`) | Supported; not published to crates.io |
 
-Not in 1.0: remote (HTTP/SSE) MCP transports, async Python tool functions, a
-step debugger. See [production](production.md) for the full support statement.
+Remote (HTTP/SSE) MCP transports, async Python tool functions and a step debugger
+are not supported. See [production](production.md) for the full support statement.
 
 ## Install
 
@@ -75,8 +75,28 @@ Check the install:
 
 ```bash
 python -c "import weave; print(weave.__version__)"   # 1.3.0
-python examples/quickstart.py                        # prints 49, then "quickstart ok"
+python -c 'import weave; print(weave.Engine().run("print(40 + 9)\n").stdout.strip())'  # 49
 ```
+
+## Review a draft before anything runs
+
+[Try the browser example](https://atharvraotole.github.io/weave/#review). The agent proposes a
+Slack post after gathering issues. Reject it and choose **Run draft only**. The three reads
+run together and the post is gone. Every service in the demo is simulated.
+
+To try it locally, choose **Python starter** in the playground and run `python weave_demo.py`.
+From a checkout, run [`python python/weave/demo.py`](../python/weave/demo.py). It uses the real Weave runtime with mock functions and works on 1.3.0.
+With a wheel built from this branch, you can also run the following from any directory.
+
+```bash
+weave demo
+weave demo --source > my_weave_demo.py
+python my_weave_demo.py
+```
+
+Choose a new filename for the redirect. The CLI demo, declared result schemas (`returns=`)
+and error dictionaries (`error_key=`) are newer than PyPI 1.3.0. Commands that start with
+`python examples/` assume a repository checkout.
 
 ## Recipe 1: a one-file script (no model, no key)
 
@@ -232,6 +252,26 @@ agent = Agent(name="orders", tools=[tool.agents_tool()])
 
 Full offline-runnable versions: `examples/langgraph_agent.py` and `examples/agents_sdk_agent.py` (add `--live` to
 use a real model).
+
+### Approve a batch in LangGraph
+
+[The standalone example](../examples/langgraph_review.py) runs with `uv run examples/langgraph_review.py`
+from the checkout, or install `langgraph==1.2.22` and `langchain-core==1.8.1` alongside Weave
+in a Python 3.10–3.13 environment and run it with Python. No key or model is needed.
+
+1. Pass a proposed script as `source`. A preview node saves the source and plan in the graph state.
+2. A second node calls [LangGraph interrupt](https://docs.langchain.com/oss/python/langgraph/interrupts)
+   for scripts that may write. The graph pauses before any read. Put the interrupt outside
+   `approve=`, which treats an exception as a refusal.
+3. Resume the same thread with a trusted reviewer's decision. The example checks the plan again.
+   Rejection runs zero tools. Approval permits three reads and one simulated post.
+   A read-only script proceeds without a review.
+
+The example uses an in-memory checkpointer and scripted decisions. For a service, use durable
+storage, authorize who can resume each thread and protect checkpoint data. A plan can show a
+target or payload as unknown. If the reviewer needs the final text, run a separate read-only
+draft first. Enforce permissions in the tool and make writes idempotent where possible.
+A retried node can call a tool again.
 
 ## Recipe 4: hard deadlines and cancelling a run
 

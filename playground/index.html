@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Weave playground: one checked script instead of a dozen tool calls</title>
-  <meta name="description" content="Weave lets an LLM agent write one short Python-like script instead of a dozen tool calls. Try it here: see the check, every write before it runs, and which calls run at the same time.">
+  <title>Weave | Review an agent script before any tool runs</title>
+  <meta name="description" content="Review an agent script before any tool runs. Reject a simulated Slack post, then run three independent reads in parallel.">
   <meta name="theme-color" content="#ffffff">
   <meta property="og:title" content="Weave playground">
-  <meta property="og:description" content="Write a script, hit Run, and see what Weave does with it. The real parser, check and scheduler in your browser.">
+  <meta property="og:description" content="The agent was asked for a draft. It added a Slack post. Review the plan and decide what runs.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://atharvraotole.github.io/weave/">
   <meta property="og:image" content="https://atharvraotole.github.io/weave/og.png">
@@ -39,28 +39,22 @@
   </header>
 
   <section class="hero">
-    <p class="eyebrow">For people building LLM agents</p>
-    <h1>Let your agent write one short script instead of a dozen tool calls</h1>
-    <p class="lede">Weave is a small Python-like language for tool calling. The model writes one script, Weave checks it and shows you every write before anything runs, then runs the calls that don't need each other at the same time.</p>
+    <h1>Review an agent script before any tool runs</h1>
+    <p class="lede">Weave checks the calls in a Python-like script, shows you what could change and runs independent reads in parallel.</p>
     <div class="cta">
-      <button class="install big" data-copy="pip install weave-lang" title="Copy the install command"><span class="prompt">$</span> pip install weave-lang<span class="copy-hint">copy</span></button>
-      <a class="gh-link" href="https://github.com/AtharvRaotole/weave">Code and docs on GitHub</a>
+      <button class="btn primary" data-go="plan-card">Review the plan <span aria-hidden="true">↓</span></button>
+      <a class="gh-link" href="weave_demo.py" download>Python starter</a>
+      <a class="gh-link" href="https://github.com/AtharvRaotole/weave/blob/main/examples/langgraph_review.py">LangGraph example</a>
     </div>
-    <p class="fine">This page runs the real Weave runtime in your browser (compiled to WebAssembly) against fake tools with set delays. No model, no network, nothing leaves the page.</p>
+    <p class="fine">Real Weave runtime in your browser. All tools are simulated. No messages are sent.</p>
   </section>
-
-  <ol class="steps" aria-label="How to use this page">
-    <li><button data-go="editor-panel"><span class="step-n">1</span><span><b>Pick an example</b><span>Each tab is a task plus the script a model might write for it. Edit it if you like.</span></span></button></li>
-    <li><button data-go="check-card"><span class="step-n">2</span><span><b>Read the check and plan</b><span>Before anything runs, Weave lists every tool call and flags every write.</span></span></button></li>
-    <li><button data-go="timeline-card"><span class="step-n">3</span><span><b>Hit Run</b><span>See which calls ran at the same time, what got written and what came back.</span></span></button></li>
-  </ol>
 
   <main class="layout">
     <section class="col editor-col" aria-label="Script">
       <div class="panel editor-panel" id="editor-panel">
         <div class="panel-head step-head">
           <h2><span class="step">1</span>Script</h2>
-          <span class="head-note">Pick an example, or write your own</span>
+          <span class="head-note">Edit the script or choose an example</span>
         </div>
         <div class="panel-head tabs-head">
           <div class="presets" role="tablist" aria-label="Examples" id="presets"></div>
@@ -77,11 +71,11 @@
         <div class="bar">
           <button class="btn primary run" id="run" disabled>
             <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4.5 2.8v10.4l8.6-5.2z"/></svg>
-            <span>Run</span><kbd id="kbd">Ctrl Enter</kbd>
+            <span id="run-text">Run</span><kbd id="kbd">Ctrl Enter</kbd>
           </button>
           <span class="status" id="status" role="status">Loading the runtime...</span>
           <span class="spacer"></span>
-          <button class="btn" id="share" title="Copy a link to this script">Share</button>
+          <button class="btn" id="share" title="The link includes your script. Remove private data before sharing.">Share</button>
           <button class="btn" id="reset" title="Put the example back">Reset</button>
         </div>
       </div>
@@ -95,10 +89,9 @@
     <section class="col out-col" aria-label="Results">
       <article class="panel" id="check-card">
         <div class="panel-head">
-          <h2><span class="step">2</span><span class="dot" id="check-dot"></span>Check</h2>
+          <h2><span class="dot" id="check-dot"></span>Check</h2>
           <span class="head-note" id="check-note">Runs as you type</span>
         </div>
-        <p class="help">Weave reads the script before running it and checks every call against the tools: names, arguments and the keys you read from results.</p>
         <div class="panel-body" id="check"><p class="empty">Checking...</p></div>
       </article>
 
@@ -107,8 +100,16 @@
           <h2><span class="step">2</span>Plan</h2>
           <span class="head-note" id="plan-note">Before anything runs</span>
         </div>
-        <p class="help">Every tool call the script can make, worked out from the code alone. Highlighted rows change something, so you see every write before you hit Run.</p>
         <div class="panel-body" id="plan-box"><p class="empty">Shows up once the check passes.</p></div>
+        <div id="review" hidden>
+          <p id="review-message" role="status"></p>
+          <div class="decisions">
+            <button class="btn primary" id="reject">Reject</button>
+            <button class="btn" id="approve">Approve and run</button>
+            <button class="btn primary" id="draft" hidden>Run draft only</button>
+            <button class="btn" id="again" hidden>Review again</button>
+          </div>
+        </div>
       </article>
 
       <article class="panel" id="timeline-card">
@@ -143,7 +144,7 @@
 
   <footer>
     <div class="foot-inner">
-      <p>Times here are virtual, not a benchmark. Each fake tool has a set delay (see Tools), and the clock only moves when everything is waiting on it, so the same script always gives the same timeline. Real tools are messier.</p>
+      <p><a href="https://github.com/AtharvRaotole/weave/issues/new?template=workflow.yml">Tell us what you tried</a>. Times here are virtual, not a benchmark. Each fake tool has a set delay (see Tools), and the clock only moves when everything is waiting on it, so the same script always gives the same timeline. Real tools are messier.</p>
       <p><a href="https://github.com/AtharvRaotole/weave">github.com/AtharvRaotole/weave</a><span class="sep"></span>MIT<span class="sep"></span><span id="ver"></span></p>
     </div>
   </footer>

@@ -1,4 +1,5 @@
 [
+  {"id": "review", "name": "Draft only", "task": "Draft an issue report across three repos. Keep it private.", "blurb": "The agent added a post to #general. Reject the plan, then try the read-only draft.", "expect": "ok"},
   {"id": "morning", "name": "Morning update", "task": "Get the weather for our three offices and the open issue count, then post a morning update to #general.", "blurb": "Four lookups start together. The post can't be undone, so it waits for them, and the plan shows it before anything runs.", "expect": "ok"},
   {"id": "fanout", "name": "Fan out", "task": "Which of these five cities is warmest right now?", "blurb": "Five lookups that don't need each other, all started at once.", "expect": "ok"},
   {"id": "chain", "name": "Summarize hits", "task": "Search for \"parallel tool calls\" and give me a short note on each hit.", "blurb": "Each call waits only for the values it needs.", "expect": "ok"},
