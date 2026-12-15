@@ -9,7 +9,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/AtharvRaotole/weave/blob/main/LICENSE)
 [![AtharvRaotole/weave MCP server](https://glama.ai/mcp/servers/AtharvRaotole/weave/badges/score.svg)](https://glama.ai/mcp/servers/AtharvRaotole/weave)
 
-**[Try the playground](https://atharvraotole.github.io/weave/#review)** · [Python quickstart](#quickstart) · [LangGraph review](https://github.com/AtharvRaotole/weave/blob/main/examples/langgraph_review.py) · [MCP](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md#recipe-3-an-mcp-client-through-weave-mcp) · [Benchmarks](#results)
+**[Try the playground](https://atharvraotole.github.io/weave/#review)** · [Try a failing test](https://atharvraotole.github.io/weave/regressions/) · [Python quickstart](#quickstart) · [LangGraph review](https://github.com/AtharvRaotole/weave/blob/main/examples/langgraph_review.py) · [MCP](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md#recipe-3-an-mcp-client-through-weave-mcp) · [Benchmarks](#results)
 
 </div>
 
