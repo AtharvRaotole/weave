@@ -192,7 +192,30 @@ def top_customer(n, seed, split):
                 customers[best]["name"], min_tool_calls=n + 1, min_dependent_rounds=2)
 
 
-FAMILIES = {f.__name__: f for f in (fanout_sum, partial_failure, order_value, chain, triage, notify_gold, top_customer)}
+def dedupe_writes(n, seed, split):
+    """One send per distinct (recipient, text) pair, including nonadjacent repeats."""
+    if not 4 <= n <= 64:
+        raise ValueError("dedupe_writes needs 4 to 64 requests")
+    rng = random.Random(f"dedupe_writes:{n}:{seed}")
+    ids = _ids(rng, "C", max(2, n // 3))
+    customers = {c: {"name": rng.choice(NAMES), "tier": "silver", "region": "north"} for c in ids}
+    texts = ["Ready for pickup.", "Your order shipped.", "Your return arrived."]
+    # Either field alone would drop a legitimate send. Replay the first
+    # request at the end so comparing just adjacent records also fails.
+    pairs = [(ids[0], texts[0]), (ids[1], texts[0]), (ids[0], texts[1])]
+    pairs.extend((rng.choice(ids), rng.choice(texts)) for _ in range(n - 4))
+    pairs.append(pairs[0])
+    writes = tuple(sorted({("send_message", c, text) for c, text in pairs}))
+    return Task(f"dedupe_writes-n{n}-s{seed}", "dedupe_writes", split, n, seed,
+                "Send one message for each distinct [customer_id, text] pair, in any order. "
+                "Do not repeat a send. Answer with only the number of messages sent. "
+                f"Requests: {json.dumps(pairs)}",
+                {"requests": pairs, "customers": customers}, str(len(writes)), writes,
+                min_tool_calls=len(writes), min_dependent_rounds=1)
+
+
+FAMILIES = {f.__name__: f for f in (fanout_sum, partial_failure, order_value, chain, triage,
+                                     notify_gold, top_customer, dedupe_writes)}
 
 
 def make(family, n, seed, split):
@@ -238,8 +261,10 @@ CONFIRM3 = tuple([make(t.family, t.size, t.seed + 300, "confirm3") for t in HELD
                  + [make(f, n, s, "confirm3") for f, n, s in [("triage", 10, 403), ("triage", 24, 404),
                                                                 ("notify_gold", 16, 403)]])
 
+WRITE_DEV = tuple(make("dedupe_writes", n, 701, "write_dev") for n in (4, 8, 16))
+
 SUITES = {"dev": DEV, "held_out": HELD_OUT, "scaling": SCALING, "confirm": CONFIRM, "confirm2": CONFIRM2,
-          "confirm3": CONFIRM3}
+          "confirm3": CONFIRM3, "write_dev": WRITE_DEV}
 
 
 def manifest(suite):

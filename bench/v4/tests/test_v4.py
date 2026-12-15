@@ -17,10 +17,51 @@ from bench.v4 import stats  # noqa: E402
 from bench.v4.agent import trial  # noqa: E402
 from bench.v4.mock import OracleClient  # noqa: E402
 from bench.v4.run import main  # noqa: E402
-from bench.v4.tasks import SUITES, manifest  # noqa: E402
+from bench.v4.tasks import SUITES, make, manifest  # noqa: E402
 
 
 class Suites(unittest.TestCase):
+    def test_notification_identity_is_recipient_and_text(self):
+        task = make("dedupe_writes", 8, 701, "write_dev")
+        pairs = task.data["requests"]
+        self.assertEqual(len(pairs), 8)
+        self.assertLess(len(set(pairs)), len(pairs))
+        self.assertLess(len({c for c, _ in pairs}), len(set(pairs)))
+        self.assertLess(len({text for _, text in pairs}), len(set(pairs)))
+        self.assertCountEqual(task.writes, [("send_message", *pair) for pair in set(pairs)])
+        self.assertEqual(task.answer, str(len(set(pairs))))
+        for name, tasks in SUITES.items():
+            self.assertEqual(any(t.family == "dedupe_writes" for t in tasks), name == "write_dev")
+
+    def test_duplicate_send_fails_even_with_the_right_answer(self):
+        task = SUITES["write_dev"][0]
+
+        class RepeatedSend(OracleClient):
+            def complete(self, messages, tools):
+                msg, usage, attempts = super().complete(messages, tools)
+                if self.n == 1:
+                    calls = msg["tool_calls"]
+                    if self.mode == "native":
+                        calls.append({**calls[0], "id": "repeat"})
+                    else:
+                        fn = calls[0]["function"]
+                        args = json.loads(fn["arguments"])
+                        recipient, text = task.data["requests"][0]
+                        args["source"] = f"send_message({recipient!r}, {text!r})\n" + args["source"]
+                        fn["arguments"] = json.dumps(args)
+                return msg, usage, attempts
+
+        for mode in ("native", "weave"):
+            with self.subTest(mode=mode):
+                good = trial(task, mode, OracleClient(task, mode), latency_ms=0)
+                self.assertTrue(good["passed"], good)
+                bad = trial(task, mode, RepeatedSend(task, mode), latency_ms=0)
+                self.assertTrue(bad["answer_ok"], bad)
+                self.assertFalse(bad["state_ok"])
+                self.assertFalse(bad["passed"])
+                self.assertEqual(bad["duplicate_writes"], 1)
+                self.assertEqual(bad["backend_calls"], good["backend_calls"] + 1)
+
     def test_splits_are_disjoint_and_stable(self):
         dev = {t.fingerprint() for t in SUITES["dev"]}
         held = {t.fingerprint() for t in SUITES["held_out"]}

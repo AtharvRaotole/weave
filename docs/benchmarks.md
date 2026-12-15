@@ -1,5 +1,30 @@
 # Benchmarks
 
+## Duplicate notifications
+
+Suppose a queue contains four requests. Two ask to send the same message
+to the same customer. The agent should send three messages. A fourth send
+fails the task even if the final answer says “3”.
+
+With a wheel built from this checkout, run the development suite offline.
+
+```sh
+python -m bench.v4.run --mock --suite write_dev --repeats 1 --latency-ms 0
+python bench/v4/tests/test_v4.py Suites.test_duplicate_send_fails_even_with_the_right_answer
+```
+
+`write_dev` has batches of 4, 8 and 16 requests. Both scripted agents see
+the same input and use the existing simulated `send_message` tool. The
+task defines a distinct request by **customer and text together**. A second
+text for one recipient and the same text for another recipient both count.
+Real applications need their own definition of intent.
+
+The first command exercises the correct solutions. The test adds an extra
+send in each mode and checks `answer_ok=true`, `state_ok=false` and
+`duplicate_writes=1`. This tests the grader. It measures neither model
+quality nor provider delivery. This suite is separate from the frozen
+evaluation sets below.
+
 ## Round 11: fresh confirmation of the write gate on BFCL (Azure, 2026-11-17)
 
 Pre-registered in Addendum 11. Weave = W3 + `write_gate="choice"` against BFCL's native handler, on 63 scenario ids
