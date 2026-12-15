@@ -312,6 +312,11 @@ traces and replay record it as a failed call. Any other result (a dict without t
 a list, a string) is returned unchanged. The same parameter exists on `Engine.tool` and `Engine.declare`;
 in Rust it is `ToolSpec::with_error_key`. Tools without it behave as before.
 
+When you enable a write gate on `WeaveTool`, a later write pauses even if the script
+catches a declared failure or a host exception. The gate honors custom keys and treats
+`{"error": None}` as success for a tool declaring `error_key="error"`. A custom
+`gate_is_error` can flag additional results. It cannot suppress a declared failure.
+
 Measured by replaying recorded scripts against their recorded results (no model calls;
 [`bench/bfcl/replay_error_key.py`](../bench/bfcl/replay_error_key.py)). Of 5,647 BFCL Weave scripts from
 rounds 11 to 14 that recorded their calls, 5,130 replay faithfully (the others cannot, mostly because the
@@ -404,9 +409,18 @@ reply needs in one script and to change nothing before the person confirms, and 
 earlier scripts set. To show the model what a tool returns, set `fn.__weave_returns__`, for example to
 `weave.agent_tool.shape_of_samples([...a few real results...])`. See [getting started](getting-started.md#a-support-or-chat-assistant).
 
-`tool.request_options` is `{"parallel_tool_calls": False}`: Weave already runs a script's
-independent calls together, and scripts do not share variables, so one script per turn is
-better. Without it GPT-4.1 sometimes sent two scripts and then ran to `max_output_tokens`
+With `persist_variables=True`, use one `WeaveTool` instance per conversation. Each successful
+script saves a snapshot for the next call on that instance, including `await tool.run_async(...)`,
+LangChain `ainvoke` and the Agents SDK. Await one call before starting the next. Failed and
+cancelled calls leave the previous snapshot intact. Cancelling cannot undo external effects.
+
+For a batch, `tool.run_many(scripts)` and `tool.handle_many(calls)` run scripts in input order
+when `persist_variables`, `reply` or a write gate is enabled. With `reply=True`, `take_reply()`
+reflects the last script. Otherwise consecutive read-only scripts can run together. Independent
+reads within a script can overlap in either case.
+
+`tool.request_options` is `{"parallel_tool_calls": False}`. Weave already runs a script's
+independent calls together. Without it GPT-4.1 sometimes sent two scripts and then ran to `max_output_tokens`
 (see [the round-4 diagnosis](../bench/results/v7/diag-turn1/NOTES.md)).
 
 Use `tool.responses_tool()` for a Responses definition, or `tool.agents_tool()`

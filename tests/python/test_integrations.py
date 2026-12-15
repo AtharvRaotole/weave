@@ -33,6 +33,9 @@ def test_langchain_tool_and_langgraph():
     assert lc.name == "run_weave" and "stars(repo" in lc.description
     assert lc.invoke({"source": SCRIPT}).strip() == "106"
     assert asyncio.run(lc.ainvoke({"source": SCRIPT})).strip() == "106"
+    notebook = weave.WeaveTool([stars], persist_variables=True).langchain_tool()
+    assert asyncio.run(notebook.ainvoke({"source": SCRIPT})).strip() == "106"
+    assert asyncio.run(notebook.ainvoke({"source": "print(total + 1)"})) == "107\n"
     try:
         from langgraph.graph import END, START, MessagesState, StateGraph
         from langgraph.prebuilt import ToolNode

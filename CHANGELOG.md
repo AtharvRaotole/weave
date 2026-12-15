@@ -12,6 +12,10 @@ got an error dict; 487 of the 494 that had finished without an error now fail at
 `try`), 145 of 146 that failed later now name the failed call, 39 state-changing calls in 25 scripts no
 longer run, and the 4,490 without an error dict are unchanged.
 
+The optional `WeaveTool` write gate now honors declared error keys and pauses writes
+after caught host exceptions. A successful `{"error": None}` result on a tool declaring
+`error_key="error"` no longer causes an unnecessary pause.
+
 Declared results: `weave.declare(returns=...)`, `Engine.tool(returns=...)` and Rust
 `ToolSpec::with_returns` take a JSON Schema or a shape string (`{"id": str, "items": list[{"sku": str}],
 "note": str?}`, `...` for open objects; `weave::schema_from_shape` in Rust). The pre-run check follows
@@ -31,6 +35,11 @@ writes went, and what failed or was caught. The new default example fetches four
 posts one Slack message, so the plan shows the write before it runs. `playground/tests/e2e.py` replaces
 the smoke test: 29 named checks covering every example, plan, run, errors, edits, share and copy links,
 fonts, the WebAssembly load, mobile layout and console errors, run in CI and usable against the live site.
+
+`WeaveTool(persist_variables=True)` now keeps successful async results across calls, including
+LangChain and OpenAI Agents SDK calls. Cancelled awaits discard late snapshots. `run_many` and
+`handle_many` respect input order for shared variables, replies and write gates. Stateless
+read batches still run concurrently, and a single script skips the thread pool.
 
 ## [1.3.0] - 2026-11-27
 

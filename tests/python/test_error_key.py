@@ -82,3 +82,60 @@ def test_write_gate_still_pauses_a_write_after_a_caught_error_value():
     out = tool.run('try:\n    find_car("missing")\nexcept ToolError:\n    pass\nbook("AB1")\n')
     assert CALLS == [("find_car", "missing")]
     assert out.startswith("[paused before book('AB1')")
+
+
+def test_gate_allows_a_successful_declared_null_result():
+    tool = weave.WeaveTool([find_car, book], write_gate="errors")
+    assert tool.run('c = find_car("AB1")\nprint(book(c["id"]))') == "{'booked': 'AB1'}\n"
+    assert CALLS == [("find_car", "AB1"), ("book", "AB1")]
+
+
+@pytest.mark.parametrize("mode", ["errors", "choice", "flow"])
+@pytest.mark.parametrize("problem", ["missing", False, 0, ""])
+def test_gate_honors_declared_failures_even_with_a_custom_predicate(mode, problem):
+    @weave.declare(effect="read", error_key="problem")
+    def lookup():
+        return {"problem": problem}
+
+    tool = weave.WeaveTool([lookup, book], write_gate=mode, gate_is_error=lambda value: False)
+    out = tool.run('try:\n    lookup()\nexcept ToolError:\n    pass\nbook("AB1")')
+    assert CALLS == []
+    assert out.startswith("[paused before book('AB1')") and "lookup()" in out
+
+
+def test_gate_custom_predicate_can_still_report_an_additional_failure():
+    tool = weave.WeaveTool([find_car, book], write_gate="errors",
+                           gate_is_error=lambda v: v.get("id") == "AB1")
+    out = tool.run('find_car("AB1")\nbook("AB1")')
+    assert out.startswith("[paused before book('AB1')")
+    assert CALLS == [("find_car", "AB1")]
+
+
+def test_gate_default_recognizes_custom_key_and_keeps_undeclared_behavior():
+    @weave.declare(effect="read", error_key="problem")
+    def lookup():
+        return {"problem": "missing"}
+
+    @weave.declare(effect="read")
+    def legacy():
+        return {"error": "unavailable"}
+
+    tool = weave.WeaveTool([lookup, legacy, book], write_gate="errors")
+    for read in ("lookup()", "legacy()"):
+        out = tool.run(f'try:\n    {read}\nexcept ToolError:\n    pass\nbook("AB1")')
+        assert out.startswith("[paused before book('AB1')")
+    assert CALLS == []
+
+
+def test_gate_catches_host_failure_and_redacts_the_message():
+    @weave.declare(effect="read")
+    def lookup():
+        raise ValueError("private details 1847")
+
+    tool = weave.WeaveTool([lookup, book], write_gate="errors")
+    out = tool.run('try:\n    lookup()\nexcept ToolError:\n    pass\nbook("AB1")')
+    assert CALLS == []
+    assert out.startswith("[paused before book('AB1')")
+    assert "redacted" in out and "private details 1847" not in out
+    assert tool.run('print(book("AB1"))') == "{'booked': 'AB1'}\n"
+    assert CALLS == [("book", "AB1")]

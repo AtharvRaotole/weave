@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from types import SimpleNamespace
 
@@ -92,6 +93,10 @@ def test_agents_sdk_tool_when_installed():
     assert fn_tool.name == "run_weave"
     out = asyncio.run(fn_tool.on_invoke_tool(None, json.dumps({"source": 'print(get_user("q")["name"])'})))
     assert out == "Q\n"
+    notebook = weave.WeaveTool([], persist_variables=True).agents_tool()
+    invoke = notebook.on_invoke_tool
+    asyncio.run(invoke(None, json.dumps({"source": "amount = 21"})))
+    assert asyncio.run(invoke(None, json.dumps({"source": "print(amount * 2)"}))) == "42\n"
 
 
 def test_listing_shows_return_types_and_bad_calls_are_explained():
@@ -189,6 +194,102 @@ def test_persist_variables_carries_values_between_scripts():
     plain = weave.WeaveTool([fetch])
     plain.run('o = fetch("b")')
     assert "used before assignment" in plain.run("print(o)")
+
+
+def test_async_notebook_reuses_snapshot_and_commits_only_on_success():
+    calls = []
+
+    @weave.declare(effect="read")
+    def fetch(key: str) -> dict:
+        calls.append(key)
+        return {"values": [40, 2]}
+
+    async def scenario():
+        tool = weave.WeaveTool([fetch], persist_variables=True)
+        assert await tool.run_async('order = fetch("a")\nprint(order["values"][0])') == "40\n"
+        assert tool.run('total = sum(order["values"])\nprint(total)') == "42\n"
+        assert await tool.run_async("total = total + 1\nprint(total)") == "43\n"
+        failure = await tool.run_async('total = 0\nprint(order["missing"])')
+        assert failure.startswith("error: L2:"), failure
+        assert await tool.run_async("print(total)") == "43\n"
+        assert calls == ["a"]
+
+        plain = weave.WeaveTool([])
+        await plain.run_async("n = 1")
+        assert "used before assignment" in await plain.run_async("print(n)")
+
+    asyncio.run(scenario())
+
+
+def test_cancelled_notebook_cannot_commit_a_late_result():
+    # A host engine without a cancellation handle can finish after the await was cancelled.
+    release = threading.Event()
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+
+        class Host:
+            def check(self, source):
+                return []
+
+            def run(self, source):
+                loop.call_soon_threadsafe(started.set)
+                assert release.wait(timeout=5)
+                return SimpleNamespace(stdout="2\n", bindings={"n": 2})
+
+        tool = weave.WeaveTool([], engine=Host(), persist_variables=True)
+        task = asyncio.create_task(tool.run_async("n = 2\nprint(n)"))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            assert task.cancelled()
+        finally:
+            release.set()
+        return tool
+
+    tool = asyncio.run(scenario())  # waits for the executor to finish
+    assert tool.variables == {}
+
+
+def test_notebook_batch_runs_in_input_order_even_for_reads():
+    tool = weave.WeaveTool([get_user], persist_variables=True)
+    calls = [
+        {"id": "a", "function": {"arguments": json.dumps({"source": 'u = get_user("a")\nprint(u["id"])'})}},
+        {"call_id": "b", "arguments": json.dumps({"source": 'name = u["name"]\nprint(name)'})},
+        {"call_id": "c", "arguments": json.dumps({"source": 'name = name + "!"\nprint(name)'})},
+    ]
+    assert tool.handle_many(calls) == [
+        {"role": "tool", "tool_call_id": "a", "content": "a\n"},
+        {"type": "function_call_output", "call_id": "b", "output": "A\n"},
+        {"type": "function_call_output", "call_id": "c", "output": "A!\n"},
+    ]
+    assert tool.run("print(name)") == "A!\n"
+
+
+def test_stateless_batch_still_overlaps_independent_reads():
+    together = threading.Barrier(2, timeout=5)
+
+    @weave.declare(effect="read")
+    def read(key: str) -> str:
+        together.wait()
+        return key
+
+    tool = weave.WeaveTool([read])
+    assert tool.run_many(['print(read("a"))', 'print(read("b"))']) == ["a\n", "b\n"]
+    notebook = weave.WeaveTool([read], persist_variables=True)
+    assert notebook.run_many(['x = read("a")\ny = read("b")\nprint(x + y)', 'print(y)']) == ["ab\n", "b\n"]
+
+
+def test_batch_keeps_reply_and_gate_state_in_script_order():
+    replies = weave.WeaveTool([get_user], reply=True)
+    assert replies.run_many(['reply(get_user("a")["name"])', 'reply("last")']) == ["(replied)", "(replied)"]
+    assert replies.take_reply() == "last"
+
+    gated = weave.WeaveTool([get_user], write_gate="errors")
+    assert gated.run_many(['print(get_user("a")["name"])', 'print("last")']) == ["A\n", "last\n"]
+    assert gated.gate._shown[-1] == "last\n"
 
 
 def test_conversational_rules_are_opt_in():
