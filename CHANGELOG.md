@@ -58,6 +58,9 @@ LangChain and OpenAI Agents SDK calls. Cancelled awaits discard late snapshots. 
 `handle_many` respect input order for shared variables, replies and write gates. Stateless
 read batches still run concurrently, and a single script skips the thread pool.
 
+The v4 warehouse fixture now queues a full batch of concurrent reads on its
+local HTTP server to avoid connection resets during offline tests.
+
 ## [1.3.0] - 2026-11-27
 
 Plan preview: see what a script will do before any tool runs. `Engine.plan(source)` and
