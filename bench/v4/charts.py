@@ -1,6 +1,7 @@
 """Figures and tables for benchmark v4, computed only from committed results.
 
     python bench/v4/charts.py
+    python bench/v4/charts.py --tokens-vs-calls
 
 Reads bench/results/v4/runs.json (label -> run directory under bench/results/v4 or v5) and each run's
 rows.jsonl, and writes assets/benchmark-v4*.{svg,png}, assets/benchmark-v5*.{svg,png} and
@@ -710,12 +711,16 @@ def charts_v9(runs, key="tau_retail_r6", name="benchmark-v9-tau",
     save(fig, name)
 
 
-def charts(head, fams, scaling):
+def _configure_plots():
     import matplotlib
     matplotlib.use("Agg")
     logging.getLogger("matplotlib.font_manager").setLevel(logging.ERROR)
+    matplotlib.rcParams.update({"font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "svg.hashsalt": "weave"})
+
+
+def charts(head, fams, scaling):
+    _configure_plots()
     import matplotlib.pyplot as plt
-    plt.rcParams.update({"font.size": 9, "axes.spines.top": False, "axes.spines.right": False, "svg.hashsalt": "weave"})
 
     # Figure 1: Weave/native ratios with CIs, per model, at 200 ms.
     rows = [h for h in head if h["latency"] == 200.0]
@@ -772,6 +777,97 @@ def charts(head, fams, scaling):
         save(fig, "benchmark-v4-scaling")
 
 
+def trial_scatter_data(runs):
+    """Keep complete held-out runs, including failed trials and both latency settings."""
+    panels, skipped = [], []
+    for label, directory in runs["held_out"].items():
+        meta, rows = load(directory)
+        source = f"v4/{directory}"
+        if meta["kind"] != "live" or not rows:
+            skipped.append((source, "no recorded trials"))
+            continue
+        rows = [r for r in rows if r["mode"] in ("weave", "native")]
+        if not rows or any(type(r.get("backend_calls")) is not int or r["backend_calls"] < 0
+                           or type(r.get("total_tokens")) is not int or r["total_tokens"] <= 0
+                           or r.get("unknown_usage_turns") for r in rows):
+            skipped.append((source, "missing calls or incomplete token counts"))
+            continue
+        pairs = {}
+        for row in rows:
+            key = (row["task"], row["repeat"], row["latency_ms"])
+            pair = pairs.setdefault(key, {})
+            if row["mode"] in pair:
+                raise ValueError(f"duplicate trial in {source} for {key}")
+            pair[row["mode"]] = row
+        same = [(p["weave"], p["native"]) for p in pairs.values()
+                if len(p) == 2 and p["weave"]["passed"] and p["native"]["passed"]
+                and p["weave"]["backend_calls"] == p["native"]["backend_calls"]]
+        panels.append(dict(label=label, source=source, rows=rows, matched=len(same),
+                           lower=sum(w["total_tokens"] < n["total_tokens"] for w, n in same)))
+    return panels, skipped
+
+
+def trial_scatter(runs):
+    """Plot recorded trials at their actual coordinates, without jitter or imputation."""
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+    from matplotlib.ticker import FuncFormatter, MultipleLocator
+
+    panels, skipped = trial_scatter_data(runs)
+    n = max(1, len(panels))
+    fig, axes = plt.subplots(1, n, figsize=(11, 5.9), sharex=True, sharey=True, squeeze=False)
+    fig.subplots_adjust(left=.078, right=.974, top=.72, bottom=.305, wspace=.12)
+    ink, muted = "#15293e", "#485d70"
+    modes = [("weave", "Weave", "#1756c3", "o"), ("native", "Native", "#c55814", "^")]
+    total = sum(len(p["rows"]) for p in panels)
+    failures = sum(not row["passed"] for p in panels for row in p["rows"])
+    fig.text(.046, .925, "Total tokens by backend call count", weight="bold", size=17, color=ink)
+    fig.text(.046, .869, f"Held-out suite   /   {total} trials   /   {failures} failed   /   Overlapping marks share coordinates",
+             size=10, color=muted)
+    legend = [Line2D([], [], marker=m, ls="", color=c, label=label) for _, label, c, m in modes]
+    legend.append(Line2D([], [], marker="x", ls="", color=ink, label="Failed trial"))
+    fig.legend(handles=legend, loc="upper right", bbox_to_anchor=(.98, .97), frameon=False,
+               ncol=3, handletextpad=.2, columnspacing=1, fontsize=9)
+    if not panels:
+        axes[0, 0].set_axis_off()
+        axes[0, 0].text(.5, .5, "No complete runs", ha="center", color=muted)
+    for ax, panel in zip(axes[0], panels):
+        ax.set_title(panel["label"], loc="left", fontweight="bold", pad=12, color=ink, size=11)
+        ax.set_yscale("log", base=2)
+        ax.set_yticks([2000 * 2**i for i in range(6)])
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:,.0f}"))
+        ax.xaxis.set_major_locator(MultipleLocator(10))
+        ax.set_axisbelow(True)
+        ax.grid(axis="y", color="#dce4ec", lw=.7)
+        ax.spines[:].set_visible(False)
+        ax.tick_params(axis="both", length=0, colors=muted, pad=5, labelsize=8)
+        for mode, _, color, marker in modes:
+            for passed in (True, False):
+                rows = sel(panel["rows"], mode=mode, passed=passed)
+                ax.scatter([r["backend_calls"] for r in rows], [r["total_tokens"] for r in rows],
+                           marker=marker if passed else "x", color=color,
+                           s=24 if passed else 34, alpha=.48 if passed else .94,
+                           linewidths=0 if passed else 1.35, zorder=2 if passed else 3)
+        ax.margins(x=.08, y=.09)
+        ax.set_xlim(left=0)
+    if panels:
+        axes[0, 0].set_ylabel("Total tokens  (log scale)", color=ink, labelpad=9)
+        fig.text(.52, .225, "Backend calls per trial", ha="center", size=10, color=ink)
+        matched, lower = (sum(p[k] for p in panels) for k in ("matched", "lower"))
+        if matched:
+            fig.text(.046, .159, f"Among {matched} pairs where both passed with the same call count, "
+                     f"Weave used fewer tokens in {lower}.", size=10, color=ink, weight="bold")
+    sources = [p["source"] for p in panels] + [f"{src}  (skipped, {why})" for src, why in skipped]
+    fig.text(.046, .105, "Recorded runs under bench/results", size=8, color=muted)
+    for i, name in enumerate(sources):
+        fig.text(.28, .106 - .032 * i, name, family="monospace", size=7.6, color=muted)
+    save(fig, "benchmark-v4-tokens-vs-calls")
+    plt.close(fig)
+    # Matplotlib emits trailing spaces inside multi-line SVG paths.
+    svg = ASSETS / "benchmark-v4-tokens-vs-calls.svg"
+    svg.write_text(svg.read_text(encoding="utf-8").replace(" \n", "\n"), encoding="utf-8")
+
+
 def save(fig, name):
     for ext in ("svg", "png"):
         fig.savefig(ASSETS / f"{name}.{ext}", dpi=180, metadata={"Date": None} if ext == "svg" else None)
@@ -779,6 +875,10 @@ def save(fig, name):
 
 def main():
     runs = json.loads((RESULTS / "runs.json").read_text())
+    if sys.argv[1:] == ["--tokens-vs-calls"]:
+        _configure_plots()
+        trial_scatter(runs)
+        return
     head = headline(runs)
     fams = families(runs)
     scaling = scaling_data(runs)
@@ -801,6 +901,7 @@ def main():
     write_tables(runs, head, fams, scaling, extra)
     try:
         charts(head, fams, scaling)
+        trial_scatter(runs)
         charts_v5(runs, fp)
         charts_v6(runs)
         charts_v7(runs)
