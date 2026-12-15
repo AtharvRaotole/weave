@@ -1,0 +1,183 @@
+{
+  "scripts": {
+    "availability": "record_status(fact(\"available\"))",
+    "shortlist": "if fact(\"available\") and fact(\"price\") <= fact(\"budget\"):\n    save(fact(\"item_id\"))",
+    "wishlist": "save(fact(\"item_id\"))"
+  },
+  "rows": [
+    {
+      "catalog": "Coffee Maker",
+      "policy": "availability",
+      "full": 10,
+      "static_projection": 2,
+      "observed": 2
+    },
+    {
+      "catalog": "Coffee Maker",
+      "policy": "shortlist",
+      "full": 10,
+      "static_projection": 10,
+      "observed": 9
+    },
+    {
+      "catalog": "Coffee Maker",
+      "policy": "wishlist",
+      "full": 10,
+      "static_projection": 10,
+      "observed": 10
+    },
+    {
+      "catalog": "Smart Thermostat",
+      "policy": "availability",
+      "full": 9,
+      "static_projection": 2,
+      "observed": 2
+    },
+    {
+      "catalog": "Smart Thermostat",
+      "policy": "shortlist",
+      "full": 9,
+      "static_projection": 9,
+      "observed": 7
+    },
+    {
+      "catalog": "Smart Thermostat",
+      "policy": "wishlist",
+      "full": 9,
+      "static_projection": 9,
+      "observed": 9
+    },
+    {
+      "catalog": "Vacuum Cleaner",
+      "policy": "availability",
+      "full": 13,
+      "static_projection": 2,
+      "observed": 2
+    },
+    {
+      "catalog": "Vacuum Cleaner",
+      "policy": "shortlist",
+      "full": 13,
+      "static_projection": 13,
+      "observed": 10
+    },
+    {
+      "catalog": "Vacuum Cleaner",
+      "policy": "wishlist",
+      "full": 13,
+      "static_projection": 13,
+      "observed": 13
+    },
+    {
+      "catalog": "Office Chair",
+      "policy": "availability",
+      "full": 13,
+      "static_projection": 2,
+      "observed": 2
+    },
+    {
+      "catalog": "Office Chair",
+      "policy": "shortlist",
+      "full": 13,
+      "static_projection": 13,
+      "observed": 13
+    },
+    {
+      "catalog": "Office Chair",
+      "policy": "wishlist",
+      "full": 13,
+      "static_projection": 13,
+      "observed": 13
+    },
+    {
+      "catalog": "Digital Camera",
+      "policy": "availability",
+      "full": 14,
+      "static_projection": 2,
+      "observed": 2
+    },
+    {
+      "catalog": "Digital Camera",
+      "policy": "shortlist",
+      "full": 14,
+      "static_projection": 14,
+      "observed": 9
+    },
+    {
+      "catalog": "Digital Camera",
+      "policy": "wishlist",
+      "full": 14,
+      "static_projection": 14,
+      "observed": 14
+    },
+    {
+      "catalog": "Luggage Set",
+      "policy": "availability",
+      "full": 9,
+      "static_projection": 2,
+      "observed": 2
+    },
+    {
+      "catalog": "Luggage Set",
+      "policy": "shortlist",
+      "full": 9,
+      "static_projection": 9,
+      "observed": 7
+    },
+    {
+      "catalog": "Luggage Set",
+      "policy": "wishlist",
+      "full": 9,
+      "static_projection": 9,
+      "observed": 9
+    },
+    {
+      "catalog": "Water Bottle",
+      "policy": "availability",
+      "full": 18,
+      "static_projection": 2,
+      "observed": 2
+    },
+    {
+      "catalog": "Water Bottle",
+      "policy": "shortlist",
+      "full": 18,
+      "static_projection": 18,
+      "observed": 13
+    },
+    {
+      "catalog": "Water Bottle",
+      "policy": "wishlist",
+      "full": 18,
+      "static_projection": 18,
+      "observed": 18
+    },
+    {
+      "catalog": "Desk Lamp",
+      "policy": "availability",
+      "full": 12,
+      "static_projection": 2,
+      "observed": 2
+    },
+    {
+      "catalog": "Desk Lamp",
+      "policy": "shortlist",
+      "full": 12,
+      "static_projection": 12,
+      "observed": 9
+    },
+    {
+      "catalog": "Desk Lamp",
+      "policy": "wishlist",
+      "full": 12,
+      "static_projection": 12,
+      "observed": 12
+    }
+  ],
+  "same_trees": 24,
+  "total": {
+    "full": 294,
+    "static_projection": 212,
+    "observed": 191
+  }
+}

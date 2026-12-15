@@ -1,0 +1,149 @@
+{
+  "primary": {
+    "workflows": 57,
+    "rates": {
+      "bounded": 0.3578663532972438,
+      "unrestricted": 0.3578663532972438,
+      "ec2": 0.33929910183525547,
+      "entropy": 0.3410534878001678,
+      "immediate": 0.3407245404317467
+    },
+    "best": "unrestricted",
+    "difference": 0.0,
+    "ci95": [
+      0.0,
+      0.0
+    ]
+  },
+  "model": {
+    "llama3.2:3b": {
+      "workflows": 57,
+      "rates": {
+        "bounded": 0.3277819268673921,
+        "unrestricted": 0.3277819268673921,
+        "ec2": 0.3074602894404915,
+        "entropy": 0.3087760789141757,
+        "immediate": 0.3081181841773336
+      },
+      "best": "unrestricted",
+      "difference": 0.0,
+      "ci95": [
+        0.0,
+        0.0
+      ]
+    },
+    "qwen3:1.7b": {
+      "workflows": 57,
+      "rates": {
+        "bounded": 0.3879507797270955,
+        "unrestricted": 0.3879507797270955,
+        "ec2": 0.37113791423001946,
+        "entropy": 0.3733308966861598,
+        "immediate": 0.3733308966861598
+      },
+      "best": "unrestricted",
+      "difference": 0.0,
+      "ci95": [
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "domain": {
+    "pypi": {
+      "workflows": 18,
+      "rates": {
+        "bounded": 0.3446180555555556,
+        "unrestricted": 0.3446180555555556,
+        "ec2": 0.3324652777777778,
+        "entropy": 0.3324652777777778,
+        "immediate": 0.3324652777777778
+      },
+      "best": "unrestricted",
+      "difference": 0.0,
+      "ci95": [
+        0.0,
+        0.0
+      ]
+    },
+    "retail": {
+      "workflows": 39,
+      "rates": {
+        "bounded": 0.36398095225494603,
+        "unrestricted": 0.36398095225494603,
+        "ec2": 0.3424531744771683,
+        "entropy": 0.3450172770412709,
+        "immediate": 0.3445365078105016
+      },
+      "best": "unrestricted",
+      "difference": 0.0,
+      "ci95": [
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "n_trials": 114,
+  "valid": 60,
+  "catalog_ok": 113,
+  "policy_ok": 61,
+  "model_calls": 429,
+  "tokens": 114924,
+  "common_tokens": 32202,
+  "n": 3204,
+  "bounded": {
+    "questions": 5104,
+    "proposed": 1950,
+    "wrong_proposal": 380,
+    "correct": 1105,
+    "wrong_write": 0,
+    "live_match": 45,
+    "live_questions": 176
+  },
+  "unrestricted": {
+    "questions": 5504,
+    "proposed": 1950,
+    "wrong_proposal": 380,
+    "correct": 1105,
+    "wrong_write": 0,
+    "live_match": 45,
+    "live_questions": 186
+  },
+  "ec2": {
+    "questions": 5075,
+    "proposed": 1837,
+    "wrong_proposal": 334,
+    "correct": 1053,
+    "wrong_write": 0,
+    "live_match": 41,
+    "live_questions": 183
+  },
+  "entropy": {
+    "questions": 5042,
+    "proposed": 1847,
+    "wrong_proposal": 339,
+    "correct": 1056,
+    "wrong_write": 0,
+    "live_match": 41,
+    "live_questions": 177
+  },
+  "immediate": {
+    "questions": 5040,
+    "proposed": 1846,
+    "wrong_proposal": 337,
+    "correct": 1057,
+    "wrong_write": 0,
+    "live_match": 42,
+    "live_questions": 177
+  },
+  "llm_questions": {
+    "questions": 199,
+    "proposed": 61,
+    "wrong_proposal": 14,
+    "correct": 28,
+    "wrong_write": 0,
+    "live_match": 28,
+    "live_questions": 199
+  },
+  "won": false
+}

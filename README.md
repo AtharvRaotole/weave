@@ -184,6 +184,18 @@ print(msg.content)
 
 No API key? `python examples/demo.py`, `python examples/quickstart.py` and `python examples/plan_preview.py` run offline.
 
+## When should an agent ask a question?
+
+An express order always goes to the priority queue. A standard order needs a
+region. Neither needs the customer to repeat the color. The experimental
+[`weave.clarify`](docs/clarify.md) module derives that question order from
+the writes a script would propose across the host's possible inputs. The
+real actions never run. From a checkout with the branch wheel installed,
+try `python examples/clarify_order.py --interactive`. With `max_cost=2`, it
+looks for the most cases it can resolve within two unit-cost questions and
+stops when a proposed write is still ambiguous. See the
+[agent trials and limitations](docs/research/field-results.md).
+
 ## Works with
 
 | stack | how |

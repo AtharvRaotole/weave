@@ -1,0 +1,45 @@
+{
+  "correct": {
+    "select_qwen": 147,
+    "select_langchain": 139,
+    "langchain": 111
+  },
+  "paired": {
+    "qwen_vs_selector": {
+      "diff": 0.225,
+      "ci95": [
+        0.14375,
+        0.30625
+      ]
+    },
+    "routed_selector_vs_selector": {
+      "diff": 0.175,
+      "ci95": [
+        0.10625,
+        0.24375
+      ]
+    },
+    "qwen_vs_expanded": {
+      "diff": 0.0,
+      "ci95": [
+        -0.03125,
+        0.01875
+      ]
+    }
+  },
+  "raw": {
+    "calls": 160,
+    "in": 15546,
+    "out": 3403,
+    "ms": 105629.770542
+  },
+  "avoided": {
+    "calls": 122,
+    "in": 11882,
+    "out": 2572,
+    "ms": 80442.890708
+  },
+  "statuses": {
+    "selected": 160
+  }
+}

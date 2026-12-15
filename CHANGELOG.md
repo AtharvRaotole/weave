@@ -27,6 +27,14 @@ checks on random programs and conforming results that every reported lookup fail
 certain failure is reported. `bench/bfcl/replay_returns.py` replays recorded BFCL scripts through the check
 (no model calls). The playground's mock tools declare their results and the failing-check preset shows one.
 
+The experimental Python module `weave.clarify` previews a script against a finite
+set of inputs, groups identical proposed writes, and chooses questions for the
+remaining differences. It installs local recorders and never executes the real
+actions. Optional `max_cost` maximizes resolved cases within the host's question
+budget. The experimental `weave.routing.recommend` checks a host's semantic
+tool scores against a lexical match and can defer to the usual selector.
+Both are opt-in previews. See [Clarification before a write](docs/clarify.md).
+
 Playground, for first-time visitors: the top of the page now says what Weave is and who it's for, with
 `pip install weave-lang` and the GitHub link up front, then three numbered steps (pick an example, read the
 check and plan, hit Run). Each pane has a line saying what it shows, each example states the task it

@@ -1,0 +1,85 @@
+{
+  "n": 160,
+  "correct": {
+    "qwen": 147,
+    "bm25": 123,
+    "embedding": 142,
+    "agree_qwen": 143,
+    "llama": 120,
+    "agree_llama": 143,
+    "rrf": 132,
+    "select_qwen": 147,
+    "select_llama": 145
+  },
+  "paired": {
+    "qwen_vs_direct": {
+      "diff": 0.0,
+      "ci95": [
+        -0.03125,
+        0.03125
+      ]
+    },
+    "qwen_vs_primary": {
+      "diff": 0.0,
+      "ci95": [
+        -0.03125,
+        0.025
+      ]
+    },
+    "llama_vs_direct": {
+      "diff": 0.15625,
+      "ci95": [
+        0.1,
+        0.21875
+      ]
+    },
+    "qwen_vs_all": {
+      "diff": 0.0,
+      "ci95": [
+        -0.03125,
+        0.01875
+      ]
+    },
+    "llama_vs_all": {
+      "diff": -0.0125,
+      "ci95": [
+        -0.0625,
+        0.01875
+      ]
+    }
+  },
+  "usage": {
+    "qwen": {
+      "direct_tokens": 40599,
+      "avoided_tokens": 31236,
+      "fraction": 0.769378556122072,
+      "agree_avoided_tokens": 32705,
+      "direct_ms": 83339.27,
+      "avoided_ms": 62934.57,
+      "direct_first_ms": 2345.55,
+      "wins": 3,
+      "losses": 3
+    },
+    "llama": {
+      "direct_tokens": 41039,
+      "avoided_tokens": 31556,
+      "fraction": 0.7689271181071664,
+      "agree_avoided_tokens": 33039,
+      "direct_ms": 200087.35,
+      "avoided_ms": 151238.61,
+      "direct_first_ms": 3738.15,
+      "wins": 26,
+      "losses": 1
+    }
+  },
+  "embed": {
+    "tokens": 37515,
+    "ms": 21326.115707,
+    "load_ms": 8359.590671
+  },
+  "agreement": 128,
+  "skipped": 122,
+  "skipped_wrong": 6,
+  "efficiency_pass": true,
+  "superiority_pass": false
+}

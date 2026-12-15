@@ -1,0 +1,11 @@
+{
+  "protocol": "aed023c",
+  "model_calls": 0,
+  "host_action_calls": 0,
+  "fixture": "v8, v9, v10 retail catalog snapshots",
+  "policies": {
+    "availability": "record_status(candidate()[\"available\"])",
+    "shortlist": "v = candidate()\nif v[\"available\"] and v[\"price\"] <= v[\"budget\"]:\n    save(v[\"item_id\"])",
+    "wishlist": "save(candidate()[\"item_id\"])"
+  }
+}

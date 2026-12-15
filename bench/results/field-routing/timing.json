@@ -1,0 +1,18 @@
+{
+  "select_qwen": {
+    "seconds": 38.1034230410005,
+    "correct": 147,
+    "unchanged": 160,
+    "gen_calls": 38,
+    "gen_tokens": 9363,
+    "embed_tokens": 37515
+  },
+  "qwen": {
+    "seconds": 103.33361549998517,
+    "correct": 147,
+    "unchanged": 160,
+    "gen_calls": 160,
+    "gen_tokens": 40599,
+    "embed_tokens": 0
+  }
+}
