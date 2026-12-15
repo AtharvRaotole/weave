@@ -252,15 +252,36 @@ in `bench/results/v4/`.
 
 ![Held-out ratios](../assets/benchmark-v4.png)
 
+### Does Weave use fewer tokens when it makes the same number of calls?
+
+![Total tokens by backend call count for 360 held-out trials. Crosses mark 18 failed trials.](../assets/benchmark-v4-tokens-vs-calls.png)
+
+[Open the vector chart](../assets/benchmark-v4-tokens-vs-calls.svg).
+Each point represents one recorded trial at either 0 or 200 ms of simulated
+backend latency. The vertical axis is logarithmic. Marks can overlap.
+
+Of 180 pairs matched by model, task, repetition and latency, both paths
+passed in 164. In 135 of those pairs they also made the same number of
+backend calls. Weave used fewer total tokens in 132 of those 135 pairs.
+The median Weave-to-native token ratio in that subset was 0.41.
+This is an exploratory comparison of the original held-out runs.
+Equal call counts alone cannot tell us which messages saved tokens or
+whether the pattern will generalize to another model.
+
+Rebuild just this figure with Matplotlib installed and
+`python bench/v4/charts.py --tokens-vs-calls`.
+The chart names the run directories from [the run index](../bench/results/v4/runs.json)
+and marks any run skipped for missing counts. No new inference is needed.
+
 ![By family](../assets/benchmark-v4-families.png)
 
 ![Scaling](../assets/benchmark-v4-scaling.png)
 
 **Harness.** `bench/v4/`:
 
-- `world.py` is a deterministic simulated backend: 9 reads and 2 writes, seeded latency of mean × U(0.5, 1.5), at most
-  8 calls in flight.
-- `tasks.py` defines 7 task families and the frozen dev, held_out, scaling, confirm and confirm2 suites with
+- `world.py` supplies a simulated backend with 9 reads and 2 writes. The
+  original suites cap concurrency at 8 with seeded latency.
+- `tasks.py` defines the original 7 task families and the frozen dev, held_out, scaling, confirm and confirm2 suites with
   manifest hashes. `real.py` adds 4 real-services families (`real_dev`, `real`).
 - `agent.py` holds both arms, with the same system prompt, contracts and settings. Native reads in one turn run
   concurrently.
