@@ -25,7 +25,7 @@ def _requests(instruction):
 def native_plan(task):
     i = task.instruction
     f = task.family
-    if f in ("fanout_sum", "partial_failure"):
+    if f in ("fanout_sum", "partial_failure", "slow_failure"):
         cat = _q(i, r"category '([^']+)'")
         (skus,) = yield [("list_skus", {"category": cat})]
         res = yield [("get_stock", {"sku": s}) for s in skus]
@@ -107,7 +107,7 @@ def native_plan(task):
 def weave_script(task):
     i = task.instruction
     f = task.family
-    if f in ("fanout_sum", "partial_failure"):
+    if f in ("fanout_sum", "partial_failure", "slow_failure"):
         cat = _q(i, r"category '([^']+)'")
         return (f"total = 0\nskipped = 0\nfor s in list_skus('{cat}'):\n    try:\n        total += get_stock(s)['on_hand']\n"
                 "    except ToolError:\n        skipped += 1\n"
