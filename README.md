@@ -153,6 +153,12 @@ and `error_key=`. Both require a newer build than 1.3.0.
 
 ## Results
 
+**What if one lookup fails and another takes three seconds?** In a
+[12-lookup offline test](docs/benchmarks.md#twelve-lookups-with-one-slow-result-and-one-failure),
+Weave and native parallel calls both kept all 11 successful results and
+finished in about three seconds. With loop pipelining disabled, Weave took
+3.52 seconds. [Download the 15 trial rows](docs/research/slow-failure.csv).
+
 <img src="https://raw.githubusercontent.com/AtharvRaotole/weave/main/assets/results.png" alt="Round 9 results: tasks passed and cost per task, Weave vs native, on a real-services fan-out suite and on BFCL multi-turn" width="860">
 
 Pre-registered, on fresh tasks, against native function calling with the same model, tools and settings

@@ -1,5 +1,43 @@
 # Benchmarks
 
+## Twelve lookups with one slow result and one failure
+
+The first stock lookup takes three seconds. A different lookup raises a
+tool error. Should a script still count the other stock? In all 15 local
+trials the answer was `3065,1`, including the slow result and skipping
+exactly one failure. [View all 15 trials](research/slow-failure.csv).
+
+| Scripted path | Correct | Median wall time | Peak simultaneous lookups | Finished before slow result |
+| --- | ---: | ---: | ---: | ---: |
+| Weave | 5/5 | 3.006 s | 12 | 11 |
+| Native parallel calls | 5/5 | 3.005 s | 12 | 11 |
+| Weave with loop pipelining off | 5/5 | 3.523 s | 1 | 0 |
+
+The two parallel paths were effectively tied. The slow success determined
+when either could return the final sum. A finished lookup here includes
+the branch that reported a failure. Each trial made 13 calls, one category
+listing and 12 stock lookups. The grader requires each requested SKU once,
+the correct failure, and the right answer. A guessed total fails.
+
+Run the same comparison with a wheel built from the checkout.
+
+```sh
+python -m bench.v4.run --mock --suite fanout_dev --latency-ms 0 \
+  --workers 1 --repeats 5 --modes weave,native,weave_nopipe
+```
+
+The fixture schedules 3000 ms for the first SKU and 40 ms for each other
+lookup, including the discontinued SKU. Zero disables extra random delay.
+Each path gets a cap of 12 concurrent calls. Only one trial runs at a time.
+Weave uses `try/except ToolError` inside the loop. The native agent collects
+parallel results and skips the error. Inspect `fanout` in `rows.jsonl` for
+per-trial counts.
+
+These are repeated runs of one synthetic input on Apple Silicon with
+CPython 3.12.14 at [ca426e8](https://github.com/AtharvRaotole/weave/commit/ca426e8bee185073b0d9f94b01d44a6bdd2be7ed),
+manifest `761582bd0265ff86`. They measure scheduling and error handling.
+They give no estimate of model reliability or external service latency.
+
 ## Duplicate notifications
 
 Suppose a queue contains four requests. Two ask to send the same message

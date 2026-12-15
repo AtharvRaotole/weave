@@ -12,9 +12,9 @@ label.
    Report elapsed time, wrong results and replay mismatches separately.
 2. **More providers.** Run the pre-registered `confirm` recipe on Anthropic, Gemini (paid tier) and an open-weights
    model. The adapters exist in `bench/v4/providers.py`.
-3. **Measure failures during fan-out.** Extend the [real service runs](docs/benchmarks.md)
-   with [#52](https://github.com/AtharvRaotole/weave/issues/52). Check that one slow or failed branch
-   leaves other results usable and record how many requests actually ran.
+3. **Validate failures during real service calls.** The [offline comparison](docs/benchmarks.md#twelve-lookups-with-one-slow-result-and-one-failure)
+   found that both parallel paths preserved all 11 successful results. Repeat
+   with a controlled service and record which requests actually ran.
 
 ## Good first issues
 
