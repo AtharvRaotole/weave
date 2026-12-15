@@ -18,6 +18,10 @@ def _q(text, pattern):
     return re.search(pattern, text).group(1)
 
 
+def _requests(instruction):
+    return json.loads(instruction.split("Requests: ", 1)[1])
+
+
 def native_plan(task):
     i = task.instruction
     f = task.family
@@ -51,6 +55,10 @@ def native_plan(task):
         if stale:
             yield [("update_ticket", {"ticket_id": t, "status": "closed"}) for t in stale]
         return str(len(stale))
+    if f == "dedupe_writes":
+        pairs = dict.fromkeys(map(tuple, _requests(i)))
+        yield [("send_message", {"customer_id": c, "text": text}) for c, text in pairs]
+        return str(len(pairs))
     if f == "notify_gold":
         (ids,) = yield [("list_tickets", {"status": "open"})]
         ts = yield [("get_ticket", {"ticket_id": t}) for t in ids]
@@ -116,6 +124,10 @@ def weave_script(task):
         limit = int(_q(i, r"age_days > (\d+)"))
         return (f"n = 0\nfor t in list_tickets('open'):\n    if get_ticket(t)['age_days'] > {limit}:\n"
                 "        update_ticket(t, 'closed')\n        n += 1\nprint(n)\n")
+    if f == "dedupe_writes":
+        return (f"sent = []\nfor pair in {_requests(i)!r}:\n"
+                "    if pair not in sent:\n        send_message(pair[0], pair[1])\n"
+                "        sent.append(pair)\nprint(len(sent))\n")
     if f == "notify_gold":
         return ("owners = []\nfor t in list_tickets('open'):\n    x = get_ticket(t)\n    if x['priority'] == 'high' and x['customer_id'] not in owners:\n"
                 "        owners.append(x['customer_id'])\nn = 0\nfor c in owners:\n    if get_customer(c)['tier'] == 'gold':\n"

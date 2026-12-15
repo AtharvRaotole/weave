@@ -12,6 +12,8 @@
   offline planners as runnable tests. The checker also works standalone.
 - `weave diff` finds small input conditions behind changed writes on a complete
   grid and can export a private HTML report and pinned regression tests.
+- The [offline write benchmark](docs/benchmarks.md#duplicate-notifications)
+  checks for duplicate sends even when the agent gives the right answer.
 
 - The browser playground waits for explicit approval before simulated writes. The new
   draft example offers a read-only retry and a downloadable Python starter.

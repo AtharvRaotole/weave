@@ -24,7 +24,6 @@ before starting work on #46. Other open issues include
 
 - [#41](https://github.com/AtharvRaotole/weave/issues/41) — `docs/language.html`: a table of every static error message with an example and its fix.
 - [#42](https://github.com/AtharvRaotole/weave/issues/42) — `bench/v4/charts.py`: per-trial scatter of tokens against backend calls.
-- [#43](https://github.com/AtharvRaotole/weave/issues/43) — `bench/v4`: add a `dedupe_writes` family where the same update appears twice in the input, so it tests idempotent writes.
 - [#44](https://github.com/AtharvRaotole/weave/issues/44) — official CPython 3.14 wheels (`help wanted`).
 
 Shipped since this list was first written, so they are no longer open tasks: `key=` on `sorted` / `min` / `max` (including `key=lambda p: p[1]`), and nested `for` / `if` in comprehensions.
