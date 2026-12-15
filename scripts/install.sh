@@ -23,10 +23,12 @@ done
 PY="${PYTHON:-}"
 if [ -z "$PY" ]; then
   if command -v python3 >/dev/null 2>&1; then PY=python3; elif command -v python >/dev/null 2>&1; then PY=python
-  else echo "install.sh: Python 3.9-3.13 is required" >&2; exit 1; fi
+  else echo "install.sh: CPython 3.9-3.14 is required" >&2; exit 1; fi
 fi
-"$PY" -c 'import sys; sys.exit(0 if (3, 9) <= sys.version_info[:2] <= (3, 13) else 1)' || {
-  echo "install.sh: $PY is not Python 3.9-3.13 (prebuilt wheels cover cp39-cp313)" >&2; exit 1; }
+"$PY" -c 'import sys, sysconfig
+sys.exit(0 if sys.implementation.name == "cpython" and (3, 9) <= sys.version_info[:2] <= (3, 14)
+         and not sysconfig.get_config_var("Py_GIL_DISABLED") else 1)' || {
+  echo "install.sh: use a standard CPython 3.9-3.14 build (cp39-cp314). Older releases may have fewer wheels." >&2; exit 1; }
 
 if [ -n "${WEAVE_FIND_LINKS:-}" ]; then
   LINKS="$WEAVE_FIND_LINKS"; SPEC="weave-lang"

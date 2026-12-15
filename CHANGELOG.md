@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Build standard CPython 3.9–3.14 wheels on all five release targets. Native
+  Linux, macOS and Windows builds run the isolation suite on 3.14.
+
 - `weave.bridge.batch` exposes existing Python reads as one typed function.
   [Register it with an agent SDK](docs/bridge.md) or adapt a configured
   `WeaveTool` with `as_function` to keep its approval policy.

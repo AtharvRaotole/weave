@@ -34,7 +34,10 @@ are not supported. See [production](production.md) for the full support statemen
 
 ## Install
 
-The distribution is **`weave-lang`**; you `import weave`.
+The distribution is **`weave-lang`**. Use `import weave` in Python.
+Weave targets standard CPython 3.9–3.14 (cp39–cp314). On 3.14,
+[build the checkout with Rust](reference.md#install) until the next wheel
+release. On 3.9 through 3.13, install the published package directly.
 
 ```bash
 pip install weave-lang
@@ -50,7 +53,7 @@ Other paths that work today for anyone with access to the repository and release
 
 ```bash
 # 1) A prebuilt wheel from the v1.3.0 GitHub release (no Rust needed).
-#    Pick the file for your Python (cp39-cp313) and platform, then:
+#    Pick a v1.3.0 wheel for your interpreter and platform, then:
 python -m pip install ./weave_lang-1.3.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
 #    With the GitHub CLI:
 gh release download v1.3.0 -R AtharvRaotole/weave -p 'weave_lang-1.3.0-cp312-*manylinux*x86_64*' -p SHA256SUMS.txt

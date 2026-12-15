@@ -65,7 +65,7 @@ significant difference in success, time, tokens or cost.
 
 ### Try it in one minute
 
-No API key, no network after the clone. You need Python 3.9–3.13 and [Rust](https://rustup.rs/)
+No API key, no network after the clone. You need CPython 3.9–3.14 and [Rust](https://rustup.rs/)
 (the first build compiles Weave: 18 s on an 8-core Linux machine, 20 s from a fresh clone to `demo ok`,
 with crates already downloaded; a first download adds to that).
 
@@ -120,19 +120,19 @@ curl -fsSL https://raw.githubusercontent.com/AtharvRaotole/weave/main/scripts/in
 pip install weave-lang --only-binary weave-lang -f https://github.com/AtharvRaotole/weave/releases/expanded_assets/v1.3.0
 ```
 
-[`scripts/install.sh`](../scripts/install.sh) checks your Python (3.9–3.13), installs the matching wheel and imports it;
+[`scripts/install.sh`](../scripts/install.sh) checks for standard CPython (3.9–3.14), installs the matching wheel and imports it;
 `... | sh -s -- --mcp` also builds `weave-mcp` with cargo. Both commands need the repository and its releases to be
 public. CI runs the script against freshly built wheels.
 
 **Prebuilt wheels by hand:** download the wheel matching your Python version, operating
 system, and architecture from the [latest release](https://github.com/AtharvRaotole/weave/releases/latest).
 In a virtual environment, run `python -m pip install /path/to/downloaded.whl`,
-replacing the path with the actual filename. The release includes CPython
+replacing the path with the actual filename. The v1.3.0 release includes CPython
 3.9–3.13 wheels for Linux x86_64/aarch64, macOS Intel/Apple Silicon, and Windows
-x64. Wheels do not require Rust.
+x64. CPython 3.14 joins the next wheel set. Until then, use the source instructions below.
 
 **From source, macOS/Linux:** install [Rust via rustup](https://rustup.rs/) and
-Python 3.9–3.13 first. The checkout pins Rust 1.99.1; the declared minimum is 1.97.
+CPython 3.9–3.14 first. The checkout pins Rust 1.99.1; the declared minimum is 1.97.
 
 ```bash
 git clone https://github.com/AtharvRaotole/weave.git
@@ -146,7 +146,7 @@ maturin develop --release --locked
 <details>
 <summary>From source, Windows PowerShell</summary>
 
-Install Rust via rustup, its required C++ build tools, and Python 3.9–3.13, then:
+Install Rust via rustup, its required C++ build tools, and CPython 3.9–3.14, then:
 
 ```powershell
 git clone https://github.com/AtharvRaotole/weave.git
