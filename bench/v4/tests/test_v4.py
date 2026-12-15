@@ -56,6 +56,13 @@ class Suites(unittest.TestCase):
         self.assertFalse(row["passed"])
         self.assertFalse(row["state_ok"])
 
+    def test_local_stock_server_can_queue_a_full_read_batch(self):
+        from bench.v4.real import RealWorld, warehouse_shortfall
+
+        world = RealWorld(warehouse_shortfall(16, 102, "local"), concurrency=16)
+        self.addCleanup(world.close)
+        self.assertGreaterEqual(world._server.request_queue_size, 16)
+
     def test_real_backends_grade_the_real_end_state(self):
         for family in ("sqlite_triage", "git_review", "warehouse_shortfall"):
             task = next(t for t in SUITES["real_dev"] if t.family == family)

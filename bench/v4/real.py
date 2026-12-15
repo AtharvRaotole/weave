@@ -125,7 +125,7 @@ class RealWorld:
             self._build_repo(d["git"])
         self._build_workspace(d.get("orders", {}))
         if "stock" in d:
-            self._start_http()
+            self._start_http(concurrency)
         self.answer = self._pypi_answer(d["packages"]) if "packages" in d else task.answer
 
     # ---- setup -------------------------------------------------------------------------------
@@ -160,7 +160,7 @@ class RealWorld:
         for name, body in orders.items():
             (self.ws / "orders" / name).write_text(json.dumps(body))
 
-    def _start_http(self):
+    def _start_http(self, concurrency):
         db = self.db
 
         class Handler(BaseHTTPRequestHandler):
@@ -182,7 +182,12 @@ class RealWorld:
             def log_message(self, *a):
                 pass
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        # Queue one full burst before accept() runs. Some Python versions
+        # default to five, below even the default eight parallel stock reads.
+        class StockServer(ThreadingHTTPServer):
+            request_queue_size = max(ThreadingHTTPServer.request_queue_size, concurrency)
+
+        self._server = StockServer(("127.0.0.1", 0), Handler)
         self.base = f"http://127.0.0.1:{self._server.server_address[1]}"
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
