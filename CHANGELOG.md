@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- `weave callcheck` compares ordered tool proposals across six recording formats.
+  [Capture failures](docs/regressions.md) from synchronous and asynchronous
+  offline planners as runnable tests. The checker also works standalone.
+- `weave diff` finds small input conditions behind changed writes on a complete
+  grid and can export a private HTML report and pinned regression tests.
+
 - The browser playground waits for explicit approval before simulated writes. The new
   draft example offers a read-only retry and a downloadable Python starter.
 - `weave demo` runs the same example offline from the installed Python package.

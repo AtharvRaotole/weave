@@ -1,0 +1,23 @@
+{
+  "axes": {
+    "workspace": ["personal", "shared"],
+    "visibility": ["private", "team"],
+    "region": ["east", "west"],
+    "format": ["csv", "pdf"]
+  },
+  "actions": {"send_report": ["recipient", "region", "format"]},
+  "before": [
+    "recipient = 'requester'",
+    "if fact('workspace') == 'shared' and fact('visibility') == 'team':",
+    "    recipient = 'team-inbox'",
+    "send_report(recipient, fact('region'), fact('format'))",
+    "print('Report queued')"
+  ],
+  "after": [
+    "recipient = 'requester'",
+    "if fact('workspace') == 'shared':",
+    "    recipient = 'team-inbox'",
+    "send_report(recipient, fact('region'), fact('format'))",
+    "print('Report queued')"
+  ]
+}

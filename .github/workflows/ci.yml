@@ -55,6 +55,8 @@ jobs:
           timeout 120 python tests/python/test_bounded_phases.py
           timeout 120 python tests/python/test_exit_after_timeout.py
           python -m pytest -q tests/python/test_clarify.py tests/python/test_routing.py
+          python -m pytest -q tests/python/test_callcheck.py tests/python/test_regressions.py tests/python/test_write_diff.py
+          python -I -S python/weave/callcheck.py --demo
           python examples/clarify_order.py
           python examples/route_tools.py
           python -m pip install openai-agents
