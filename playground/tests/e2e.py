@@ -67,11 +67,11 @@ def main():
             loaded = page.evaluate("[...document.fonts].filter(f => f.status === 'loaded').map(f => f.family)")
             assert any("Inter" in f for f in loaded) and any("JetBrains" in f for f in loaded), loaded
 
-        @check("hero offers the plan, Python and LangGraph")
+        @check("hero links the plan, Python, LangGraph and regression example")
         def _():
             expect(page.locator(".hero h1")).to_contain_text("before any tool runs")
             expect(page.locator(".hero .lede")).to_contain_text("Python-like")
-            expect(page.locator(".hero a.gh-link")).to_have_count(2)
+            expect(page.locator(".hero a.gh-link")).to_have_count(3)
             page.click(".hero [data-go]")
             expect(page.locator("#reject")).to_be_focused()
 
@@ -337,6 +337,33 @@ def main():
             expect(mobile.locator("#timeline .row")).to_have_count(3)
             width = mobile.evaluate("document.documentElement.scrollWidth")
             assert width <= 392, f"horizontal overflow after run: {width}px"
+
+        @check("regression lab compares recipients and downloads a runnable test")
+        def _():
+            import zipfile
+
+            lab = ctx.new_page()
+            lab.goto(URL)
+            lab.click('.hero a[href="regressions/"]')
+            expect(lab.locator("#score")).to_have_text("3 / 4 pass")
+            expect(lab.locator("#actual")).to_have_text("team-inbox")
+            lab.click("#repair")
+            expect(lab.locator("#actual")).to_have_text("requester")
+            expect(lab.locator("#score")).to_have_text("4 / 4 pass")
+            lab.locator("#cases button").nth(1).click()
+            expect(lab.locator("#expected")).to_have_text("team-inbox")
+            lab.click("#repair")
+            expect(lab.locator("#verdict")).to_contain_text("Pass")
+            lab.locator("#cases button").first.click()
+            expect(lab.locator("#verdict")).to_contain_text("Fail")
+            lab.set_viewport_size({"width": 360, "height": 800})
+            assert lab.evaluate("document.documentElement.scrollWidth") <= 360
+            with lab.expect_download() as event:
+                lab.click("[download]")
+            with zipfile.ZipFile(event.value.path()) as archive:
+                assert "weave-regression/test_report.py" in archive.namelist()
+                assert archive.testzip() is None
+            lab.close()
 
         @check("no console errors and no failed requests")
         def _():

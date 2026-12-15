@@ -46,5 +46,6 @@ for item in items:
     "export const PRESETS = " + json.dumps(items, indent=2) + ";\n"
 )
 PY
+python3 -B scripts/build-regressions.py "$OUT/regressions"
 touch "$OUT/.nojekyll"
 echo "built $OUT ($(du -sh "$OUT" | cut -f1))"

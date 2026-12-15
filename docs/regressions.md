@@ -4,7 +4,12 @@ A private report belongs to the requester. The agent proposes the team inbox
 instead. Both versions call the same tool. A test that checks only the tool
 name would pass.
 
-For a first look, from a checkout run `python python/weave/callcheck.py --demo`.
+[Try the regression lab](https://atharvraotole.github.io/weave/regressions/)
+to see the failing case and download the Python example. Unzip it, enter the
+folder and run `python test_report.py`. The ZIP includes the checker, original
+planner, corrected version and the generated test.
+
+From a checkout run `python python/weave/callcheck.py --demo`.
 This uses only the standard library. For the example below use a wheel built
 from this checkout and pytest. The published 1.3.0 wheel predates these APIs.
 See [build instructions](../CONTRIBUTING.md#building-and-testing). Copy the [synthetic example](../examples/regression_demo)
