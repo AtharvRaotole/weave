@@ -55,7 +55,7 @@ jobs:
           timeout 120 python tests/python/test_bounded_phases.py
           timeout 120 python tests/python/test_exit_after_timeout.py
           python -m pytest -q tests/python/test_clarify.py tests/python/test_routing.py
-          python -m pytest -q tests/python/test_callcheck.py tests/python/test_regressions.py tests/python/test_write_diff.py
+          python -m pytest -q tests/python/test_callcheck.py tests/python/test_regressions.py tests/python/test_write_diff.py tests/python/test_batch.py
           python -m pytest -q tests/python/test_bridge.py
           python examples/add_one_tool.py
           python -I -S python/weave/callcheck.py --demo

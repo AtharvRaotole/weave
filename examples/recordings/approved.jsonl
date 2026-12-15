@@ -1,0 +1,3 @@
+{"id":"private","calls":[{"name":"send_report","args":{"to":"requester"}}]}
+{"id":"shared","calls":[{"name":"send_report","args":{"to":"team-inbox"}}]}
+{"id":"draft","calls":[]}
