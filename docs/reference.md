@@ -220,7 +220,11 @@ flowchart LR
 - **Concurrent I/O:** independent `pure` and `read` tool calls can run together.
 - **Effect ordering:** tools declare how they interact with external state.
 - **Recorded calls:** JSON traces capture arguments, results, and handled tool errors.
-- **Streaming:** `Session.push()` accepts incremental source; irreversible calls wait for `finish()`.
+- **Streaming** with `Session.push()` accepts incremental source. An inline suite
+  such as `if ready: fetch()` can still acquire an `else` on the next line.
+  Weave waits for a distinct next statement or `finish()` before committing
+  that suite. Ordinary complete lines can still start reads immediately.
+  Irreversible calls wait for `finish()`.
 
 The restricted language is implemented in Rust. Scripts are not evaluated with
 Python's `eval` or `exec`. Registered host tools provide external access.

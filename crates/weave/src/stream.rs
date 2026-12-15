@@ -1,13 +1,12 @@
 //! Decide how much of an incoming source buffer is safe to execute.
 //!
 //! A statement is complete when it ends in a real newline and is not an open
-//! `if`/`for` suite. Compound statements stay buffered until a later line at
+//! `if`/`for`/`try` suite. Compound statements stay buffered until a later line at
 //! indent 0 closes them, or until the caller finishes the program.
 
 use ruff_python_ast::token::TokenKind;
 use ruff_python_parser::lexer::lex;
 use ruff_python_parser::Mode;
-use ruff_text_size::TextSize;
 
 #[derive(Clone, Debug)]
 struct Tok {
@@ -59,7 +58,6 @@ fn tokenize(src: &str) -> Option<Vec<Tok>> {
             break;
         }
     }
-    let _ = TextSize::new(0);
     Some(out)
 }
 
@@ -72,21 +70,35 @@ fn next_significant(toks: &[Tok], index: usize) -> Option<&Tok> {
     })
 }
 
-fn is_clause(kind: TokenKind) -> bool {
-    matches!(
-        kind,
-        TokenKind::Else | TokenKind::Elif | TokenKind::Except | TokenKind::Finally
-    )
+/// The next token might still grow from "el" into "else". Wait for a
+/// real token after it, looking only in the unconsumed suffix.
+fn closes_suite(toks: &[Tok], index: usize) -> bool {
+    let Some(next) = next_significant(toks, index) else {
+        return false;
+    };
+    !matches!(
+        next.kind,
+        TokenKind::EndOfFile | TokenKind::Else | TokenKind::Elif | TokenKind::Except | TokenKind::Finally
+    ) && toks[index + 1..].iter().any(|t| {
+        t.start >= next.end && t.start != t.end && t.kind != TokenKind::EndOfFile
+    })
 }
 
 fn closed_end(toks: &[Tok]) -> usize {
     let mut nesting: i32 = 0;
     let mut indent: i32 = 0;
     let mut last_completed = 0usize;
+    let mut inline_suite = false;
     let mut prev_kind: Option<TokenKind> = None;
     for (i, tok) in toks.iter().enumerate() {
         let before = prev_kind;
         if !matches!(tok.kind, TokenKind::Comment | TokenKind::NonLogicalNewline) {
+            if matches!(before, None | Some(TokenKind::Newline | TokenKind::Dedent)) {
+                inline_suite = matches!(
+                    tok.kind,
+                    TokenKind::If | TokenKind::Elif | TokenKind::For | TokenKind::Try | TokenKind::Except
+                );
+            }
             prev_kind = Some(tok.kind);
         }
         match tok.kind {
@@ -95,19 +107,7 @@ fn closed_end(toks: &[Tok]) -> usize {
             TokenKind::Indent => indent += 1,
             TokenKind::Dedent => {
                 indent -= 1;
-                let next = next_significant(toks, i);
-                let synthetic = matches!(next.map(|t| t.kind), Some(TokenKind::EndOfFile) | None);
-                let clause = matches!(next.map(|t| t.kind), Some(k) if is_clause(k));
-                // `el` may still become `else`. Only trust the next token once
-                // something real follows it on the stream.
-                let settled = next.is_some_and(|n| {
-                    toks.iter().any(|t| {
-                        t.start >= n.end
-                            && t.start != t.end
-                            && !matches!(t.kind, TokenKind::EndOfFile)
-                    })
-                });
-                if indent == 0 && !synthetic && !clause && settled {
+                if indent == 0 && closes_suite(toks, i) {
                     // The compound statement ended where the next line begins.
                     last_completed = tok.start;
                 }
@@ -119,7 +119,12 @@ fn closed_end(toks: &[Tok]) -> usize {
                     // A header's newline is followed by Indent. The suite is still open.
                     // A header whose body has not arrived yet ends in `:` with no Indent.
                     let open_header = before == Some(TokenKind::Colon);
-                    if !matches!(next, Some(TokenKind::Indent)) && !open_header {
+                    // Inline suites have no Indent/Dedent pair. Keep a possible
+                    // continuation with its header just as we do at a Dedent.
+                    if !matches!(next, Some(TokenKind::Indent))
+                        && !open_header
+                        && (!inline_suite || closes_suite(toks, i))
+                    {
                         last_completed = tok.end;
                     }
                 }
@@ -199,9 +204,17 @@ mod tests {
     }
 
     #[test]
-    fn one_line_if_is_complete() {
-        let src = "if a: b = 1\n";
+    fn inline_suite_waits_for_the_next_statement() {
+        let header = "if a: b = 1\n";
+        for next in ["", "e", "el", "elif a: pass\n", "# comment\nelse:"] {
+            let src = format!("{header}{next}");
+            assert_eq!(split_complete(&src), ("", src.as_str()));
+        }
+        assert_eq!(split_complete(&format!("{header}c = ")), (header, "c = "));
+        let src = "x = 2 if a else 1\n";
         assert_eq!(split_complete(src), (src, ""));
+        let src = "a = 1\ntry: pass\nex";
+        assert_eq!(split_complete(src), ("a = 1\n", "try: pass\nex"));
     }
 
     #[test]
