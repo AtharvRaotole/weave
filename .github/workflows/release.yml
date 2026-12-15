@@ -1,7 +1,7 @@
 name: release
 
 # Builds wheels and an sdist when a version tag is pushed, and on manual runs.
-# Only official CPython 3.9-3.13 wheels are kept (runners may also have 3.14+,
+# Only official CPython 3.9-3.14 wheels are kept (runners may also have 3.15+,
 # free-threaded, or PyPy interpreters; those wheels are discarded). The `pypi`
 # job publishes to PyPI only when the repository variable PYPI_PUBLISH is
 # "true" and the run is a v* tag. See docs/releasing.md.
@@ -23,7 +23,7 @@ jobs:
       matrix:
         include:
           # ubuntu-latest is 26.04, which has no CPython 3.9 in setup-python.
-          # The v1.2.0 tag failed on that; keep 24.04 for 3.9-3.13 wheels.
+          # The v1.2.0 tag failed on that; keep 24.04 for 3.9-3.14 wheels.
           - { os: ubuntu-24.04, target: x86_64 }
           - { os: ubuntu-24.04, target: aarch64 }
           - { os: macos-latest, target: aarch64 }
@@ -41,38 +41,43 @@ jobs:
             3.11
             3.12
             3.13
+            3.14
       - name: build wheels
         uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
           args: --release --out dist --find-interpreter
           manylinux: auto
-      - name: smoke test the native wheel
+      - name: smoke test the native CPython 3.14 wheel
         if: (matrix.os != 'macos-latest' && (matrix.target == 'x86_64' || matrix.target == 'x64')) || (matrix.os == 'macos-latest' && matrix.target == 'aarch64')
         shell: bash
         run: |
-          python -m pip install --no-index --find-links dist weave-lang
+          python -c "import sys, sysconfig; assert sys.implementation.name == 'cpython' and sys.version_info[:2] == (3, 14) and not sysconfig.get_config_var('Py_GIL_DISABLED'), sys.version"
+          python -m pip install --no-index --only-binary :all: --find-links dist weave-lang
           python -c "import weave; e = weave.Engine(); assert e.run('print(1 + 1)\n').stdout == '2\n'; print('wheel ok')"
           # Cross-platform isolation gate: runaway tools are killed on this OS.
           python tests/python/test_isolation.py
-      - name: keep only official CPython 3.9-3.13 wheels
+      - name: keep only official CPython 3.9-3.14 wheels
         shell: bash
         run: |
           python - <<'PY'
           from pathlib import Path
           import re, sys
-          official = re.compile(r"^weave_lang-.+-cp(39|310|311|312|313)-cp(39|310|311|312|313)-.+\.whl$")
+          supported = {f"cp3{minor}" for minor in range(9, 15)}
+          official = re.compile(r"^weave_lang-[^-]+-(cp[0-9]+)-\1-[^-]+\.whl$")
           kept, removed = [], []
           for p in Path("dist").glob("*.whl"):
-              if official.match(p.name):
+              wheel = official.fullmatch(p.name)
+              if wheel and wheel[1] in supported:
                   kept.append(p.name)
               else:
                   p.unlink()
                   removed.append(p.name)
           print("kept:", *sorted(kept), sep="\n  ")
           print("removed:", *sorted(removed), sep="\n  ")
-          if not kept:
-              sys.exit("no official CPython 3.9-3.13 wheels left in dist")
+          tags = [official.fullmatch(name)[1] for name in kept]
+          if sorted(tags) != sorted(supported):
+              sys.exit(f"expected one wheel per interpreter, got {sorted(tags)}")
           PY
 
       - uses: actions/upload-artifact@v4
@@ -111,18 +116,20 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: keep only official CPython 3.9-3.13 wheels and the sdist
+      - name: keep only official CPython 3.9-3.14 wheels and the sdist
         run: |
           python - <<'PY'
           from pathlib import Path
           import re, sys
-          official = re.compile(r"^weave_lang-.+-cp(39|310|311|312|313)-cp(39|310|311|312|313)-.+\.whl$")
+          supported = {f"cp3{minor}" for minor in range(9, 15)}
+          official = re.compile(r"^weave_lang-[^-]+-(cp[0-9]+)-\1-[^-]+\.whl$")
           sdist = re.compile(r"^weave_lang-.+\.tar\.gz$")
           kept, removed = [], []
           for p in Path("dist").iterdir():
               if not p.is_file():
                   continue
-              if official.match(p.name) or sdist.match(p.name):
+              wheel = official.fullmatch(p.name)
+              if (wheel and wheel[1] in supported) or sdist.fullmatch(p.name):
                   kept.append(p.name)
               else:
                   p.unlink()
@@ -131,8 +138,10 @@ jobs:
           print("removed:", *sorted(removed), sep="\n  ")
           wheels = [n for n in kept if n.endswith(".whl")]
           sdists = [n for n in kept if n.endswith(".tar.gz")]
-          if not wheels or not sdists:
-              sys.exit("expected official wheels and an sdist in dist")
+          # Five OS/architecture targets, each with one wheel per interpreter.
+          tags = [official.fullmatch(name)[1] for name in wheels]
+          if sorted(tags) != sorted(list(supported) * 5) or len(sdists) != 1:
+              sys.exit("expected five wheels per interpreter and one sdist in dist")
           PY
       - uses: pypa/gh-action-pypi-publish@release/v1
         with:

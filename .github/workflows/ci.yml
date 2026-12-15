@@ -93,18 +93,20 @@ jobs:
           python -m bench.v4.run --mock --suite held_out --repeats 1 --latency-ms 0 --out /tmp/v4mock
 
   python-cross:
-    # Isolation, privacy and bounded-phase guarantees on macOS and Windows.
+    # Exercise worker guarantees across operating systems and on CPython 3.14.
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
+        include:
+          - { os: ubuntu-24.04, python: "3.14" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python || '3.12' }}
       - uses: dtolnay/rust-toolchain@1.99.1
       - name: build wheel and run guarantee tests
         shell: bash
