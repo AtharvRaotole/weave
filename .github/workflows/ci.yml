@@ -56,6 +56,8 @@ jobs:
           timeout 120 python tests/python/test_exit_after_timeout.py
           python -m pytest -q tests/python/test_clarify.py tests/python/test_routing.py
           python -m pytest -q tests/python/test_callcheck.py tests/python/test_regressions.py tests/python/test_write_diff.py
+          python -m pytest -q tests/python/test_bridge.py
+          python examples/add_one_tool.py
           python -I -S python/weave/callcheck.py --demo
           python examples/clarify_order.py
           python examples/route_tools.py
@@ -63,6 +65,7 @@ jobs:
           python tests/python/test_agent_tool.py
           python -m pip install "langchain-core==1.8.1" "langgraph==1.2.22"
           python tests/python/test_integrations.py
+          python -m pytest -q -rs tests/python/test_bridge_sdks.py::test_agents_sdk tests/python/test_bridge_sdks.py::test_langchain
           python examples/clarify_langgraph.py
           python examples/agents_sdk_agent.py
           python examples/langgraph_agent.py
