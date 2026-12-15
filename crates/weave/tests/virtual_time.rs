@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use weave::{vclock, Effect, Engine, Limits, ToolSpec, Value};
+use weave::{vclock, Effect, Engine, Footprint, Limits, ToolSpec, Value};
 
 type Log = Arc<Mutex<Vec<(String, u128, u128)>>>;
 
@@ -89,6 +89,41 @@ fn independent_reads_overlap_on_the_virtual_clock() {
     let s = spans(&log);
     assert_eq!(s.len(), 3);
     assert!(s.iter().all(|(_, start, _)| *start == 0), "{s:?}");
+    assert_eq!(ms(vclock::now()), 300);
+}
+
+#[test]
+fn disjoint_ticket_reads_share_one_wave_before_four_ordered_writes() {
+    let log: Log = Arc::new(Mutex::new(Vec::new()));
+    let mut engine = Engine::new();
+    engine.register_async(
+        "get",
+        ToolSpec::effect(Effect::Read)
+            .with_arity(1)
+            .with_reads(Footprint::only(["ticket:{0}"])),
+        |args, _, _| async move {
+            vclock::sleep(Duration::from_millis(60)).await;
+            Ok(Value::int(args[0].as_int().unwrap() * 10))
+        },
+    );
+    tool(
+        &mut engine,
+        &log,
+        "close",
+        ToolSpec::effect(Effect::Reversible)
+            .with_arity(1)
+            .with_writes(Footprint::only(["ticket:{0}"])),
+        60,
+    );
+    let result = engine
+        .run(include_str!("fixtures/footprint_triage.weave"))
+        .unwrap();
+    assert_eq!(result.stdout(), "4\n");
+    let times: Vec<_> = spans(&log)
+        .into_iter()
+        .map(|(_, start, end)| (start, end))
+        .collect();
+    assert_eq!(times, [(60, 120), (120, 180), (180, 240), (240, 300)]);
     assert_eq!(ms(vclock::now()), 300);
 }
 

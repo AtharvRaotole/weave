@@ -1,0 +1,7 @@
+closed = 0
+for i in range(8):
+    v = get(i)
+    if v >= 40:
+        close(i)
+        closed += 1
+print(closed)

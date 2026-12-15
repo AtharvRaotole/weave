@@ -3,7 +3,7 @@
 //! not hold back reads of the others. Without declarations nothing changes.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,17 @@ type Store = Arc<Mutex<HashMap<i64, i64>>>;
 
 /// `get(id)` reads ticket `id` (60 ms), `close(id)` writes it (60 ms).
 fn engine(declare: bool, log: Arc<Mutex<Vec<String>>>) -> (Engine, Store) {
+    with_read_delay(declare, log, || {
+        thread::sleep(Duration::from_millis(60));
+        Ok(())
+    })
+}
+
+fn with_read_delay(
+    declare: bool,
+    log: Arc<Mutex<Vec<String>>>,
+    delay: impl Fn() -> Result<(), String> + Send + Sync + 'static,
+) -> (Engine, Store) {
     let store: Store = Arc::new(Mutex::new((0..10).map(|i| (i, i * 10)).collect()));
     let mut engine = Engine::new();
     let mut read = ToolSpec::effect(Effect::Read).with_arity(1);
@@ -26,7 +37,7 @@ fn engine(declare: bool, log: Arc<Mutex<Vec<String>>>) -> (Engine, Store) {
     engine.register("get", read, move |args, _| {
         let id = args[0].as_int().unwrap();
         l.lock().unwrap().push(format!("get:{id}"));
-        thread::sleep(Duration::from_millis(60));
+        delay()?;
         Ok(Value::int(*s.lock().unwrap().get(&id).ok_or("no ticket")?))
     });
     let (s, l) = (store.clone(), log);
@@ -43,18 +54,33 @@ fn engine(declare: bool, log: Arc<Mutex<Vec<String>>>) -> (Engine, Store) {
     (engine, store)
 }
 
-const TRIAGE: &str = "closed = 0\nfor i in range(8):\n    v = get(i)\n    if v >= 40:\n        close(i)\n        closed += 1\nprint(closed)\n";
+const TRIAGE: &str = include_str!("fixtures/footprint_triage.weave");
 
 #[test]
 fn loops_that_write_overlap_unrelated_reads() {
     let log = Arc::new(Mutex::new(Vec::new()));
-    let (engine, store) = engine(true, log.clone());
-    let started = Instant::now();
+    // Require every independent read to enter before any returns. The timeout
+    // bounds a broken scheduler. The exact timeline is checked in virtual_time.
+    let arrivals = Mutex::new(0);
+    let ready = Condvar::new();
+    let (engine, store) = with_read_delay(true, log.clone(), move || {
+        let mut count = arrivals.lock().unwrap();
+        *count += 1;
+        ready.notify_all();
+        let (count, _) = ready
+            .wait_timeout_while(count, Duration::from_secs(5), |n| *n < 8)
+            .unwrap();
+        if *count != 8 {
+            return Err(format!("expected 8 concurrent reads, saw {count}"));
+        }
+        Ok(())
+    });
     let out = engine.run(TRIAGE).unwrap().stdout();
-    let elapsed = started.elapsed();
     assert_eq!(out, "4\n");
-    // 8 reads and 4 writes of 60 ms each would take 720 ms one at a time.
-    assert!(elapsed < Duration::from_millis(330), "took {elapsed:?}");
+    assert_eq!(
+        &log.lock().unwrap()[8..],
+        ["close:4", "close:5", "close:6", "close:7"]
+    );
     let s = store.lock().unwrap();
     assert_eq!((0..8).filter(|i| s[i] == -1).count(), 4);
 }
