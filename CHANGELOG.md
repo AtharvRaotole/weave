@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `weave.bridge.batch` exposes existing Python reads as one typed function.
+  [Register it with an agent SDK](docs/bridge.md) or adapt a configured
+  `WeaveTool` with `as_function` to keep its approval policy.
 - The [regression lab](https://atharvraotole.github.io/weave/regressions/)
   demonstrates a recipient error and offers a downloadable, offline Python test.
 - `weave callcheck` compares ordered tool proposals across six recording formats.
