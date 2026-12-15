@@ -1,7 +1,7 @@
 """Check recorded tool proposals without executing them. Standard library only.
 
-Use assert_same_writes in Python or give the CLI two JSON arrays of completed
-calls. The standalone file and the packaged module have the same interface.
+Use assert_same_writes in Python or give the CLI two JSON call arrays.
+Use --batch for JSON Lines recordings keyed by case ID.
 """
 
 import argparse
@@ -166,12 +166,81 @@ def _check_rows(left, right):
         raise AssertionError(f"{reason} proposal at position {position}")
 
 
-def _load(path):
+def _read_text(path):
     with Path(path).open("rb") as stream:
         data = stream.read(_MAX_BYTES + 1)
     if len(data) > _MAX_BYTES:
         raise ValueError("input too large")
-    return _decode(data.decode("utf-8"))
+    return data.decode("utf-8")
+
+
+def _load(path):
+    return _decode(_read_text(path))
+
+
+class _InvalidBatchRow(ValueError):
+    """Report the location without quoting an ID, payload or JSON parser error."""
+
+
+def _load_batch(path, ignore, label):
+    # JSON strings can contain Unicode line separators. Only LF delimits rows.
+    text = _read_text(path).removesuffix("\n")
+    cases = {}
+    for number, line in enumerate(text.split("\n"), 1):
+        try:
+            entry = _decode(line)
+            if type(entry) is not dict or set(entry) != {"id", "calls"}:
+                raise ValueError
+            key = entry["id"]
+            if type(key) is not str or not key.strip() or key in cases:
+                raise ValueError
+            key.encode("utf-8")  # Reject unpaired surrogates even without export.
+            cases[key] = _encoded(entry["calls"], ignore)
+        except (ValueError, RecursionError, OverflowError):
+            raise _InvalidBatchRow(f"invalid {label} line {number}") from None
+    return cases
+
+
+def _batch_result(approved, candidate):
+    """Compare complete sets by ID. Only positions and counts leave the checker."""
+    __tracebackhide__ = True
+    counts = dict(matched=0, changed=0, missing=0, unexpected=0)
+    first = None
+    for line, (key, rows) in enumerate(approved.items(), 1):
+        if key not in candidate:
+            counts["missing"] += 1
+            first = first or f"approved line {line} is missing from the candidate"
+            continue
+        try:
+            _check_rows(rows, candidate[key])
+        except AssertionError as exc:
+            counts["changed"] += 1
+            first = first or f"approved line {line}, {exc}"
+        else:
+            counts["matched"] += 1
+    for line, key in enumerate(candidate, 1):
+        if key not in approved:
+            counts["unexpected"] += 1
+            first = first or f"unexpected case at candidate line {line}"
+    return dict(counts, first_difference=first)
+
+
+def _batch_command(args, ignore):
+    try:
+        approved = _load_batch(args.before, ignore, "approved")
+        candidate = _load_batch(args.after, ignore, "candidate")
+    except _InvalidBatchRow as exc:
+        print(f"No verdict, {exc}. Check unique IDs and completed calls.", file=sys.stderr)
+        return 2
+    summary = _batch_result(approved, candidate)
+    if summary["first_difference"] and args.pytest:
+        # Store an ordered list so line numbers survive canonical JSON key sorting.
+        expected = [[key, [_decode(row) for _, row in rows]] for key, rows in approved.items()]
+        data = _case(expected, ignore, batch=True, candidate=Path(args.after).name)
+        _publish(args.pytest, _test_source(data))
+        print("Saved private regression test.", file=sys.stderr)
+    print(json.dumps(summary))
+    return 3 if summary["first_difference"] else 0
 
 
 def _case(expected, reads, **source):
@@ -188,6 +257,13 @@ def _replay(data, *, propose=None, directory=None):
     case = _decode(data)
     if propose is None:
         try:
+            if case.get("batch"):
+                current = _load_batch(directory / case["candidate"], _reads(case["reads"]), "candidate")
+                pinned = {key: _expected_rows(rows) for key, rows in case["expected"]}
+                difference = _batch_result(pinned, current)["first_difference"]
+                if difference:
+                    raise AssertionError(difference)
+                return
             calls = _load(directory / case["candidate"])
         except (OSError, ValueError, RecursionError, OverflowError):
             raise AssertionError("candidate recording missing or invalid") from None
@@ -209,13 +285,17 @@ async def _replay_async(data, *, propose):
     _verify(case, calls)
 
 
+def _expected_rows(rows):
+    return [(r["tool"], _canonical(r)) for r in rows]
+
+
 def _verify(case, calls):
     __tracebackhide__ = True
     try:
         observed = _encoded(calls, _reads(case["reads"]))
     except (TypeError, ValueError):
         raise AssertionError("agent returned invalid or incomplete proposals") from None
-    _check_rows([(r["tool"], _canonical(r)) for r in case["expected"]], observed)
+    _check_rows(_expected_rows(case["expected"]), observed)
 
 
 def _test_source(data):
@@ -338,6 +418,8 @@ def main(argv=None):
     )
     parser.add_argument("before", nargs="?")
     parser.add_argument("after", nargs="?")
+    parser.add_argument("--batch", action="store_true",
+                        help="match JSON Lines by id, compare ordered calls and print counts as JSON")
     parser.add_argument("--demo", action="store_true",
                         help="show a synthetic cross-provider comparison without files")
     parser.add_argument("--read", action="append", default=[], metavar="NAME",
@@ -348,11 +430,12 @@ def main(argv=None):
                         help="allow private expected values in the exported test")
     args = parser.parse_args(argv)
     if args.demo:
-        if args.before is not None or args.after is not None or args.read or args.pytest or args.show_values:
+        if (args.before is not None or args.after is not None or args.batch
+                or args.read or args.pytest or args.show_values):
             parser.error("--demo cannot be combined with other options or inputs")
         return _demo()
     if args.before is None or args.after is None:
-        parser.error("provide two JSON arrays as files, or use --demo")
+        parser.error("provide two recording files or use --demo")
     try:
         if args.pytest:
             path = args.pytest
@@ -361,6 +444,8 @@ def main(argv=None):
                     or path.parent.resolve() != Path(args.after).parent.resolve()):
                 raise ValueError("invalid test destination")
         ignore = _reads(args.read)
+        if args.batch:
+            return _batch_command(args, ignore)
         left = _encoded(_load(args.before), ignore)
         right = _encoded(_load(args.after), ignore)
         try:

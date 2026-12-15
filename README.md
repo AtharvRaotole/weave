@@ -2,64 +2,98 @@
 
 # Weave
 
-**Review an agent’s plan before the first tool call. Run independent reads in parallel.**
+**Review an agent’s tool calls before they run. Turn mistakes into regression tests.**
 
 [![CI](https://github.com/AtharvRaotole/weave/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AtharvRaotole/weave/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/AtharvRaotole/weave)](https://github.com/AtharvRaotole/weave/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/AtharvRaotole/weave/blob/main/LICENSE)
 [![AtharvRaotole/weave MCP server](https://glama.ai/mcp/servers/AtharvRaotole/weave/badges/score.svg)](https://glama.ai/mcp/servers/AtharvRaotole/weave)
 
-**[Try the playground](https://atharvraotole.github.io/weave/#review)** · [Try a failing test](https://atharvraotole.github.io/weave/regressions/) · [Python quickstart](#quickstart) · [LangGraph review](https://github.com/AtharvRaotole/weave/blob/main/examples/langgraph_review.py) · [MCP](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md#recipe-3-an-mcp-client-through-weave-mcp) · [Benchmarks](#results)
+**[Review a plan](https://atharvraotole.github.io/weave/#review)** · **[Fix a failing test](https://atharvraotole.github.io/weave/regressions/)** · [Python quickstart](#quickstart) · [Integrations](#works-with) · [Results](#results)
 
 </div>
 
-You asked for a **draft**. Your agent wrote a script that reads issues from three repos,
-summarizes them, then posts to `#general`. Would you catch the last line?
+Your agent says **“Report queued.”** Did it send the private report to the
+requester or to the whole team? The reply and tool name can be identical
+in both cases. The difference is one argument.
 
-```python
-repos = ["acme/api", "acme/web", "acme/cli"]
-counts = [len(gh_issues(r)) for r in repos]
-report = f"{sum(counts)} open issues across {len(repos)} repos"
-print(report)
-post_slack("#general", report)
-```
+Weave lets you check the proposed recipient before dispatch and keep the
+mistake as a test. If you also run scripts with Weave, its Rust runtime can
+show the plan, ask your app for approval and run independent reads in parallel.
 
-[Reject the plan in your browser](https://atharvraotole.github.io/weave/#review).
-**Zero tools run**, including the reads. Choose **Run draft only** to remove the post,
-run three simulated lookups in parallel and see the report. No API key or installation.
+| Start with | Try this | What you need |
+| --- | --- | --- |
+| A failing agent decision | [Fix a wrong recipient and download the test](https://atharvraotole.github.io/weave/regressions/) | A browser |
+| Existing tool recordings | [Compare a batch](#check-a-batch-of-recordings) from any language | Python 3.9+ and the standalone file |
+| An agent that may write | [Reject a post before any tool runs](https://atharvraotole.github.io/weave/#review) | A browser |
+| Python tools in your app | [Preview a script](#quickstart) or [register a catalog](docs/bridge.md) | A Python wheel |
 
-Weave gives your agent one tool, `run_weave(source)`. A Rust runtime checks a restricted Python
-subset, plans the possible calls and their dependencies, and can ask your application for approval
-before executing a script that may write. Independent reads can overlap. Your model gets the
-printed summary without needing the raw issues in its context.
+The examples below run offline. No API key or connected service is required.
 
 ## Turn a bad tool call into a test
 
-The agent said “Report queued” twice. One version proposed sending the private report to its
-owner. The other proposed the team inbox. Check the proposed arguments before
-dispatch, even when the tool name and final reply match.
-
-From a checkout, run the [standalone checker](python/weave/callcheck.py).
-It needs only Python and works without a provider key.
+[Download the example](https://atharvraotole.github.io/weave/regressions/weave-regression.zip),
+unzip it and enter the folder. Run the generated test with Python.
 
 ```sh
-python python/weave/callcheck.py --demo
-```
-
-Already have a pair of recordings? Save them as JSON arrays in a private folder.
-This command creates a test only when the proposals differ.
-
-```sh
-python callcheck.py approved.json candidate.json --show-values --pytest test_report.py
 python test_report.py
 ```
 
-Keep a copy of `callcheck.py` beside those files. Exit 3 signals a difference.
-Update the candidate after the fix and rerun the same test. For an offline
-Python planner, [capture failures automatically](docs/regressions.md) with
-`check_agent` or `acheck_agent`. To see which inputs expose the change, try
-[the write comparison](docs/write-diff.md). These features are available
-from source and are absent from the published 1.3.0 wheel.
+It fails with `proposal 1 differs (arguments changed)`. In `report_agent.py`,
+replace the condition with the one in `report_agent_fixed.py`. Run the same
+test again. It passes because the planner now sends private reports to the
+requester. The test still expects the original approved recipient.
+
+To capture failures in your own evaluation loop, use an importable offline
+planner and an independently reviewed expectation. This example runs inside
+the unzipped folder with the original bug present.
+
+```python
+from callcheck import check_agent
+from report_agent import propose
+
+check_agent(
+    propose,
+    {"workspace": "shared", "visibility": "private"},
+    [{"name": "send_report", "args": {"recipient": "requester"}}],
+    save_to="regressions",
+)
+```
+
+A failure raises an assertion and saves a Python test. A match saves nothing.
+The test reruns your planner. Use local fakes and keep the request and
+expected writes private. [Capture async failures and exceptions](docs/regressions.md)
+or [find which inputs change a write](docs/write-diff.md).
+
+## Check a batch of recordings
+
+The [standalone checker](python/weave/callcheck.py) accepts six tool-call formats.
+Run this from a checkout with the Python standard library. The example has
+three cases. A private report goes to the team, a shared report is sent
+twice and a draft stays untouched.
+
+```sh
+demo=$(mktemp -d)
+cp python/weave/callcheck.py examples/recordings/*.jsonl "$demo/"
+cd "$demo"
+python callcheck.py --batch approved.jsonl candidate.jsonl --show-values --pytest test_calls.py
+```
+
+Expect **1 matched, 2 changed** and exit code 3. Compare cases by ID even
+when the files are ordered differently. Within a case the order, arguments
+and number of writes matter. Try the repaired recording in the same folder.
+
+```sh
+cp repaired.jsonl candidate.jsonl
+python test_calls.py
+```
+
+The test pins the approved cases. Changing the baseline cannot hide a
+regression. [See the JSON Lines format and CI exit codes](docs/regressions.md#check-a-batch-of-recordings).
+Use `python callcheck.py approved.json candidate.json` for two JSON arrays
+of calls. The standalone and browser examples work today. The packaged checker,
+bridge and write comparison require a [build from source](CONTRIBUTING.md#building-and-testing)
+until the next package release.
 
 ## Quickstart
 

@@ -7,6 +7,8 @@
   `WeaveTool` with `as_function` to keep its approval policy.
 - The [regression lab](https://atharvraotole.github.io/weave/regressions/)
   demonstrates a recipient error and offers a downloadable, offline Python test.
+- `weave callcheck --batch` compares [JSON Lines recordings](docs/regressions.md#check-a-batch-of-recordings)
+  by case ID and can save one regression test for the full reviewed set.
 - `weave callcheck` compares ordered tool proposals across six recording formats.
   [Capture failures](docs/regressions.md) from synchronous and asynchronous
   offline planners as runnable tests. The checker also works standalone.

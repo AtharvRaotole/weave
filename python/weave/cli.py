@@ -21,6 +21,7 @@ weave plan FILE [--tool ...] [--json]
 weave diff FILE [--json] [--show-values] [--html PATH] [--pytest PATH]
 weave callcheck --demo
 weave callcheck BEFORE.json AFTER.json [--read TOOL ...] [--show-values --pytest PATH]
+weave callcheck --batch APPROVED.jsonl CANDIDATE.jsonl [--read TOOL ...] [--show-values --pytest PATH]
 weave mcp-config [--client claude|cursor|vscode|claude-code] [--config FILE] [--binary PATH] [--name weave] [--write]
 
 --tool fields: name, effect (pure|read|reversible|irreversible), arity,

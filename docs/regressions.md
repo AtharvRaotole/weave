@@ -78,6 +78,49 @@ check_agent(
   Choose redacted inputs up front. A hash in a filename does not anonymize
   the contents.
 
+## Check a batch of recordings
+
+Save each side of your evaluation as UTF-8 JSON Lines. Put one case per
+line. Use a stable nonempty string `id` and the complete ordered array
+of proposed `calls`. For instance, here are two approved cases.
+
+```jsonl
+{"id":"private","calls":[{"name":"send_report","args":{"to":"requester"}}]}
+{"id":"draft","calls":[]}
+```
+
+Use the same IDs across runs. The candidate can be in another order or use
+another [supported call format](#supported-calls). A missing row differs
+from an explicit empty list. Include the complete decision even when a
+case should make no writes.
+
+```sh
+python callcheck.py --batch approved.jsonl candidate.jsonl
+```
+
+| Exit | What the CI job should do |
+| --- | --- |
+| 0 | Continue. Every case matched. |
+| 3 | Review a change, a missing case or an unexpected case. |
+| 2 | Fix the inputs or export. There is no complete verdict. |
+
+The JSON summary counts `matched`, `changed`, `missing` and `unexpected`
+cases. `first_difference` identifies a line and reason without printing
+case IDs or values. An invalid row anywhere in the file prevents a verdict.
+Keep each file within 4 MiB and each case within 256 calls. Empty files,
+blank lines, duplicate IDs, extra fields and incomplete calls are invalid.
+Use `--read NAME` only for an explicitly trusted read. An excluded call
+still has to pass validation.
+
+Add `--show-values --pytest test_calls.py` to save a private test beside the
+candidate on a difference. It pins the **entire** approved case set, IDs,
+read exclusions and retained write arguments. It stores the candidate
+filename and reads that file on replay. Keep the standalone checker beside
+the test or use the source-built package with `weave callcheck`. Regenerate
+the candidate from your agent before each replay. No agent runs when a
+recording is compared. [Try the three-case fixture](../examples/recordings)
+with the [README commands](../README.md#check-a-batch-of-recordings).
+
 ## Start with two recordings instead
 
 ```sh
