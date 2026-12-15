@@ -30,6 +30,7 @@ pub use error::{Diagnostic, WeaveError};
 pub use returns::schema_from_shape;
 pub use plan::{ArgSource, Plan, PlannedArg, PlannedCall, PlannedFootprint};
 pub use params::{ArgProblem, ArgRef, Param, Params};
+pub use parse::echo_last_expression;
 pub use limits::{Limits, MAX_DEPTH};
 pub use exec::{Engine, RunResult, Session};
 pub use speculate::{PredictedCall, Predictor, SpecCache, SpecStats};

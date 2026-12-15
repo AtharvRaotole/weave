@@ -205,7 +205,7 @@ fn tools_list(config: &ServerConfig) -> Json {
         }),
         json!({
             "name": "weave_run",
-            "description": "Run a Weave script. Pure and read calls run in parallel; irreversible calls wait until the script is complete. Omit tools to use the server config (scripted tools and upstream MCP tools).",
+            "description": "Run a Weave script. A final expression on its own line is printed automatically. Assign private results to variables to keep them out of stdout. Pure and read calls run in parallel; irreversible calls wait until the script is complete. Omit tools to use the server config (scripted tools and upstream MCP tools).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -400,9 +400,9 @@ fn source_of(args: &Json) -> Result<&str, String> {
 }
 
 fn weave_check(args: &Json, config: &ServerConfig) -> Result<String, String> {
-    let source = source_of(args)?;
+    let source = weave::echo_last_expression(source_of(args)?);
     let engine = engine_from_args(args, config)?;
-    let diags = engine.check(source);
+    let diags = engine.check(&source);
     if diags.is_empty() {
         Ok("ok".to_string())
     } else {
@@ -412,24 +412,24 @@ fn weave_check(args: &Json, config: &ServerConfig) -> Result<String, String> {
 
 /// The rendered plan, then the plan as JSON.
 fn weave_plan(args: &Json, config: &ServerConfig) -> Result<String, String> {
-    let source = source_of(args)?;
+    let source = weave::echo_last_expression(source_of(args)?);
     let engine = engine_from_args(args, config)?;
-    let plan = engine.plan(source).map_err(|err| err.to_string())?;
+    let plan = engine.plan(&source).map_err(|err| err.to_string())?;
     Ok(format!("{}\n{}", plan.render().trim_end(), plan.to_json()))
 }
 
 fn weave_run(args: &Json, config: &ServerConfig, control: &RequestControl) -> Result<String, String> {
-    let source = source_of(args)?;
+    let source = weave::echo_last_expression(source_of(args)?);
     let engine = engine_from_args(args, config)?;
     // Preserve Engine::run full-source preflight before opening an executable
     // streaming session: an incomplete final statement must not follow a write.
-    let diagnostics = engine.check(source);
+    let diagnostics = engine.check(&source);
     if !diagnostics.is_empty() {
         return Err(diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"));
     }
     let mut session = engine.session();
     control.attach(session.cancel_source());
-    session.push(source).map_err(|err| err.to_string())?;
+    session.push(&source).map_err(|err| err.to_string())?;
     let result = session.finish().map_err(|err| err.to_string())?;
     Ok(if args.get("debug").and_then(Json::as_bool) == Some(true) { render_result(&result) }
        else { json!({"stdout": result.stdout(), "status": "ok"}).to_string() })
@@ -444,7 +444,14 @@ fn weave_replay(args: &Json, config: &ServerConfig) -> Result<String, String> {
     };
     let trace = weave::Trace::from_json(&trace_json).map_err(|err| err.to_string())?;
     let engine = engine_from_args(args, config)?;
-    let result = engine.replay(source, &trace).map_err(|err| err.to_string())?;
+    // Traces from before implicit output recorded the original, silent script.
+    // Keep exact replay checks in Engine for both forms.
+    let source = if trace.source.trim_end() == source.trim_end() {
+        std::borrow::Cow::Borrowed(source)
+    } else {
+        weave::echo_last_expression(source)
+    };
+    let result = engine.replay(&source, &trace).map_err(|err| err.to_string())?;
     Ok(if args.get("debug").and_then(Json::as_bool) == Some(true) { render_result(&result) }
        else { json!({"stdout": result.stdout(), "status": "ok"}).to_string() })
 }
@@ -669,6 +676,74 @@ fn footprint_field(tool: &Json, key: &str) -> Result<Option<weave::Footprint>, S
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn final_expression_is_visible_once_and_replays() {
+        let config = ServerConfig::default();
+        for (source, expected) in [
+            ("fetch('Ada')", "Ada\n"),
+            ("c = fetch({'name': 'Ada'})\nc['name']", "Ada\n"),
+            ("print('first')\nfetch(\n  'Zoë'\n)\n# end\n", "first\nZoë\n"),
+            ("print(fetch('Ada'))", "Ada\n"),
+            ("c = fetch('private')", ""),
+            ("x = 1; x", ""),
+            ("'a literal'", ""),
+            ("for i in [1]:\n    i\n", ""),
+        ] {
+            let mut args = json!({"source": source, "debug": true, "tools": [
+                {"name": "fetch", "effect": "read", "arity": 1, "behavior": "echo"}
+            ]});
+            let text = weave_run(&args, &config, &RequestControl::default()).unwrap();
+            let run: Json = serde_json::from_str(&text).unwrap();
+            assert_eq!(run["stdout"], expected, "{source}");
+            args["trace"] = run["trace"].clone();
+            args["debug"] = json!(false);
+            let replay: Json = serde_json::from_str(&weave_replay(&args, &config).unwrap()).unwrap();
+            assert_eq!(replay, json!({"stdout": expected, "status": "ok"}));
+        }
+    }
+
+    #[test]
+    fn echo_respects_source_boundaries_and_diagnostics() {
+        for source in [
+            "fetch(",
+            "x = 1; x",
+            "fetch(1) # trailing comment",
+            "reply(fetch(1))",
+            "print(1)",
+            "True",
+            "# empty",
+        ] {
+            assert_eq!(weave::echo_last_expression(source), source);
+        }
+        assert_eq!(
+            weave::echo_last_expression("x = 'Å'\r\n(x)\r\n# end\r\n"),
+            "x = 'Å'\r\nprint((x))\n# end\r\n"
+        );
+        let config = ServerConfig::default();
+        let mut args = json!({"source": "fetch(1)", "tools": [
+            {"name": "fetch", "effect": "read", "arity": 1, "behavior": "echo"}
+        ]});
+        let plan = weave_plan(&args, &config).unwrap();
+        args["source"] = json!("print(fetch(1))\n");
+        assert_eq!(plan, weave_plan(&args, &config).unwrap());
+        args["source"] = json!("unknown(1)");
+        let diagnostic = weave_check(&args, &config).unwrap_err();
+        let error = weave_run(&args, &config, &RequestControl::default()).unwrap_err();
+        assert_eq!(diagnostic, error);
+    }
+
+    #[test]
+    fn replay_preserves_old_silent_traces_and_rejects_different_source() {
+        let config = ServerConfig::default();
+        let source = "x = 1\nx";
+        let trace = Engine::new().run(source).unwrap().trace;
+        let mut args = json!({"source": source, "trace": trace});
+        let replay: Json = serde_json::from_str(&weave_replay(&args, &config).unwrap()).unwrap();
+        assert_eq!(replay["stdout"], "");
+        args["source"] = json!("x = 2\nx");
+        assert!(weave_replay(&args, &config).unwrap_err().contains("replay diverged"));
+    }
 
     #[test]
     fn scripted_tools_take_an_input_schema() {

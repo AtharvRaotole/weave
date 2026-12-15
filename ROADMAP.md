@@ -22,7 +22,6 @@ Have a real example? [Share a workflow](https://github.com/AtharvRaotole/weave/i
 with synthetic data. For the Anthropic adapter, see [PR #69](https://github.com/AtharvRaotole/weave/pull/69)
 before starting work on #46. Other open issues include
 
-- [#40](https://github.com/AtharvRaotole/weave/issues/40) — make `weave-mcp`'s script tool echo a final bare expression as `WeaveTool` does (`python/weave/agent_tool.py::echo_last_expression`).
 - [#41](https://github.com/AtharvRaotole/weave/issues/41) — `docs/language.html`: a table of every static error message with an example and its fix.
 - [#42](https://github.com/AtharvRaotole/weave/issues/42) — `bench/v4/charts.py`: per-trial scatter of tokens against backend calls.
 - [#43](https://github.com/AtharvRaotole/weave/issues/43) — `bench/v4`: add a `dedupe_writes` family where the same update appears twice in the input, so it tests idempotent writes.
