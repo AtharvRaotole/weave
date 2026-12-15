@@ -116,6 +116,24 @@ def run_native_calls(world, calls, tools=TOOLS):
     return results
 
 
+def _fanout_results(task, calls):
+    """Check coverage independently of the reported sum and skip count."""
+    delays = task.data["stock_delays_ms"]
+    slow = max(delays, key=delays.get)
+    reads = [c for c in calls if c["name"] == "get_stock"]
+    completed = [c for c in reads if c.get("ok") and "finished" in c]
+    slow_end = next((c["finished"] for c in completed if c["args"]["sku"] == slow), None)
+    failed = sorted(c["args"]["sku"] for c in reads if c.get("ok") is False and "finished" in c)
+    expected_failures = sorted(k for k, sku in task.data["skus"].items() if sku["discontinued"])
+    correct = (sorted(c["args"]["sku"] for c in reads) == sorted(delays)
+               and failed == expected_failures and len(completed) + len(failed) == len(delays))
+    return {"lookups": len(reads), "successful": len(completed), "failed": len(failed),
+            "slow_success": slow_end is not None, "slow_ms": delays[slow],
+            "finished_before_slow": (sum(c.get("finished", slow_end) < slow_end for c in reads)
+                                     if slow_end is not None else None),
+            "coverage_ok": correct}
+
+
 def trial(task, mode, client, *, latency_ms, repeat=0, concurrency=8, pipeline_loops=True, footprints=True, seed=0,
           parallel_tool_calls=None, compact=False):
     if task.backend == "real":
@@ -222,8 +240,13 @@ def _trial(task, mode, client, world, spec, fps, *, latency_ms, repeat, pipeline
     state_ok = actual == expected and (not task.ordered or list(world.writes) == list(task.writes))
     if hasattr(world, "verify"):
         state_ok = state_ok and world.verify()
+    details = {}
+    if task.family == "slow_failure":
+        details["fanout"] = _fanout_results(task, world.calls)
+        state_ok = state_ok and details["fanout"]["coverage_ok"]
     passed = status == "answered" and answer_ok and state_ok
     return {
+        **details,
         "task": task.id, "family": task.family, "split": task.split, "size": task.size, "mode": mode,
         "repeat": repeat, "latency_ms": latency_ms, "backend": task.backend, "pipeline_loops": pipeline_loops, "footprints": footprints and mode == "weave",
         "provider": client.provider, "model": client.model,

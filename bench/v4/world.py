@@ -114,6 +114,8 @@ class World:
             if not isinstance(v, str):
                 raise ToolFailure(f"argument {k} must be a string")
         delay = self._delay()
+        if name == "get_stock" and "stock_delays_ms" in self.data:
+            delay += self.data["stock_delays_ms"].get(args["sku"], 0) / 1000
         with self.sem:
             with self.lock:
                 self.active += 1
@@ -132,6 +134,8 @@ class World:
                 raise
             finally:
                 with self.lock:
+                    if "stock_delays_ms" in self.data:
+                        entry["finished"] = time.monotonic()
                     self.active -= 1
                     self.tool_busy_s += delay
 

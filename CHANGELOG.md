@@ -16,6 +16,8 @@
   grid and can export a private HTML report and pinned regression tests.
 - The [offline write benchmark](docs/benchmarks.md#duplicate-notifications)
   checks for duplicate sends even when the agent gives the right answer.
+- [One slow lookup and one failure](docs/benchmarks.md#twelve-lookups-with-one-slow-result-and-one-failure)
+  compares 12 simulated reads in Weave, native calls and a sequential control.
 
 - The browser playground waits for explicit approval before simulated writes. The new
   draft example offers a read-only retry and a downloadable Python starter.

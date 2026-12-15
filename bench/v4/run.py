@@ -116,6 +116,7 @@ def main(argv=None):
             if not prereg.exists() or manifest(args.suite)["hash"] not in prereg.read_text():
                 raise SystemExit(f"refusing: {args.suite} manifest hash is not in docs/paper/preregistration.md")
     tasks = SUITES[args.suite]
+    concurrency = 12 if args.suite == "fanout_dev" else 8
     if args.tasks:
         want = args.tasks.split(",")
         tasks = tuple(t for t in tasks if t.id in want)
@@ -138,7 +139,7 @@ def main(argv=None):
         "provider": "mock" if args.mock else args.provider, "model": name, "effort": args.effort,
         "temperature": args.temperature, "max_tokens": args.max_tokens, "suite": args.suite,
         "manifest": manifest(args.suite), "task_subset": [t.id for t in tasks] if args.tasks else None,
-        "modes": modes, "repeats": args.repeats, "latency_ms": latencies, "concurrency_cap": 8,
+        "modes": modes, "repeats": args.repeats, "latency_ms": latencies, "concurrency_cap": concurrency,
         "max_turns": MAX_TURNS, "system_prompt": SYSTEM, "planned_trials": len(plan), "workers": args.workers, "min_interval_s": args.min_interval_s,
         "token_budget": args.token_budget, "seed": args.seed,
     }
@@ -173,6 +174,7 @@ def main(argv=None):
         real_mode = "weave" if mode.startswith("weave") else "native"
         ptc = {"weave_ptc": True, "native_noptc": False}.get(mode)  # round-5 parallel_tool_calls ablation arms
         row = trial(task, real_mode, client_for(task, mode), latency_ms=lat, repeat=rep,
+                    concurrency=concurrency,
                     pipeline_loops=(mode != "weave_nopipe"), footprints=(mode != "weave_nofp"), seed=hash((task.id, rep, lat)) & 0xFFFF,
                     parallel_tool_calls=ptc, compact=(mode == "weave_compact"))
         row["mode"] = mode

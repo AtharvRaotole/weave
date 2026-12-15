@@ -192,6 +192,27 @@ def top_customer(n, seed, split):
                 customers[best]["name"], min_tool_calls=n + 1, min_dependent_rounds=2)
 
 
+def slow_failure(n, seed, split):
+    """One slow success and one distinct failure among independent stock reads."""
+    if not 3 <= n <= 64:
+        raise ValueError("slow_failure needs 3 to 64 lookups")
+    rng = random.Random(f"slow_failure:{n}:{seed}")
+    cat = f"{rng.choice(WORDS)}-{rng.choice(WORDS)}"
+    ids = _ids(rng, "SKU", n)
+    # Put the slow lookup first. A serial loop will stall before starting
+    # any of its siblings, even when a later branch would fail immediately.
+    slow, failed = ids[0], ids[n // 2]
+    skus = {sku: {"on_hand": rng.randint(1, 499), "price": 500, "discontinued": sku == failed}
+            for sku in ids}
+    data = {"categories": {cat: ids}, "skus": skus, "stock_delays_ms": {
+        sku: 3000 if sku == slow else 40 for sku in ids}}
+    total = sum(item["on_hand"] for item in skus.values() if not item["discontinued"])
+    return Task(f"slow_failure-n{n}-s{seed}", "slow_failure", split, n, seed,
+                f"Sum the units on hand in category '{cat}'. Look up each SKU once. "
+                "Skip failed lookups, include slow successes and answer as '<total>,<number skipped>'.",
+                data, f"{total},1", min_tool_calls=n + 1, min_dependent_rounds=2)
+
+
 def dedupe_writes(n, seed, split):
     """One send per distinct (recipient, text) pair, including nonadjacent repeats."""
     if not 4 <= n <= 64:
@@ -215,7 +236,7 @@ def dedupe_writes(n, seed, split):
 
 
 FAMILIES = {f.__name__: f for f in (fanout_sum, partial_failure, order_value, chain, triage,
-                                     notify_gold, top_customer, dedupe_writes)}
+                                     notify_gold, top_customer, dedupe_writes, slow_failure)}
 
 
 def make(family, n, seed, split):
@@ -264,7 +285,8 @@ CONFIRM3 = tuple([make(t.family, t.size, t.seed + 300, "confirm3") for t in HELD
 WRITE_DEV = tuple(make("dedupe_writes", n, 701, "write_dev") for n in (4, 8, 16))
 
 SUITES = {"dev": DEV, "held_out": HELD_OUT, "scaling": SCALING, "confirm": CONFIRM, "confirm2": CONFIRM2,
-          "confirm3": CONFIRM3, "write_dev": WRITE_DEV}
+          "confirm3": CONFIRM3, "write_dev": WRITE_DEV,
+          "fanout_dev": (make("slow_failure", 12, 702, "fanout_dev"),)}
 
 
 def manifest(suite):

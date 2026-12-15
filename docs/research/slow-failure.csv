@@ -1,0 +1,16 @@
+schedule_index,mode,repeat,wall_s,turns,answer,passed,backend_calls,peak_backend_concurrency,lookups,failed,successful,finished_before_slow,slow_success,coverage_ok
+0,weave,4,3.00553399999626,2,"3065,1",True,13,12,12,1,11,11,True,True
+1,native,4,3.0078456249902956,3,"3065,1",True,13,12,12,1,11,11,True,True
+2,weave_nopipe,4,3.5145797500154004,2,"3065,1",True,13,1,12,1,11,0,True,True
+3,weave,3,3.0062957080081105,2,"3065,1",True,13,12,12,1,11,11,True,True
+4,native,3,3.00502270803554,3,"3065,1",True,13,12,12,1,11,11,True,True
+5,weave_nopipe,3,3.494894874980673,2,"3065,1",True,13,1,12,1,11,0,True,True
+6,weave_nopipe,2,3.522854249982629,2,"3065,1",True,13,1,12,1,11,0,True,True
+7,native,2,3.002004957990721,3,"3065,1",True,13,12,12,1,11,11,True,True
+8,weave,2,3.0089380830177106,2,"3065,1",True,13,12,12,1,11,11,True,True
+9,weave_nopipe,0,3.535475042008329,2,"3065,1",True,13,1,12,1,11,0,True,True
+10,native,0,3.0039148340001702,3,"3065,1",True,13,12,12,1,11,11,True,True
+11,weave,0,3.0060007080319338,2,"3065,1",True,13,12,12,1,11,11,True,True
+12,native,1,3.006030875025317,3,"3065,1",True,13,12,12,1,11,11,True,True
+13,weave,1,3.0118522500270046,2,"3065,1",True,13,12,12,1,11,11,True,True
+14,weave_nopipe,1,3.526059791969601,2,"3065,1",True,13,1,12,1,11,0,True,True

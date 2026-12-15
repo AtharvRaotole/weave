@@ -8,19 +8,58 @@ import os
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))  # `weave` itself must be installed or on PYTHONPATH
 
 from bench.v4 import stats  # noqa: E402
-from bench.v4.agent import trial  # noqa: E402
+from bench.v4.agent import _fanout_results, trial  # noqa: E402
 from bench.v4.mock import OracleClient  # noqa: E402
 from bench.v4.run import main  # noqa: E402
 from bench.v4.tasks import SUITES, make, manifest  # noqa: E402
 
 
 class Suites(unittest.TestCase):
+    def test_slow_success_and_one_error_do_not_drop_other_reads(self):
+        frozen, = SUITES["fanout_dev"]
+        delays = frozen.data["stock_delays_ms"]
+        self.assertEqual(sorted(delays.values()), [40] * 11 + [3000])
+        # Scale only the synthetic latency. Timing is measured in the benchmark.
+        task = replace(frozen, data={**frozen.data, "stock_delays_ms":
+                                    {sku: delay / 40 for sku, delay in delays.items()}})
+        for mode in ("native", "weave"):
+            with self.subTest(mode=mode):
+                row = trial(task, mode, OracleClient(task, mode), latency_ms=0, concurrency=12)
+                self.assertTrue(row["passed"], row)
+                self.assertEqual(row["backend_calls"], 13)
+                self.assertEqual(row["failed_backend_calls"], 1)
+                self.assertTrue(row["fanout"]["slow_success"])
+                self.assertEqual(row["fanout"]["successful"], 11)
+                self.assertEqual(row["fanout"]["failed"], 1)
+                self.assertEqual(row["fanout"]["lookups"], 12)
+
+    def test_a_correct_guess_and_repeated_reads_fail_coverage(self):
+        task, = SUITES["fanout_dev"]
+
+        class Guess(OracleClient):
+            def complete(self, messages, tools):
+                return {"content": task.answer}, {"input": 0, "output": 0, "cached": 0, "reasoning": 0}, [{}]
+
+        row = trial(task, "native", Guess(task, "native"), latency_ms=0)
+        self.assertTrue(row["answer_ok"])
+        self.assertFalse(row["passed"])
+        self.assertIsNone(row["fanout"]["finished_before_slow"])
+        calls = [{"name": "get_stock", "args": {"sku": sku}, "ok": not item["discontinued"],
+                  "finished": task.data["stock_delays_ms"][sku]}
+                 for sku, item in task.data["skus"].items()]
+        complete = _fanout_results(task, calls)
+        self.assertTrue(complete["coverage_ok"])
+        self.assertEqual(complete["finished_before_slow"], 11)
+        calls[-1] = calls[-2]
+        self.assertFalse(_fanout_results(task, calls)["coverage_ok"])
+
     def test_notification_identity_is_recipient_and_text(self):
         task = make("dedupe_writes", 8, 701, "write_dev")
         pairs = task.data["requests"]
