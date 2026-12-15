@@ -513,6 +513,13 @@ The proxy exposes `weave_check`, `weave_plan`, `weave_run`, and `weave_replay`, 
 tools**. To give a model only the script interface, filter the tool list in your
 host. `weave_run` returns only stdout/status by default; `debug: true` returns
 bindings and a full trace, which may contain sensitive intermediate data.
+`weave_run` prints a final expression such as `lookup(id)["name"]` on its own
+line. Assign the result to a variable if you want to keep it out of stdout.
+Constants, explicit `print` and `reply` calls, and expressions sharing a line
+with another statement or a trailing comment stay unchanged. Checks and plans
+use the same source as execution. Pass the original script to `weave_replay`,
+including for recordings from before automatic printing.
+
 Upstreams start with an allowlisted environment and discarded stderr, and their
 error payloads are withheld from scripts unless the upstream sets `"debug": true`.
 Upstream `outputSchema`, titles and annotations are forwarded. See

@@ -1,5 +1,6 @@
 mod sugar;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use ruff_python_ast as ast;
@@ -13,6 +14,50 @@ use crate::ast::{
 };
 use crate::error::{Diagnostic, WeaveError};
 use crate::limits::MAX_DEPTH;
+
+/// Prepare a script for an interactive host, matching Python's WeaveTool.
+/// Only a standalone final expression becomes output. Leave invalid input
+/// intact for the engine's normal diagnostics. Engine::run does not opt in.
+pub fn echo_last_expression(source: &str) -> Cow<'_, str> {
+    let original = Cow::Borrowed(source);
+    if source.len() > crate::Limits::default().max_source_bytes
+        || crate::limits::check_source_shape(source).is_err()
+    {
+        return original;
+    }
+    let Ok(module) = parse_module(source) else {
+        return original;
+    };
+    let Some(Stmt::Expr(stmt)) = module.syntax().body.last() else {
+        return original;
+    };
+    if stmt.value.is_literal_expr() {
+        return original;
+    }
+    if let Expr::Call(call) = stmt.value.as_ref() {
+        if matches!(call.func.as_ref(), Expr::Name(n) if matches!(n.id.as_str(), "print" | "reply")) {
+            return original;
+        }
+    }
+
+    // Use the statement span so outer parentheses and multiline calls survive.
+    let start = stmt.start().to_usize();
+    let end = stmt.end().to_usize();
+    let before = &source[..start];
+    let after = &source[end..];
+    let prefix = before.rfind(['\r', '\n']).map_or(0, |i| i + 1);
+    let suffix = after.find(['\r', '\n']).unwrap_or(after.len());
+    if !before[prefix..].trim().is_empty() || !after[..suffix].trim().is_empty() {
+        return original;
+    }
+    let rest = &after[suffix..];
+    let rest = rest
+        .strip_prefix("\r\n")
+        .or_else(|| rest.strip_prefix(['\r', '\n']))
+        .unwrap_or(rest);
+    let segment = &source[start..end];
+    Cow::Owned(format!("{}print({segment})\n{rest}", &before[..prefix]))
+}
 
 pub struct ParsedProgram {
     pub stmts: Vec<WStmt>,

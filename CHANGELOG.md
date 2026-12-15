@@ -19,6 +19,10 @@
 `WeaveTool.plan()` now applies the same final-expression echo as `run()`, so a preview
 and the plan passed to `approve=` agree even on the final call's column.
 
+`weave-mcp` now prints a final standalone expression like `WeaveTool`. Assign
+the result to a variable to keep it out of stdout. Plans and checks use the
+same script, and replay preserves the output of older, silent recordings.
+
 Declared error convention: `weave.declare(error_key="error")`, `Engine.tool(error_key=...)`,
 `Engine.declare(error_key=...)` and Rust `ToolSpec::with_error_key`. For tools that report failure as a
 value (`{"error": "..."}`) instead of raising, a dict result with that key (and a value other than `None`)

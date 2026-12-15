@@ -5,7 +5,9 @@ Weave's privacy boundary is **host internals vs. tool results**.
 - **Tool results are model-visible by design.** A script exists to read tool
   results and print what the model needs, so any value a tool returns can reach
   the model (through `print`, error messages about that value, or `debug`
-  output). Do not return secrets from tools you expose to a model.
+  output). `weave_run` and `WeaveTool` also print a final standalone expression
+  such as `lookup(id)`. Assign intermediate results to variables to keep them
+  out of stdout. Do not return secrets from tools you expose to a model.
 - **Host internals are not.** Exception text, tracebacks, upstream server logs,
   upstream error payloads and the host environment stay out of scripts and
   client output unless the host opts in.
