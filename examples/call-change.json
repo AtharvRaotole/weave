@@ -1,0 +1,25 @@
+{
+  "axes": {"visibility": ["private", "team"]},
+  "effects": {"get_report": "read", "send_report": "irreversible"},
+  "rows": [
+    {
+      "facts": {"visibility": "private"},
+      "before": [
+        {"type": "tool_call", "name": "get_report", "id": "a", "args": {"id": "r1"}},
+        {"type": "tool_call", "name": "send_report", "id": "b", "args": {"recipient": "requester"}}
+      ],
+      "after": [
+        {"type": "function", "id": "c", "function": {"name": "send_report", "arguments": "{\"recipient\":\"team-inbox\"}"}}
+      ]
+    },
+    {
+      "facts": {"visibility": "team"},
+      "before": [
+        {"name": "send_report", "args": {"recipient": "team-inbox"}, "id": "d"}
+      ],
+      "after": [
+        {"type": "function_call", "call_id": "e", "status": "completed", "name": "send_report", "arguments": "{\"recipient\":\"team-inbox\"}"}
+      ]
+    }
+  ]
+}

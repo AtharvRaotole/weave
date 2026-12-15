@@ -33,6 +33,34 @@ subset, plans the possible calls and their dependencies, and can ask your applic
 before executing a script that may write. Independent reads can overlap. Your model gets the
 printed summary without needing the raw issues in its context.
 
+## Turn a bad tool call into a test
+
+The agent said “Report queued” twice. One version proposed sending the private report to its
+owner. The other proposed the team inbox. Check the proposed arguments before
+dispatch, even when the tool name and final reply match.
+
+From a checkout, run the [standalone checker](python/weave/callcheck.py).
+It needs only Python and works without a provider key.
+
+```sh
+python python/weave/callcheck.py --demo
+```
+
+Already have a pair of recordings? Save them as JSON arrays in a private folder.
+This command creates a test only when the proposals differ.
+
+```sh
+python callcheck.py approved.json candidate.json --show-values --pytest test_report.py
+python test_report.py
+```
+
+Keep a copy of `callcheck.py` beside those files. Exit 3 signals a difference.
+Update the candidate after the fix and rerun the same test. For an offline
+Python planner, [capture failures automatically](docs/regressions.md) with
+`check_agent` or `acheck_agent`. To see which inputs expose the change, try
+[the write comparison](docs/write-diff.md). These features are available
+from source and are absent from the published 1.3.0 wheel.
+
 ## Quickstart
 
 Install [`weave-lang`](https://pypi.org/project/weave-lang/) in a fresh environment with

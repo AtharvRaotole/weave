@@ -1,4 +1,4 @@
-"""`weave demo`, `check`, `run`, `replay`, `trace`, `plan`, and `mcp-config`.
+"""Weave CLI for demos, script execution, planning, comparison and MCP setup.
 
 Scripted tools are `echo` (return the positional argument) or `const` (return
 a fixed string). Real host functions are registered in Python with
@@ -18,6 +18,9 @@ weave run FILE [--tool name=...,effect=read,behavior=echo] [--trace-out PATH]
 weave replay FILE --trace PATH [--tool ...]
 weave trace PATH
 weave plan FILE [--tool ...] [--json]
+weave diff FILE [--json] [--show-values] [--html PATH] [--pytest PATH]
+weave callcheck --demo
+weave callcheck BEFORE.json AFTER.json [--read TOOL ...] [--show-values --pytest PATH]
 weave mcp-config [--client claude|cursor|vscode|claude-code] [--config FILE] [--binary PATH] [--name weave] [--write]
 
 --tool fields: name, effect (pure|read|reversible|irreversible), arity,
@@ -29,6 +32,14 @@ echo returns its single positional argument.
 
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "callcheck":
+        from weave.callcheck import main as check_main
+
+        return check_main(args[1:])
+    if args and args[0] == "diff":
+        from weave.diff import main as diff_main
+
+        return diff_main(args[1:])
     try:
         text = dispatch(args)
     except Exception as exc:
