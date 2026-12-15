@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Find the wrong recipient in an agent’s proposed tool call, fix the rule and take home a runnable Python regression test.">
+  <title>Who gets the private report? · Weave</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="lab.css">
+  <script defer src="cases.js"></script>
+  <script defer src="lab.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="top-inner">
+    <a class="brand" href="../" aria-label="Weave playground">
+      <span class="mark" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M14 22l7 22 11-17 11 17 7-22" fill="none" stroke="currentColor" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <span class="word">weave</span><span class="crumb">Regression lab</span>
+    </a>
+    <nav><a href="../">Playground</a><a href="https://github.com/AtharvRaotole/weave/blob/main/docs/regressions.md">Docs ↗</a></nav>
+  </div>
+</header>
+<main>
+  <h1>Who gets the private report?</h1>
+  <p class="lead">The agent says “Report queued.” Can you spot who would receive it before anything gets sent?</p>
+  <noscript>Enable JavaScript to explore the recorded cases or download the Python example below.</noscript>
+  <div class="lab">
+    <section class="scenarios">
+      <div class="caption"><h2>Test cases</h2><span id="score"></span></div>
+      <div class="labels"><span>Workspace</span><span>Report</span></div>
+      <div id="cases" role="group" aria-label="Choose a test case"></div>
+      <p class="note">Select a row to inspect its tool call. These four cases use synthetic data.</p>
+    </section>
+    <section class="inspect">
+      <div class="caption"><h2>Proposed write</h2><code>send_report</code></div>
+      <div class="pair">
+        <div><span>Expected recipient</span><strong id="expected"></strong></div>
+        <div><span>Agent’s recipient</span><strong id="actual"></strong></div>
+      </div>
+      <p id="verdict" role="status" aria-live="polite"></p>
+      <div class="policy">
+        <div class="caption"><h2>Agent rule</h2><span id="version"></span></div>
+        <pre><code>if workspace == "shared"<span id="guard" hidden> and visibility == "team"</span>:
+    recipient = "team-inbox"</code></pre>
+        <button type="button" class="btn primary" id="repair">Restore visibility check</button>
+      </div>
+    </section>
+  </div>
+  <section class="take">
+    <div><h2>Keep the failing test</h2>
+      <p>Unzip the example and run <code>python test_report.py</code>. Fix the planner and run it again. Python 3.9+ is all you need.</p>
+    </div>
+    <a class="btn" href="weave-regression.zip" download>Download Python example ↓</a>
+  </section>
+  <p class="note">Weave checked both versions at build time. This page displays the recorded decisions. No email, model calls or uploads.</p>
+</main>
+</body>
+</html>
