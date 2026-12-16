@@ -969,3 +969,28 @@ fn except_classes_catch_only_their_kind() {
     assert!(err.to_string().contains("down"), "{err}");
     assert_eq!(*calls.lock().unwrap(), vec!["log:'a'".to_string()]);
 }
+
+#[test]
+fn inline_clauses_check_run_and_replay_at_every_stream_boundary() {
+    let engine = Engine::new();
+    let cases = [
+        ("try: print(1/0)\nexcept: print('caught')", "caught\n"),
+        ("if False: print(1)\nelse: print(2)", "2\n"),
+        ("if False: pass\n# wait\nelif True: print(3)\nelse: pass\n", "3\n"),
+        ("if False:\n    pass\nelif False: pass\nelse:\n    print(4)", "4\n"),
+        ("try: print('ok')\r\nexcept Exception:\r\n    print(5)\r\n", "ok\n"),
+        ("print(6)\nif True: print('✓')\nprint(7)", "6\n✓\n7\n"),
+    ];
+    for (source, expected) in cases {
+        assert!(engine.check(source).is_empty());
+        let result = engine.run(source).unwrap();
+        assert_eq!(result.stdout(), expected);
+        assert_eq!(engine.replay(source, &result.trace).unwrap().stdout(), expected);
+        for split in (0..=source.len()).filter(|i| source.is_char_boundary(*i)) {
+            let mut session = engine.session();
+            session.push(&source[..split]).unwrap();
+            session.push(&source[split..]).unwrap();
+            assert_eq!(session.finish().unwrap().stdout(), expected, "{source:?} split at {split}");
+        }
+    }
+}
