@@ -30,6 +30,8 @@ mkdir -p "$OUT/pkg"
 "$BINDGEN" --target web --no-typescript --remove-name-section --remove-producers-section --out-dir "$OUT/pkg" \
   target/wasm-build/wasm32-unknown-unknown/release/weave_wasm.wasm
 
+mkdir -p "$OUT/docs"
+cp docs/{index,language,cli,runtime,mcp}.html docs/style.css docs/diagnostics.js "$OUT/docs/"
 cp playground/index.html playground/style.css playground/app.js "$OUT/"
 cp python/weave/demo.py "$OUT/weave_demo.py"
 cp -r playground/fonts "$OUT/fonts"

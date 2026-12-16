@@ -211,6 +211,51 @@ def main():
                 page.locator("#check-card").scroll_into_view_if_needed()
                 page.screenshot(path=f"{SHOTS}/desktop-check.png")
 
+        @check("reference examples reproduce real diagnostics and their fixes")
+        def _():
+            with ctx.expect_page() as opened:
+                page.locator("#check a").click()
+            guide = opened.value
+            guide.on("pageerror", lambda e: errors.append(str(e)))
+            expect(guide.locator("#filter")).to_be_visible()
+            rows = guide.locator("#diagnostics tbody tr")
+            assert rows.count() >= 80
+            failures = rows.evaluate_all("""async rows => {
+                const {default: init, check, run} = await import("../pkg/weave_wasm.js");
+                await init();
+                const failed = [];
+                for (const row of rows) {
+                    const [message, bad, good] = Array.from(row.cells, c => c.textContent);
+                    const rejection = JSON.parse(run(bad));
+                    if (rejection.stage !== "check" || rejection.calls.length ||
+                        rejection.diagnostics[0].message !== message) failed.push([bad, message]);
+                    const fixed = JSON.parse(run(good));
+                    if (!JSON.parse(check(good)).ok ||
+                        (!fixed.ok && !good.startsWith("raise "))) failed.push([good, fixed.diagnostics]);
+                }
+                return failed;
+            }""")
+            assert not failures, failures
+            guide.locator("#filter").fill("L1:C1: unknown tool `weathr` hint: did you mean `weather`?")
+            expect(guide.locator("#matches")).to_have_text("1 example")
+            guide.locator("#filter").fill("L10:4unknown tool `lookup_orders`\nHint: register it")
+            expect(rows.filter(visible=True)).to_have_count(1)
+            expect(rows.filter(visible=True)).to_contain_text("unknown tool")
+            guide.locator("#filter").fill("tool `lookup` is missing required argument(s): customer_id")
+            expect(rows.filter(visible=True)).to_have_count(1)
+            expect(rows.filter(visible=True)).to_contain_text("weather()")
+            guide.locator("#filter").fill("no such error here")
+            expect(guide.locator("#matches")).to_contain_text("No examples")
+            guide.locator("#filter").fill("")
+            guide.set_viewport_size({"width": 320, "height": 740})
+            assert guide.evaluate("document.documentElement.scrollWidth") <= 320
+            first = rows.first.locator("td a").last
+            source = first.text_content()
+            first.click()
+            expect(guide.locator("#src")).to_have_value(source)
+            expect(guide.locator("#check")).to_contain_text("Looks good")
+            guide.close()
+
         @check("clicking a problem jumps to its line")
         def _():
             page.locator("#check .diag").first.click()
