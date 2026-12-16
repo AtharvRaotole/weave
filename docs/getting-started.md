@@ -24,6 +24,7 @@ See [benchmarks](benchmarks.md) for what has and has not been measured.
 | You have | Use | Support |
 | --- | --- | --- |
 | A Python app calling any function-calling model API (OpenAI Chat Completions or Responses, or anything that takes a JSON-schema tool) | `weave.WeaveTool` | Supported |
+| Anthropic Messages | [Direct client tools](#anthropic-messages) | Available from source |
 | The OpenAI Agents SDK | `WeaveTool.agents_tool()` (`pip install openai-agents`) | Supported; tested in CI |
 | An MCP client (any client that launches stdio servers, e.g. desktop chat apps and IDEs) | the `weave-mcp` binary, optionally proxying your other stdio MCP servers | Supported, stdio only |
 | A script you want to run, check or replay from a shell | the `weave` CLI | Supported |
@@ -138,8 +139,8 @@ unless you mark them `retry_safe`. Effects are declarations, not permissions.
 ```python
 tool = weave.WeaveTool([list_orders, order_total], worker_pool=2)
 
-tools = [tool.chat_tool()]          # Chat Completions
-# tools = [tool.responses_tool()]   # Responses API
+tools = [tool.chat_tool()]          # OpenAI Chat Completions
+# tools = [tool.responses_tool()]   # OpenAI Responses API
 # Agent(..., tools=[tool.agents_tool()])  # OpenAI Agents SDK
 
 # In your loop, for each tool call the model returns:
@@ -158,6 +159,45 @@ model; without it, it replays a canned call so it runs offline.
 
 `worker_pool=N` runs every function in a killable worker process, which is what
 makes deadlines hard. Functions must then be module-level and picklable.
+
+### Anthropic Messages
+
+[Build from source](reference.md#install) for this adapter. Try a complete
+client tool block offline without the SDK or credentials.
+
+```python
+import weave
+
+@weave.declare(effect="read")
+def stock(sku):
+    return {"pens": 12, "pads": 3}[sku]
+
+tool = weave.WeaveTool([stock])
+tools = [tool.anthropic_tool()]
+block = {"type": "tool_use", "id": "toolu_example", "name": tool.name,
+         "input": {"source": 'print(stock("pens") + stock("pads"))'}}
+result = tool.handle_anthropic(block)
+assert result == {"type": "tool_result", "tool_use_id": "toolu_example", "content": "15\n"}
+```
+
+In a host using the optional Anthropic SDK, pass `tools` to the Messages
+API. For a completed response with only Weave as a direct client tool,
+append the assistant content once. Keep all results together in the next user
+message, as described in [Anthropic’s tool handling guide](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls).
+
+```python
+if response.stop_reason == "tool_use":
+    messages.append({"role": "assistant", "content": response.content})
+    results = [tool.handle_anthropic(b) for b in response.content if b.type == "tool_use"]
+    messages.append({"role": "user", "content": results})
+```
+
+Pass only complete direct calls. Route other tools separately and never
+execute partial streaming input. A missing ID, unrelated block or indirect
+caller raises `ValueError`. A malformed input, failed script, refused plan
+or paused write sets `is_error`. Successful output can begin with `error:`.
+Inspect results before retrying since earlier calls may already have run.
+For writes, configure [approval](#review-a-draft-before-anything-runs).
 
 ### A support or chat assistant (a person replies between turns)
 

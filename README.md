@@ -304,6 +304,7 @@ stops when a proposed write is still ambiguous. See the
 |---|---|
 | OpenAI Chat Completions / Responses | [Chat loop](#connect-an-openai-model), `tool.chat_tool()`, `tool.responses_tool()` |
 | OpenAI Agents SDK | `Agent(tools=[tool.agents_tool()])` |
+| Anthropic Messages API | [Handle direct tool calls](docs/getting-started.md#anthropic-messages) with `anthropic_tool()` and `handle_anthropic(block)`. Available from source. |
 | LangChain / LangGraph | `tool.langchain_tool()` |
 | Pydantic AI, Google ADK, MCP Python SDK | [Register one typed function](docs/bridge.md) with preview or execution selected by the host. Available from source. |
 | Claude Desktop, Cursor, VS Code, Claude Code | [Install the separate `weave-mcp` binary](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md#recipe-3-an-mcp-client-through-weave-mcp) and configure your client |

@@ -46,6 +46,127 @@ def test_definitions_describe_functions_and_rules():
     assert resp["name"] == "run_weave" and resp["strict"] is True
 
 
+def test_anthropic_tool_definition_and_tool_result():
+    tool = make()
+    definition = tool.anthropic_tool()
+    assert definition == {
+        "name": "run_weave",
+        "description": tool.description,
+        "input_schema": tool.parameters,
+    }
+
+    block = {
+        "type": "tool_use",
+        "id": "toolu_123",
+        "name": "run_weave",
+        "input": {"source": 'print(get_user("anthropic")["name"])'},
+    }
+    assert tool.handle_anthropic(block) == {
+        "type": "tool_result",
+        "tool_use_id": "toolu_123",
+        "content": "ANTHROPIC\n",
+    }
+
+    sdk_block = SimpleNamespace(
+        type="tool_use",
+        id="toolu_sdk",
+        name="run_weave",
+        input={"source": 'print(get_user("sdk")["id"])'},
+    )
+    assert tool.handle_anthropic(sdk_block)["content"] == "sdk\n"
+
+
+def test_anthropic_tool_errors_are_reported_to_the_model():
+    tool = make()
+    wrong_name = tool.handle_anthropic({
+        "type": "tool_use",
+        "id": "toolu_wrong",
+        "name": "not_run_weave",
+        "input": {"source": "print(1)"},
+    })
+    assert wrong_name["type"] == "tool_result"
+    assert wrong_name["tool_use_id"] == "toolu_wrong"
+    assert wrong_name["is_error"] is True
+    assert "expected tool 'run_weave'" in wrong_name["content"]
+
+    invalid_input = tool.handle_anthropic({
+        "type": "tool_use",
+        "id": "toolu_invalid",
+        "name": "run_weave",
+        "input": [],
+    })
+    assert invalid_input["is_error"] is True
+    assert "input must be an object" in invalid_input["content"]
+
+    invalid_source = tool.handle_anthropic({
+        "type": "tool_use",
+        "id": "toolu_source",
+        "name": "run_weave",
+        "input": {"source": None},
+    })
+    assert invalid_source["is_error"] is True
+    assert invalid_source["content"] == "error: source must be a string"
+
+    try:
+        tool.handle_anthropic({"type": "tool_use", "name": "run_weave", "input": {"source": "print(1)"}})
+    except ValueError as exc:
+        assert "non-empty id" in str(exc)
+    else:
+        raise AssertionError("missing tool_use id accepted")
+
+
+def test_anthropic_accepts_only_direct_complete_tool_uses():
+    tool = make()
+    SENT.clear()
+    block = {"type": "tool_use", "name": tool.name, "id": "toolu_write",
+             "input": {"source": 'send("a", "hello")'}}
+    for change in [
+        {"type": "text"}, {"type": "server_tool_use"}, {"type": None},
+        {"id": " "}, {"id": 42}, {"toolset_name": "external"},
+        {"caller": {"type": "code_execution_20250825"}},
+    ]:
+        try:
+            tool.handle_anthropic({**block, **change})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"accepted invalid block with {change}")
+        assert SENT == []
+    for value in [{}, {**block["input"], "extra": True}, {"source": []}, {"source": "\ud800"}]:
+        assert tool.handle_anthropic({**block, "input": value})["is_error"] is True
+    assert SENT == []
+    assert tool.handle_anthropic({**block, "caller": {"type": "direct"}})["content"] == "sent\n"
+    assert SENT == [("a", "hello")]
+
+
+def test_anthropic_uses_outcomes_instead_of_printed_prefixes():
+    tool = weave.WeaveTool([send], reply=True, write_gate="flow")
+    block = {"type": "tool_use", "id": "toolu_print", "name": tool.name}
+    for message in ["error: this is a string", "[not approved]", "[paused before sample]"]:
+        result = tool.handle_anthropic({**block, "input": {"source": f"print({message!r})"}})
+        assert result == {"type": "tool_result", "tool_use_id": block["id"], "content": message + "\n"}
+    for source in ["unknown()", "print(1 / 0)"]:
+        result = tool.handle_anthropic({**block, "input": {"source": source}})
+        assert result["is_error"] is True and result["content"].startswith("error:")
+    tool.run('reply("previous turn")')
+    assert tool.handle_anthropic({**block, "input": {}})["is_error"] is True
+    assert tool.take_reply() is None
+
+
+def test_anthropic_respects_approval_and_write_gate():
+    SENT.clear()
+    tool = weave.WeaveTool([send], approve=lambda plan: False)
+    block = {"type": "tool_use", "id": "toolu_write", "name": tool.name}
+    result = tool.handle_anthropic({**block, "input": {"source": 'send("a", "hello")'}})
+    assert result["is_error"] and result["content"].startswith("[not approved]")
+    assert SENT == []
+    log, fns = _gate_tools()
+    gated = weave.WeaveTool(fns, write_gate="flow")
+    result = gated.handle_anthropic({**block, "input": {"source": "rm(ls()[1])"}})
+    assert result["is_error"] and result["content"].startswith("[paused before")
+    assert log == []
+
+
 def test_chat_tool_call_runs_in_parallel():
     tool = make()
     source = 'a = get_user("u1")\nb = get_user("u2")\nprint(a["name"], b["name"])\n'
