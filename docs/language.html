@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Weave language</title>
   <link rel="stylesheet" href="style.css">
+  <script src="diagnostics.js" defer></script>
 </head>
-<body>
+<body class="language">
   <header>
     <nav>
       <a href="index.html">Overview</a>
@@ -16,6 +17,7 @@
       <a href="mcp.html">MCP</a>
     </nav>
     <h1>Language</h1>
+    <a href="#diagnostics">Find a checker error and try a fix ↓</a>
   </header>
   <main>
     <p>Scripts are a subset of Python, parsed with <code>ruff_python_parser</code>. There is no import system. Host tools are registered by the runtime.</p>
@@ -35,10 +37,544 @@
       <li><code>try</code> / <code>except</code> with one clause: bare <code>except</code>, <code>except Exception</code>, <code>except ToolError</code>, a builtin class (<code>KeyError</code>, <code>IndexError</code>, <code>LookupError</code>, <code>TypeError</code>, <code>ValueError</code>, <code>AttributeError</code>, <code>ZeroDivisionError</code>, <code>ArithmeticError</code>, <code>RuntimeError</code>, <code>AssertionError</code>) or a tuple of them, optionally <code>as e</code> (bound to the error message)</li>
       <li><code>raise ValueError("msg")</code> (any class above) and <code>assert cond, "msg"</code>. They stop the script like any runtime error; nothing after them runs, and an irreversible call after a raise is never issued.</li>
       <li><code>d.update(other)</code> / <code>d.update(k=v)</code>, <code>d.pop(k[, default])</code> and <code>xs.pop([i])</code> as statements on a plain name, rewritten to rebind the name</li>
-      <li><code>xs.append(v)</code>, <code>xs.extend(ys)</code>, <code>xs.sort(...)</code> and <code>xs.reverse()</code> on a plain name, rewritten to <code>xs += [v]</code>, <code>xs += ys</code>, <code>xs = sorted(xs, ...)</code> and <code>xs = reversed(xs)</code> (values are immutable, so other receivers such as <code>d["k"].append(v)</code> are an error)</li>
+      <li><code>xs.append(v)</code>, <code>xs.extend(ys)</code>, <code>xs.sort(...)</code> and <code>xs.reverse()</code> on a plain name, rewritten to <code>xs += [v]</code>, <code>xs += ys</code>, <code>xs = sorted(xs, ...)</code> and <code>xs = reversed(xs)</code> (use <code>d["k"] = d["k"] + [v]</code> for a nested list because <code>d["k"].append(v)</code> fails at runtime)</li>
     </ul>
-    <p>Not supported, each with a one-line error and a fix hint: <code>import</code>, <code>class</code>, <code>while</code>, <code>with</code>, <code>await</code>, <code>yield</code>, <code>global</code>, a bare <code>raise</code>, <code>try/else</code>/<code>finally</code>, and a <code>lambda</code> outside <code>key=</code>/<code>map</code>/<code>filter</code> (assigning one suggests a <code>def</code>).</p>
+    <p>The <a href="#diagnostics">checker reference</a> covers unsupported constructs including <code>import</code>, <code>class</code>, <code>while</code>, <code>with</code>, <code>await</code>, <code>yield</code>, <code>global</code>, a bare <code>raise</code>, <code>try/else</code>/<code>finally</code>, and a <code>lambda</code> outside <code>key=</code>/<code>map</code>/<code>filter</code> (assigning one suggests a <code>def</code>).</p>
     <p>A bare <code>except</code> and <code>except Exception</code> catch tool failures and ordinary runtime errors. <code>except ToolError</code> catches only tool failures. A builtin class catches runtime errors of that kind: a missing key is a <code>KeyError</code>, an index out of range an <code>IndexError</code> (both <code>LookupError</code>), division by zero a <code>ZeroDivisionError</code>, a missing method an <code>AttributeError</code>, a raised class itself, and every other runtime error both a <code>TypeError</code> and a <code>ValueError</code> (Weave's runtime errors do not distinguish the two). Cancellation and limit breaches are not caught. Indexing a value of the wrong shape (a str or list with a key) names the value it actually got, so the model can repair its script in one step.</p>
+    <section id="diagnostics" aria-labelledby="diag-title">
+      <h2 id="diag-title">Find a checker error</h2>
+      <p>Paste a message or search by keyword. <code>L2:C5</code> means line 2, column 5.
+        Search stays in this tab. Select a script to try it with simulated tools.</p>
+      <p class="muted">The checker verifies syntax, names and known argument shapes. Review each fix for intent.
+        A bounded loop can finish early, and an explicit <code>raise</code> still stops execution.</p>
+      <div id="lookup" hidden>
+        <label for="filter">Search messages and examples</label>
+        <input id="filter" type="search" placeholder="Try missing required argument or lambda" autocomplete="off" spellcheck="false">
+        <output id="matches" for="filter" aria-live="polite"></output>
+      </div>
+      <table>
+        <caption>Statements and control flow</caption>
+        <thead><tr><th scope="col">Message</th><th scope="col">Rejected script</th><th scope="col">Passes the check</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>`import` is not supported</code></th>
+            <td><code>import json</code></td>
+            <td><code>print(json.dumps([1]))</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`class` is not supported</code></th>
+            <td><code>class Point: pass</code></td>
+            <td><code>point = {"x": 2, "y": 3}</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`while` is not supported</code></th>
+            <td><code>while True:
+    break</code></td>
+            <td><code>for i in range(5):
+    break</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`with` is not supported</code></th>
+            <td><code>with weather("Paris") as w:
+    print(w)</code></td>
+            <td><code>w = weather("Paris")
+print(w)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`await` is not supported; Weave schedules tool calls itself</code></th>
+            <td><code>await weather("Paris")</code></td>
+            <td><code>weather("Paris")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`yield` is not supported</code></th>
+            <td><code>yield 1</code></td>
+            <td><code>items = [1]</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`global` and `nonlocal` are not supported</code></th>
+            <td><code>global n</code></td>
+            <td><code>n = 1</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`del` is not supported</code></th>
+            <td><code>del x</code></td>
+            <td><code>x = None</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`match` is not supported</code></th>
+            <td><code>match x:
+    case 1: pass</code></td>
+            <td><code>x = 1
+if x == 1: print(x)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`type` aliases are not supported</code></th>
+            <td><code>type Point = list</code></td>
+            <td><code>point = [1, 2]</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`async for` is not supported; use a plain for loop</code></th>
+            <td><code>async for x in [1]: print(x)</code></td>
+            <td><code>for x in [1]: print(x)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`for/else` is not supported; put the follow-up code after the loop</code></th>
+            <td><code>for i in []: pass
+else: print(0)</code></td>
+            <td><code>for i in []: pass
+print(0)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`break` outside a loop</code></th>
+            <td><code>break</code></td>
+            <td><code>for x in [1]: break</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`continue` outside a loop</code></th>
+            <td><code>continue</code></td>
+            <td><code>for x in [1]: continue</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`return` outside a `def` helper</code></th>
+            <td><code>return 1</code></td>
+            <td><code>result = 1</code></td>
+          </tr>
+        </tbody>
+      </table>
+      <table>
+        <caption>Exceptions</caption>
+        <thead><tr><th scope="col">Message</th><th scope="col">Rejected script</th><th scope="col">Passes the check</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>a bare `raise` is not supported</code></th>
+            <td><code>raise</code></td>
+            <td><code>raise ValueError("invalid")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>only `raise SomeError(message)` is supported</code></th>
+            <td><code>raise "bad"</code></td>
+            <td><code>raise ValueError("bad")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`raise OSError` is not supported</code></th>
+            <td><code>raise OSError("failed")</code></td>
+            <td><code>raise RuntimeError("failed")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`raise ... from ...` is not supported</code></th>
+            <td><code>raise ValueError() from e</code></td>
+            <td><code>raise ValueError("bad input")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`try/else` is not supported</code></th>
+            <td><code>try: pass
+except: pass
+else: print("ok")</code></td>
+            <td><code>try: print("ok")
+except: pass</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`finally` is not supported</code></th>
+            <td><code>try: pass
+finally: print("end")</code></td>
+            <td><code>try: print("ok")
+except Exception: print("failed")
+print("end")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>try needs exactly one except clause</code></th>
+            <td><code>try: pass
+except KeyError: pass
+except IndexError: pass</code></td>
+            <td><code>try: pass
+except (KeyError, IndexError): pass</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`except OSError` is not supported</code></th>
+            <td><code>try: pass
+except OSError: pass</code></td>
+            <td><code>try: pass
+except ToolError: pass</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>only exception class names can be caught</code></th>
+            <td><code>try: pass
+except errors.KeyError: pass</code></td>
+            <td><code>try: pass
+except KeyError: pass</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`except*` is not supported</code></th>
+            <td><code>try: pass
+except* ValueError: pass</code></td>
+            <td><code>try: pass
+except ValueError: pass</code></td>
+          </tr>
+        </tbody>
+      </table>
+      <table>
+        <caption>Names and calls</caption>
+        <thead><tr><th scope="col">Message</th><th scope="col">Rejected script</th><th scope="col">Passes the check</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>name `total` is used before assignment</code></th>
+            <td><code>print(total)</code></td>
+            <td><code>total = 0
+print(total)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>unknown tool `weathr`</code></th>
+            <td><code>weathr("Paris")</code></td>
+            <td><code>weather("Paris")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`tools.weather` is not defined; tools are plain names</code></th>
+            <td><code>tools.weather("Paris")</code></td>
+            <td><code>weather("Paris")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`f` is a value, not a tool; call a registered tool by its name</code></th>
+            <td><code>f = 3
+f()</code></td>
+            <td><code>f = 3
+print(f)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>only tool names, builtins, and methods can be called</code></th>
+            <td><code>[1][0]()</code></td>
+            <td><code>print([1][0])</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>builtin `len` got 0 argument(s)</code></th>
+            <td><code>len()</code></td>
+            <td><code>len([])</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>builtin `sum` does not take keyword arguments</code></th>
+            <td><code>sum([1], start=2)</code></td>
+            <td><code>sum([1]) + 2</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>starred arguments are not supported; pass the list explicitly</code></th>
+            <td><code>print(*[1, 2])</code></td>
+            <td><code>print(1, 2)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>keyword splatting is not supported; pass keywords by name</code></th>
+            <td><code>print(**{"end": "!"})</code></td>
+            <td><code>print(end="!")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>tool `weather` is missing required argument(s): city</code></th>
+            <td><code>weather()</code></td>
+            <td><code>weather("Paris")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>tool `weather` takes at most 1 positional argument(s) (city), got 2</code></th>
+            <td><code>weather("Paris", "Tokyo")</code></td>
+            <td><code>for city in ["Paris", "Tokyo"]:
+    weather(city)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>tool `weather` has no parameter `town`</code></th>
+            <td><code>weather(town="Paris")</code></td>
+            <td><code>weather(city="Paris")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>tool `weather` got `city` twice, by position and by name</code></th>
+            <td><code>weather("Paris", city="Tokyo")</code></td>
+            <td><code>weather(city="Tokyo")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>argument `city` of tool `weather` should be str, got int 23</code></th>
+            <td><code>weather(23)</code></td>
+            <td><code>weather("Paris")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>weather() has no key 'temp'; its declared keys are 'city', 'sky', 'temp_c'</code></th>
+            <td><code>weather("Paris")["temp"]</code></td>
+            <td><code>weather("Paris")["temp_c"]</code></td>
+          </tr>
+        </tbody>
+      </table>
+      <table>
+        <caption>Helpers</caption>
+        <thead><tr><th scope="col">Message</th><th scope="col">Rejected script</th><th scope="col">Passes the check</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>helper `f` calls itself</code></th>
+            <td><code>def f(n): return f(n)
+f(1)</code></td>
+            <td><code>def f(n): return n
+f(1)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>helper `f` is called before its `def`</code></th>
+            <td><code>f(1)
+def f(x): return x</code></td>
+            <td><code>def f(x): return x
+f(1)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`def` is only supported at the top level of a script</code></th>
+            <td><code>def f():
+    def g(): return 1</code></td>
+            <td><code>def g(): return 1
+def f(): return g()</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`async def` is not supported</code></th>
+            <td><code>async def f(): return 1</code></td>
+            <td><code>def f(): return 1</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>decorators are not supported</code></th>
+            <td><code>@cache
+def f(): return 1</code></td>
+            <td><code>def f(): return 1</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`len` is a builtin name</code></th>
+            <td><code>def len(): return 2</code></td>
+            <td><code>def size(): return 2</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`*args` and `**kwargs` are not supported</code></th>
+            <td><code>def f(*items): return items</code></td>
+            <td><code>def f(items): return items</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>helper defaults must be literals</code></th>
+            <td><code>def f(n=1+2): return n</code></td>
+            <td><code>def f(n=3): return n</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>helper `f` changes its argument `xs` in place</code></th>
+            <td><code>def f(xs): xs.append(1)</code></td>
+            <td><code>def f(xs): return xs + [1]</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`f` is a helper defined with `def`</code></th>
+            <td><code>def f(): return 1
+f = 3</code></td>
+            <td><code>def f(): return 1
+n = 3</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`f()` is missing argument `x`</code></th>
+            <td><code>def f(x): return x
+f()</code></td>
+            <td><code>def f(x): return x
+f(1)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`f()` takes 1 positional argument(s) but 2 were given</code></th>
+            <td><code>def f(x): return x
+f(1, 2)</code></td>
+            <td><code>def f(x): return x
+f([1, 2])</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`f()` has no parameter `y`</code></th>
+            <td><code>def f(x): return x
+f(y=1)</code></td>
+            <td><code>def f(x): return x
+f(x=1)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`f()` got two values for `x`</code></th>
+            <td><code>def f(x): return x
+f(1, x=2)</code></td>
+            <td><code>def f(x): return x
+f(x=2)</code></td>
+          </tr>
+        </tbody>
+      </table>
+      <table>
+        <caption>Sorting and comprehensions</caption>
+        <thead><tr><th scope="col">Message</th><th scope="col">Rejected script</th><th scope="col">Passes the check</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>assigning a `lambda` is not supported</code></th>
+            <td><code>inc = lambda x: x + 1</code></td>
+            <td><code>def inc(x): return x + 1</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`lambda` is only supported as `key=` (sorted, min, max, list.sort) or as the function given to map() or filter()</code></th>
+            <td><code>print(lambda x: x)</code></td>
+            <td><code>print(map(lambda x: x, [1]))</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>the key function must take exactly one argument</code></th>
+            <td><code>sorted([1], key=lambda a, b: a)</code></td>
+            <td><code>sorted([1], key=lambda a: a)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>this key function is not supported</code></th>
+            <td><code>sorted([1], key=1)</code></td>
+            <td><code>sorted([1], key=abs)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`sorted()` does not take `descending=`</code></th>
+            <td><code>sorted([1], descending=True)</code></td>
+            <td><code>sorted([1], reverse=True)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`max()` with keyword arguments takes exactly one iterable</code></th>
+            <td><code>max(1, 2, key=abs)</code></td>
+            <td><code>max([1, 2], key=abs)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`map()` takes a function and one list</code></th>
+            <td><code>map(str, [1], [2])</code></td>
+            <td><code>map(str, [1, 2])</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`filter()` takes a function and one list</code></th>
+            <td><code>filter(None)</code></td>
+            <td><code>filter(None, [0, 1])</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>the filter function must take exactly one argument</code></th>
+            <td><code>filter(lambda a, b: a, [1])</code></td>
+            <td><code>filter(lambda a: a, [1])</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`async for` in a comprehension is not supported</code></th>
+            <td><code>[x async for x in [1]]</code></td>
+            <td><code>[x for x in [1]]</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>starred expressions are not supported</code></th>
+            <td><code>[*xs for xs in [[1]]]</code></td>
+            <td><code>[x for xs in [[1]] for x in xs]</code></td>
+          </tr>
+        </tbody>
+      </table>
+      <table>
+        <caption>Values and assignment</caption>
+        <thead><tr><th scope="col">Message</th><th scope="col">Rejected script</th><th scope="col">Passes the check</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>starred assignment is not supported</code></th>
+            <td><code>head, *tail = [1, 2]</code></td>
+            <td><code>xs = [1, 2]
+head, tail = xs[0], xs[1:]</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>slice assignment is not supported; build a new list</code></th>
+            <td><code>x = [1]
+x[:] = [2]</code></td>
+            <td><code>x = [2]</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>starred list items are not supported</code></th>
+            <td><code>x = [*[1], 2]</code></td>
+            <td><code>x = [1] + [2]</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>starred tuple items are not supported</code></th>
+            <td><code>x = (*[1], 2)</code></td>
+            <td><code>x = (1, 2)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>starred set items are not supported</code></th>
+            <td><code>x = {*[1], 2}</code></td>
+            <td><code>x = set([1, 2])</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>dict unpacking is not supported; write the keys out</code></th>
+            <td><code>x = {**{"a": 1}}</code></td>
+            <td><code>x = dict({"a": 1})</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`dict(**d)` is not supported</code></th>
+            <td><code>x = dict(**{"a": 1})</code></td>
+            <td><code>x = dict({"a": 1})</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`update(**d)` is not supported</code></th>
+            <td><code>d = {}
+d.update(**{"x": 1})</code></td>
+            <td><code>d = {}
+d.update({"x": 1})</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>complex numbers are not supported</code></th>
+            <td><code>print(1j)</code></td>
+            <td><code>print([0, 1])</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>integer literal does not fit in i64; use a smaller literal</code></th>
+            <td><code>print(999999999999999999999)</code></td>
+            <td><code>print("999999999999999999999")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>bytes literals are not supported; use a string</code></th>
+            <td><code>print(b"abc")</code></td>
+            <td><code>print("abc")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`...` is not supported</code></th>
+            <td><code>print(...)</code></td>
+            <td><code>print(None)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>t-strings are not supported; use an f-string</code></th>
+            <td><code>print(t"hello")</code></td>
+            <td><code>print(f"hello")</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>operator `@` is not supported</code></th>
+            <td><code>print(1 @ 2)</code></td>
+            <td><code>print(1 * 2)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>cannot assign to this expression; assign to a name</code></th>
+            <td><code>x = 1
+x.a = 3</code></td>
+            <td><code>x = {"a": 3}</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>annotated assignment needs a value; write `name: T = value` or drop the annotation</code></th>
+            <td><code>x: int</code></td>
+            <td><code>x = 0</code></td>
+          </tr>
+        </tbody>
+      </table>
+      <table>
+        <caption>Types and formatting</caption>
+        <thead><tr><th scope="col">Message</th><th scope="col">Rejected script</th><th scope="col">Passes the check</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row"><code>`isinstance()` takes a value and a type</code></th>
+            <td><code>isinstance(1)</code></td>
+            <td><code>isinstance(1, int)</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`isinstance()` supports only builtin types</code></th>
+            <td><code>isinstance(1, Number)</code></td>
+            <td><code>isinstance(1, (int, float))</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`json.dump` is not supported</code></th>
+            <td><code>json.dump([1])</code></td>
+            <td><code>json.dumps([1])</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>`json.dumps()` takes exactly one argument here</code></th>
+            <td><code>json.dumps([1], indent=2)</code></td>
+            <td><code>json.dumps([1])</code></td>
+          </tr>
+          <tr>
+            <th scope="row"><code>nested fields in a format spec are not supported</code></th>
+            <td><code>print(f"{1:{2}}")</code></td>
+            <td><code>print(f"{1:2}")</code></td>
+          </tr>
+        </tbody>
+      </table>
+      <p><a href="#diagnostics">Back to checker errors</a></p>
+    </section>
   </main>
 </body>
 </html>

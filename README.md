@@ -26,6 +26,7 @@ show the plan, ask your app for approval and run independent reads in parallel.
 | A failing agent decision | [Fix a wrong recipient and download the test](https://atharvraotole.github.io/weave/regressions/) | A browser |
 | Existing tool recordings | [Compare a batch](#check-a-batch-of-recordings) from any language | Python 3.9+ and the standalone file |
 | An agent that may write | [Reject a post before any tool runs](https://atharvraotole.github.io/weave/#review) | A browser |
+| A script that fails a check | [Look up the message and try a fix](https://atharvraotole.github.io/weave/docs/language.html#diagnostics) | A browser |
 | Python tools in your app | [Preview a script](#quickstart) or [register a catalog](docs/bridge.md) | A Python wheel |
 
 The examples below run offline. No API key or connected service is required.

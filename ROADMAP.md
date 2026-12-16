@@ -20,9 +20,7 @@ label.
 
 Have a real example? [Share a workflow](https://github.com/AtharvRaotole/weave/issues/new?template=workflow.yml)
 with synthetic data. For the Anthropic adapter, see [PR #69](https://github.com/AtharvRaotole/weave/pull/69)
-before starting work on #46. Other open issues include
-
-- [#41](https://github.com/AtharvRaotole/weave/issues/41) — `docs/language.html`: a table of every static error message with an example and its fix.
+before starting work on #46.
 
 Shipped since this list was first written, so they are no longer open tasks: `key=` on `sorted` / `min` / `max` (including `key=lambda p: p[1]`), and nested `for` / `if` in comprehensions.
 

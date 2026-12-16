@@ -25,3 +25,30 @@ th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 0.35re
 th:nth-child(n+2), td:nth-child(n+2) { text-align: right; }
 p, li { color: var(--ink); }
 .muted { color: var(--muted); }
+
+/* Keep the prose measure while allowing side-by-side scripts on wide screens. */
+.language main { max-width: 65rem; overflow-wrap: anywhere; }
+.language main > :is(p, ul), #diagnostics > p { max-width: 42rem; margin-inline: auto; }
+.language a { color: var(--accent); text-underline-offset: 0.17em; }
+#diagnostics { border-top: 1px solid var(--line); margin-top: 2rem; padding-top: 1rem; }
+#diag-title, #lookup { max-width: 42rem; margin: 1rem auto; }
+#lookup label, #matches { display: block; }
+#filter { width: 100%; border: 1px solid var(--muted); border-radius: 0.4rem; padding: 0.7rem; margin: 0.3rem 0; font: inherit; }
+#matches { color: var(--muted); }
+#diagnostics table { table-layout: fixed; margin: 1.8rem 0; }
+#diagnostics caption { text-align: left; font-size: 1.35rem; font-weight: bold; margin-bottom: 0.6rem; }
+#diagnostics :is(th, td) { text-align: left; vertical-align: top; padding: 0.75rem; }
+#diagnostics :is(thead, tbody th) { background: #f2efea; }
+#diagnostics tbody th { font-weight: normal; }
+#diagnostics td { background: white; }
+#diagnostics td:last-child { background: #eef7ef; }
+#diagnostics td:last-child a { color: #14532d; }
+#diagnostics code { white-space: pre-wrap; }
+@media (max-width: 48rem) {
+  #diagnostics table:not([hidden]), #diagnostics tbody, #diagnostics tr:not([hidden]),
+  #diagnostics :is(caption, td, th) { display: block; }
+  #diagnostics thead { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+  #diagnostics tbody tr { margin: 0 0 1rem; border: 1px solid var(--line); }
+  #diagnostics td::before { display: block; font-weight: bold; content: "Rejected script"; }
+  #diagnostics td:last-child::before { content: "Passes the check"; }
+}
