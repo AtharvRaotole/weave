@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Weave runtime</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <nav>
+      <a href="index.html">Overview</a>
+      <a href="language.html">Language</a>
+      <a href="runtime.html">Runtime</a>
+      <a href="cli.html">CLI</a>
+      <a href="mcp.html">MCP</a>
+    </nav>
+    <h1>Runtime</h1>
+  </header>
+  <main>
+    <p><strong>Scripts are sandboxed; host tools are not.</strong> Hard deadlines and resource limits need a worker pool (<code>docs/isolation.md</code>); guarantees and the threat model are in <code>docs/production.md</code>. Trace v2 exact replay requires identical source (except trailing whitespace), tool declarations and stable invocation paths; old v1 traces are rejected. Host function code/remote schema identity is not attested by this manifest.</p>
+    <h2>Effects</h2>
+    <p>Untagged tools are irreversible. Pure and read calls start when their inputs are ready. Reversible calls wait for earlier observable work. Irreversible calls also wait until the whole script has arrived.</p>
+    <h2>Timeouts</h2>
+    <ul>
+      <li>Async host tools are futures. Timeout and cancel drop the future.</li>
+      <li>Cooperative tools, including Python functions with a <code>cancel</code> parameter or <code>**kwargs</code>, receive a <code>CancelToken</code>. Weave stops waiting. It does not kill the thread.</li>
+      <li>Plain sync tools only abandon the wait. The thread is not signalled.</li>
+      <li><code>Engine(worker_pool=N)</code> plus <code>hard_deadline=True</code> runs a sync Python tool in a spawn worker with cancellable queue acquisition. Timeout/cancel request local process termination and asynchronous replacement; this is not a real-time guarantee and cannot undo remote effects. Rust isolated start callbacks must be nonblocking.</li>
+    </ul>
+    <p>A killed worker does not run <code>finally</code>. Work that already left the process is not undone. The function and its values must be pickleable, so define tools at module scope and keep <code>Engine(...)</code> inside <code>if __name__ == "__main__"</code>. Closures are not sendable. One call occupies one worker; extra calls wait for a free slot.</p>
+    <h2>Speculative pre-execution</h2>
+    <p>Optional, and only for pure and read tools. A predictor proposes calls before the script is ready. Weave runs them and stores each result under the tool name plus the canonical arguments. When the script makes the same call, it uses the cached result. Sync, cooperative, and async tools can all be speculated. Reversible, irreversible, and duplicate predictions are rejected and not called. A prediction the script never uses is wasted work. This is the tool cache from Nichols et al., arXiv 2512.15834. It does not keep an inference engine resident.</p>
+    <h3>Writes invalidate cached reads</h3>
+    <p>Before a reversible or irreversible call runs, Weave drops every cached read whose read footprint overlaps the call's write footprint. A later read of the same call misses and runs live, so it sees the write. Reads earlier in the program still use the cache, because a write always waits for earlier reads. Pure results are never dropped. <code>spec_invalidated</code> counts the dropped entries.</p>
+    <p>Footprints are named resources. The default is every resource, so with no annotations any write drops every cached read. Narrow them to keep unrelated reads:</p>
+    <pre>engine.tool("get_user", get_user, effect="read", reads=["users"])
+engine.tool("get_order", get_order, effect="read", reads=["orders"])
+engine.tool("rename_user", rename_user, effect="reversible", writes=["users"])
+# rename_user drops cached get_user results; get_order results stay.</pre>
+    <p>A footprint can name the arguments of the call: <code>{0}</code> is the first positional argument and <code>{name}</code> a keyword argument. Strings are inserted as-is, other values as their repr. With <code>reads=["user:{user_id}"]</code> on <code>get_user</code> and <code>writes=["user:{user_id}"]</code> on <code>rename</code>, <code>rename("u1", ...)</code> drops only the cached <code>get_user("u1")</code>. If a placeholder cannot be filled, the footprint widens to every resource, so a missing argument never keeps a stale read. In Python, <code>engine.tool</code> and <code>@weave.declare(reads=..., writes=...)</code> map parameter names to positions, so <code>{user_id}</code> works for positional calls.</p>
+    <pre>@weave.declare(effect="read", arity=1, reads=["user:{user_id}"])
+def get_user(user_id): ...</pre>
+    <p>In Rust: <code>ToolSpec::effect(Effect::Read).with_reads(Footprint::only(["users"]))</code>. In both MCP tool config formats: <code>"reads": ["users"]</code> or <code>"writes": "*"</code>. The speculative call itself has already run against the old state and is not rolled back, so speculate only read tools that are safe to call early.</p>
+    <pre>cache = engine.speculate_with(predictor, hint)
+result = engine.run(source, speculation=cache)
+result.spec_hits, result.spec_misses, result.spec_wasted</pre>
+    <h2 id="sandbox-and-limits">Sandbox and limits</h2>
+    <p>Scripts come from a model, so Weave treats them as untrusted. What a script can reach:</p>
+    <ul>
+      <li><strong>No filesystem, network, process, or import access.</strong> The parser rejects <code>import</code>, <code>def</code>, <code>class</code>, <code>lambda</code>, <code>while</code>, <code>with</code>, <code>global</code>, and the rest of the statements outside the subset. Attribute access works only as a method call on a Weave value (string, list, dict methods implemented in Rust), so there is no <code>__class__</code>, <code>__mro__</code>, or <code>__import__</code>. Builtins are a fixed list (<code>len</code>, <code>range</code>, <code>sorted</code>, …); <code>open</code>, <code>eval</code>, <code>exec</code>, <code>getattr</code>, and <code>globals</code> do not exist. The interpreter never calls into Python or the OS.</li>
+      <li><strong>Host tools are the only way out.</strong> A script can call only tools the embedder registered, with the effect and arity the embedder declared. Whatever a tool can do, the script can ask it to do. Review tools as you would an API you expose to the model.</li>
+    </ul>
+    <p>Limits inside the runtime:</p>
+    <ul>
+      <li><strong>Steps</strong> (default 1,000,000): every executed statement and every loop iteration counts. Nested loops fail fast once the budget is spent.</li>
+      <li><strong>Value size</strong> (default 16 MiB): string bytes plus container elements, counted through nested values. <code>*</code> repetition, <code>str.replace</code>, and <code>str.join</code> are refused before allocating when the result would pass a hard 256 MiB cap; other results are checked as they are built.</li>
+      <li><strong>Wall time</strong> (default 30 s): measured from when the script first reaches the scheduler, so time spent waiting for streamed code is not counted. At the limit the run is cancelled and fails with <code>time limit of Nms exceeded</code>. Async futures are dropped and compute loops poll cancellation; a plain sync Python tool cannot be interrupted, so it is abandoned and keeps running in the background while the run returns.</li>
+      <li><strong>Depth</strong> (fixed at 100): bracket nesting, block nesting, expression nesting, and value nesting. A lexical pre-check also rejects any statement with more than 1,000 operators before the parser runs, so deep or long expressions return an error instead of overflowing the stack.</li>
+    </ul>
+    <pre>engine.set_limits(max_steps=100_000, max_value_size=1_000_000, max_wall_time_ms=5_000)</pre>
+    <p>In Rust: <code>engine.set_limits(Limits::default().with_max_steps(100_000).with_max_wall_time(Duration::from_secs(5)))</code>.</p>
+    <p>Not covered: no process-wide memory cap or in-flight-tool budget. Source/output/compact-trace budgets default to 1/1/4 MiB, MCP frames to 8 MiB; see docs/budgets.md. Conversion, parsing and formatting may allocate before checks, and nothing limits what a host tool does once called. Errors from limits are ordinary runtime errors that <code>try/except</code> can catch.</p>
+  </main>
+</body>
+</html>

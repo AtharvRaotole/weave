@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Weave</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <nav>
+      <a href="index.html">Overview</a>
+      <a href="language.html">Language</a>
+      <a href="runtime.html">Runtime</a>
+      <a href="cli.html">CLI</a>
+      <a href="mcp.html">MCP</a>
+    </nav>
+    <h1>Weave</h1>
+    <p class="muted">A runtime for fan-out and chained agent tool work: the model sends one script instead of many tool turns. Independent pure and read calls run together. Irreversible calls wait until the script is complete.</p>
+  </header>
+  <main>
+    <h2>Install</h2>
+    <p>In a fresh Python environment, install <a href="https://pypi.org/project/weave-lang/"><code>weave-lang</code></a>.
+      The unrelated W&amp;B package shares the import name <code>weave</code>.
+      See <a href="https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md">getting started</a>
+      for supported wheels and source builds.</p>
+    <pre>python -m pip install weave-lang</pre>
+    <p>Read <a href="https://github.com/AtharvRaotole/weave/blob/main/docs/production.md">Running Weave in production</a>
+      before connecting tools that can write.</p>
+    <h2>A script</h2>
+    <p>Save this as <code>script.weave</code>. If a check fails, <a href="language.html#diagnostics">look up the error</a>.</p>
+    <pre>city = "Paris"
+temp = weather(city)
+print(temp)</pre>
+    <p>Save the Python host alongside it and run it from that directory.</p>
+    <pre>import weave
+
+@weave.declare(effect="read", timeout_ms=1000)
+def weather(city: str) -> str:
+    return f"18C {city}"
+
+def main():
+    engine = weave.Engine()
+    engine.install([weather])
+    print(engine.run(open("script.weave").read()).stdout)
+
+if __name__ == "__main__":
+    main()</pre>
+    <p><code>@engine.declare(...)</code> registers the function immediately. <code>@weave.declare</code> only marks it, and <code>install</code> registers the marked functions later. Mark tools at module scope when they will run in a worker process.</p>
+  </main>
+</body>
+</html>

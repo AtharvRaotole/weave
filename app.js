@@ -301,7 +301,7 @@ function showCheck(diags, plan) {
   dot.className = "dot bad";
   $("check-note").textContent = plural(diags.length, "problem");
   box.innerHTML = diags.map(diagHtml).join("") +
-    `<p class="note">If you hit Run now, the script gets turned away and no tool is called.</p>`;
+    `<p class="note">No tools will run. <a href="docs/language.html#diagnostics" target="_blank" rel="noopener">Find a checker error and try a fix ↗</a></p>`;
   bindDiagClicks(box);
 }
 
