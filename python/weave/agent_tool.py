@@ -21,7 +21,7 @@ import asyncio
 import inspect
 import json
 import threading
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, NamedTuple
 
 from weave._native import Engine
 
@@ -385,6 +385,13 @@ def default_is_error(value) -> bool:
     return isinstance(value, dict) and "error" in value
 
 
+class _Outcome(NamedTuple):
+    """Keep stdout separate from failure state, even for text like 'error: ...'."""
+
+    text: str
+    is_error: bool = False
+
+
 class WriteGate:
     """Pauses a script before a write the model has not effectively seen the inputs of.
 
@@ -516,19 +523,24 @@ class WriteGate:
 
     def finish(self, out: str) -> str:
         """The text to return for this run: `out`, or the pause report when a write was held."""
+        return self._finish(_Outcome(out)).text
+
+    def _finish(self, result: _Outcome) -> _Outcome:
         with self._lock:
             held, reason, calls = self._held, self._reason, list(self._calls)
         if held is not None:
             self.pauses += 1
             lines = [f"{c} -> {r if len(r) <= 400 else r[:400] + '...'}" for c, r in calls[:40]]
-            printed = out if out and not out.startswith("error:") else ""
+            printed = "" if result.is_error else result.text
             out = (f"[paused before {held}: {reason}. It and any later writes did not run; the calls before it did.]\n"
                    + (printed.rstrip("\n") + "\n" if printed.strip() else "")
                    + "[results so far]\n" + "\n".join(lines) +
                    "\nThe request is not finished. Check these results, then call this tool again now with the "
                    "remaining steps (fixed if needed); do not repeat calls above that already ran.")
-        self.note_shown(out)
-        return out
+            result = _Outcome(out, is_error=True)
+        self.note_shown(result.text)
+        return result
+
 
 class WeaveTool:
     """A single function-calling tool that runs Weave scripts over `functions`."""
@@ -701,29 +713,36 @@ class WeaveTool:
     def run(self, source: str, _cancel: dict | None = None) -> str:
         """Check and run a script. Returns text for the model: printed output
         on success, or `error: ...` lines it can repair from."""
+        return self._run_result(source, _cancel).text
+
+    def _run_result(self, source: str, _cancel: dict | None = None) -> _Outcome:
         if self.gate is None:
             return self._run(source, _cancel)
         self.gate.begin(source if isinstance(source, str) else "")
-        out = self.gate.finish(self._run(source, _cancel))
-        if out.startswith("[paused"):
+        result = self.gate._finish(self._run(source, _cancel))
+        if result.is_error:
             self._reply_text = None
-        return out
+        return result
 
-    def _run(self, source: str, _cancel: dict | None = None) -> str:
+    def _run(self, source: str, _cancel: dict | None = None) -> _Outcome:
         self._reply_text = None
         if self.reply:
             self._pending_reply = None
         if not isinstance(source, str):
-            return 'error: source must be a string'
-        source, prelude = self._prepare_source(source)
-        problems = self.engine.check(prelude + source)
+            return _Outcome('error: source must be a string', is_error=True)
+        try:
+            source, prelude = self._prepare_source(source)
+            problems = self.engine.check(prelude + source)
+        except UnicodeEncodeError:
+            return _Outcome("error: source must be valid UTF-8", is_error=True)
         if problems:
-            return "error: the script did not pass the static check\n" + "\n".join(_shift_lines(p, prelude) for p in problems)
+            details = "\n".join(_shift_lines(p, prelude) for p in problems)
+            return _Outcome("error: the script did not pass the static check\n" + details, is_error=True)
         source = prelude + source
         if self.approve is not None:
             refusal = self._ask_approval(source, prelude)
             if refusal is not None:
-                return refusal
+                return _Outcome(refusal, is_error=True)
         try:
             if _cancel is not None and hasattr(self.engine, "session"):
                 session = self.engine.session()
@@ -745,13 +764,13 @@ class WeaveTool:
                     # Serialize in the worker, but only the awaiting task can commit.
                     _cancel["updates"] = updates
         except Exception as exc:  # noqa: BLE001 - every Weave failure goes back to the model
-            return f"error: {_shift_lines(str(exc), prelude)}"
+            return _Outcome(f"error: {_shift_lines(str(exc), prelude)}", is_error=True)
         if len(out) > self.max_output_chars:
             out = out[: self.max_output_chars] + f"\n[truncated to {self.max_output_chars} characters]"
         if self.reply and self._pending_reply is not None:
             self._reply_text = self._pending_reply
-            return out if out.strip() else "(replied)"
-        return out if out.strip() else "(the script printed nothing; print the values you need)"
+            return _Outcome(out if out.strip() else "(replied)")
+        return _Outcome(out if out.strip() else "(the script printed nothing; print the values you need)")
 
     def _prepare_source(self, source: str) -> tuple[str, str]:
         """Use exactly the same script and persisted inputs for preview and approval."""
@@ -896,27 +915,35 @@ class WeaveTool:
         return {"type": "function_call_output", "call_id": get(call, "call_id"), "output": output}
 
     def handle_anthropic(self, tool_use: Any) -> dict:
-        """Run an Anthropic Messages API tool_use block and return its tool_result.
+        """Handle one completed, direct Messages tool_use dict or SDK block.
 
-        Accepts a dict or SDK content-block object. The Anthropic SDK remains optional;
-        only the block's id, name and input fields are used.
+        Reject unrelated blocks before dispatch. Use the execution outcome for
+        is_error so a script can print arbitrary text without causing a retry.
         """
-        get = (lambda obj, key: obj.get(key)) if isinstance(tool_use, dict) else (lambda obj, key: getattr(obj, key, None))
-        tool_use_id = get(tool_use, "id")
-        if not isinstance(tool_use_id, str) or not tool_use_id:
+        def field(obj, key):
+            return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+
+        self._reply_text = None
+        caller = field(tool_use, "caller")
+        if (field(tool_use, "type") != "tool_use" or field(tool_use, "toolset_name") is not None
+                or (caller is not None and field(caller, "type") != "direct")):
+            raise ValueError("expected a direct Anthropic tool_use block")
+        tool_use_id = field(tool_use, "id")
+        if not isinstance(tool_use_id, str) or not tool_use_id.strip():
             raise ValueError("Anthropic tool_use block must include a non-empty id")
 
-        name = get(tool_use, "name")
-        arguments = get(tool_use, "input")
-        if name != self.name:
-            output = f"error: expected tool {self.name!r}, got {name!r}"
+        arguments = field(tool_use, "input")
+        if field(tool_use, "name") != self.name:
+            outcome = _Outcome(f"error: expected tool {self.name!r}", is_error=True)
         elif not isinstance(arguments, dict):
-            output = "error: Anthropic tool input must be an object"
+            outcome = _Outcome("error: Anthropic tool input must be an object", is_error=True)
+        elif set(arguments) != {"source"}:
+            outcome = _Outcome("error: expected exactly one input field named source", is_error=True)
         else:
-            output = self.run(arguments.get("source"))
+            outcome = self._run_result(arguments["source"])
 
-        result = {"type": "tool_result", "tool_use_id": tool_use_id, "content": output}
-        if output.startswith("error:"):
+        result = {"type": "tool_result", "tool_use_id": tool_use_id, "content": outcome.text}
+        if outcome.is_error:
             result["is_error"] = True
         return result
 

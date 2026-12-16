@@ -1,5 +1,5 @@
-"""Offline tests for the agent-stack integrations: LangChain/LangGraph, the OpenAI Agents SDK (with a scripted
-model, no network), and the `weave mcp-config` helper. Each section skips if its optional package is missing."""
+"""Offline tests for the agent-stack integrations: LangChain/LangGraph, the OpenAI Agents SDK,
+Anthropic Messages (scripted responses, no network), and the `weave mcp-config` helper. Each section skips if its optional package is missing."""
 
 import asyncio
 import json
@@ -58,6 +58,65 @@ def test_langchain_tool_and_langgraph():
     g.add_edge("tools", "model")
     out = g.compile().invoke({"messages": [HumanMessage(content="How many stars in total?")]})
     assert out["messages"][-1].content == "total stars: 106", out["messages"][-1]
+
+
+def test_anthropic_sdk_messages_round_trip():
+    try:
+        from anthropic import Anthropic
+    except ModuleNotFoundError as exc:
+        if exc.name != "anthropic":
+            raise
+        print("skip: anthropic not installed")
+        return
+    try:
+        import httpx2 as httpx
+    except ModuleNotFoundError:
+        import httpx
+
+    tool = weave.WeaveTool([stars], name="inspect_repos")
+    requests = []
+
+    def respond(request):
+        # The real SDK serializes both turns. Only this in-memory transport receives them.
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            content = [
+                {"type": "text", "text": "Checking."},
+                {"type": "tool_use", "id": "toolu_good", "name": tool.name,
+                 "caller": {"type": "direct"}, "input": {"source": SCRIPT}},
+                {"type": "tool_use", "id": "toolu_bad", "name": tool.name,
+                 "input": {"source": "unknown()"}},
+            ]
+            stop = "tool_use"
+        else:
+            content = [{"type": "text", "text": "106 stars"}]
+            stop = "end_turn"
+        return httpx.Response(200, json={
+            "id": "msg_local", "model": "offline", "type": "message", "role": "assistant",
+            "content": content, "stop_reason": stop, "stop_sequence": None,
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        })
+
+    messages = [{"role": "user", "content": "How many stars?"}]
+    transport = httpx.MockTransport(respond)
+    with Anthropic(api_key="offline", base_url="https://weave.invalid", max_retries=0,
+                   http_client=httpx.Client(transport=transport, trust_env=False)) as client:
+        options = dict(model="offline", max_tokens=256, tools=[tool.anthropic_tool()])
+        response = client.messages.create(messages=messages, **options)
+        assert response.stop_reason == "tool_use"
+        messages.append({"role": "assistant", "content": response.content})
+        blocks = [tool.handle_anthropic(b) for b in response.content if b.type == "tool_use"]
+        messages.append({"role": "user", "content": blocks})
+        answer = client.messages.create(messages=messages, **options)
+        assert answer.content[0].text == "106 stars"
+    assert len(requests) == 2
+    assert requests[0]["tools"][0]["input_schema"] == tool.parameters
+    turn = requests[1]["messages"]
+    assert [m["role"] for m in turn] == ["user", "assistant", "user"]
+    assert turn[1]["content"][0]["text"] == "Checking."
+    good, bad = turn[2]["content"]
+    assert good == {"type": "tool_result", "tool_use_id": "toolu_good", "content": "106\n"}
+    assert bad["tool_use_id"] == "toolu_bad" and bad["is_error"] is True
 
 
 def test_agents_sdk_runner_with_scripted_model():

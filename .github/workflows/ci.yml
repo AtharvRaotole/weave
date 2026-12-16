@@ -92,6 +92,13 @@ jobs:
           timeout 300 python bench/v4/tests/test_v4.py
           python -m bench.v4.run --mock --suite held_out --repeats 1 --latency-ms 0 --out /tmp/v4mock
 
+      - name: Anthropic SDK with in-memory HTTP transport
+        run: |
+          python -m venv /tmp/anthropic-test
+          /tmp/anthropic-test/bin/python -m pip install "anthropic==2.21.0" dist/*.whl
+          /tmp/anthropic-test/bin/python -c "import anthropic"
+          /tmp/anthropic-test/bin/python tests/python/test_integrations.py
+
   python-cross:
     # Exercise worker guarantees across operating systems and on CPython 3.14.
     strategy:
