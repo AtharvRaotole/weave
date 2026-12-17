@@ -26,7 +26,16 @@
       for supported wheels and source builds.</p>
     <pre>python -m pip install weave-lang</pre>
     <p>Read <a href="https://github.com/AtharvRaotole/weave/blob/main/docs/production.md">Running Weave in production</a>
-      before connecting tools that can write.</p>
+      before connecting tools that can write.
+      For the Rust CLI and ops surface see
+      <a href="cli.html">CLI</a>,
+      <a href="https://github.com/AtharvRaotole/weave/blob/main/docs/cli.md">cli.md</a>
+      (<code>weave gate</code> / <code>weave audit</code> / <code>weave diff</code>),
+      <a href="https://github.com/AtharvRaotole/weave/blob/main/docs/mcp-http.md">MCP HTTP</a>
+      (<code>--http</code>, <code>--policy</code>, <code>--audit-log</code>, <code>--probe</code>, <code>--metrics</code>),
+      <a href="https://github.com/AtharvRaotole/weave/blob/main/docs/deployment.md">deployment</a>,
+      and the reusable
+      <a href="https://github.com/AtharvRaotole/weave/blob/main/action.yml"><code>action.yml</code></a>.</p>
     <h2>A script</h2>
     <p>Save this as <code>script.weave</code>. If a check fails, <a href="language.html#diagnostics">look up the error</a>.</p>
     <pre>city = "Paris"

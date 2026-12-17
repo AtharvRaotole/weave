@@ -144,7 +144,7 @@ TypeScript `@weave-lang/sdk` `mintApprovalReceipt` /
 HMAC, optional `expires_at`, `deny_unknown_fields`). Verification is
 constant-time and fail-closed (missing/empty secret, invalid hex, wrong
 signature, plan-hash mismatch, expired `expires_at <= now`). `expires_at` accepts
-RFC 3339 with `Z` or numeric offsets (e.g. `+05:30`); offsets are converted to
+strict RFC 3339 with `Z` or numeric offsets (e.g. `+05:30`); offsets are converted to
 UTC. Invalid offsets fail closed. The same receipts work with
 `weave gate --approval-receipt` (see [cli.md](cli.md)).
 

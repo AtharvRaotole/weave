@@ -341,8 +341,13 @@ fn optional_string(
 
 /// Parse a strict RFC 3339 timestamp to UTC unix seconds.
 ///
-/// Accepts `YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`. Rejects missing timezone,
-/// space separators, lowercase `z`, invalid calendars, and malformed strings.
+/// Accepts exact `YYYY-MM-DDTHH:MM:SS[.d+](Z|±HH:MM)` with ASCII digits only
+/// (`0..=9`), fixed-width fields, uppercase `T`/`Z`, year `0001..=9999`, and
+/// Gregorian calendar validation. Optional fractional seconds require ≥1 ASCII
+/// digit after `.` (truncated for epoch seconds). Leap second `:60` is accepted
+/// and maps to the following UTC second. Rejects whitespace, leading `+/-` on
+/// the year, Unicode digits, missing timezone, lowercase `t`/`z`, and malformed
+/// offsets.
 pub fn parse_rfc3339_utc_secs(s: &str) -> Option<i64> {
     parse_rfc3339_secs(s)
 }
@@ -352,29 +357,46 @@ pub fn is_valid_rfc3339(s: &str) -> bool {
     parse_rfc3339_secs(s).is_some()
 }
 
+/// Parse exactly `len` ASCII decimal digits (`0..=9`) into an `i64`.
+fn ascii_digits(s: &str, len: usize) -> Option<i64> {
+    if s.len() != len || !s.as_bytes().iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
 fn parse_rfc3339_secs(s: &str) -> Option<i64> {
-    // Accept RFC 3339: `...Z`, `...±HH:MM`, and fractional seconds.
-    // Non-UTC offsets are converted to UTC epoch seconds. Invalid offsets
-    // (e.g. `+25:00`) and malformed strings fail closed.
-    let s = s.trim();
+    // No leading/trailing whitespace; exact grammar only.
+    if s.is_empty() || s.as_bytes().iter().any(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
     let (datetime, offset_secs) = split_rfc3339_offset(s)?;
-    // Drop fractional seconds if present (before the offset was stripped).
+    // Optional fractional seconds: if `.` is present it MUST be followed by
+    // one or more ASCII digits. Fractions are truncated for epoch seconds.
     let datetime = match datetime.split_once('.') {
-        Some((main, _)) => main,
+        Some((main, frac)) => {
+            if frac.is_empty() || !frac.as_bytes().iter().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            main
+        }
         None => datetime,
     };
     let (date, time) = datetime.split_once('T')?;
     let mut d = date.split('-');
-    let year: i64 = d.next()?.parse().ok()?;
-    let month: i64 = d.next()?.parse().ok()?;
-    let day: i64 = d.next()?.parse().ok()?;
+    let year = ascii_digits(d.next()?, 4)?;
+    let month = ascii_digits(d.next()?, 2)?;
+    let day = ascii_digits(d.next()?, 2)?;
     if d.next().is_some() {
         return None;
     }
+    if !(1..=9999).contains(&year) {
+        return None;
+    }
     let mut t = time.split(':');
-    let hour: i64 = t.next()?.parse().ok()?;
-    let minute: i64 = t.next()?.parse().ok()?;
-    let second: i64 = t.next()?.parse().ok()?;
+    let hour = ascii_digits(t.next()?, 2)?;
+    let minute = ascii_digits(t.next()?, 2)?;
+    let second = ascii_digits(t.next()?, 2)?;
     if t.next().is_some() {
         return None;
     }
@@ -420,6 +442,7 @@ fn split_rfc3339_offset(s: &str) -> Option<(&str, i64)> {
         return Some((rest, 0));
     }
     // Find the last `+` or `-` that introduces a timezone offset (after the `T`).
+    // Uppercase `T` only — lowercase `t` / missing separator fail closed.
     let t_pos = s.find('T')?;
     let after_t = &s[t_pos + 1..];
     let rel = after_t.rfind(['+', '-'])?;
@@ -435,11 +458,8 @@ fn split_rfc3339_offset(s: &str) -> Option<(&str, i64)> {
     let datetime = &s[..abs_idx];
     let offset = &s[abs_idx + 1..];
     let (oh, om) = offset.split_once(':')?;
-    if oh.len() != 2 || om.len() != 2 {
-        return None;
-    }
-    let oh: i64 = oh.parse().ok()?;
-    let om: i64 = om.parse().ok()?;
+    let oh = ascii_digits(oh, 2)?;
+    let om = ascii_digits(om, 2)?;
     if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
         return None;
     }
@@ -755,5 +775,34 @@ mod tests {
             "2024-01-15T11:59:59Z"
         )
         .is_ok());
+    }
+
+    /// Shared fixture consumed by Rust, Python, and TypeScript SDK tests.
+    #[test]
+    fn rfc3339_shared_golden_vectors() {
+        let raw = include_str!("../../../tests/fixtures/rfc3339_vectors.json");
+        let doc: serde_json::Value = serde_json::from_str(raw).expect("rfc3339_vectors.json");
+        let valid = doc["valid"].as_array().expect("valid array");
+        let invalid = doc["invalid"].as_array().expect("invalid array");
+
+        for case in valid {
+            let id = case["id"].as_str().unwrap_or("?");
+            let input = case["input"].as_str().expect("valid.input");
+            let expected = case["epoch_secs"].as_i64().expect("valid.epoch_secs");
+            let got = parse_rfc3339_secs(input);
+            assert_eq!(
+                got,
+                Some(expected),
+                "valid vector {id:?} input={input:?} got={got:?} expected={expected}"
+            );
+        }
+        for case in invalid {
+            let id = case["id"].as_str().unwrap_or("?");
+            let input = case["input"].as_str().expect("invalid.input");
+            assert!(
+                parse_rfc3339_secs(input).is_none(),
+                "invalid vector {id:?} unexpectedly accepted input={input:?}"
+            );
+        }
     }
 }

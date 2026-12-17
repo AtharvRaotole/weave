@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+- Strict 3-language RFC 3339 parsing parity + Unix `O_NONBLOCK` arch coverage
+  (no new runtime deps):
+  - Rust (`weave::governance` / `receipt.rs`), Python (`parse_rfc3339_utc`), and
+    TypeScript (`parseRfc3339Secs`) now share one grammar: fixed-width ASCII
+    digits only (`YYYY-MM-DDTHH:MM:SS[.d+](Z|±HH:MM)`), year `0001..=9999`,
+    Gregorian leap days, uppercase `T`/`Z`, leap-second `:60`, reject
+    whitespace / leading `+/-` year / Unicode digits / empty fractional seconds.
+  - Shared golden fixture [`tests/fixtures/rfc3339_vectors.json`](tests/fixtures/rfc3339_vectors.json)
+    executed by Rust, Python, and TypeScript tests (exact UTC epoch agreement).
+  - `fsutil::o_nonblock`: Linux `alpha` (`0x4`), Linux `hppa` (`0x20000`),
+    illumos/solaris (`0x80`); existing x86_64/aarch64/mips/sparc/BSD values
+    unchanged.
+  - Docs: README / `docs/index.html` / MCP HTTP link `audit`, `gate`, and
+    weave-mcp flag names (`--http`, `--policy`, `--audit-log`, `--probe`, …).
+
 - Adversarial hardening for `weave audit` / gate receipts (no new runtime deps):
   - Unix `O_NONBLOCK` + post-open `fstat` regular-file open helper closes
     FIFO/symlink TOCTOU hang races in `weave audit` and

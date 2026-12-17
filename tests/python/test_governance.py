@@ -26,9 +26,13 @@ from weave.governance import (
     evaluate_policy,
     idempotency_key,
     issue_receipt,
+    parse_rfc3339_utc_secs,
     plan_hash,
     verify_receipt,
 )
+
+_FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+_RFC3339_VECTORS = _FIXTURES / "rfc3339_vectors.json"
 
 CALLS: list = []
 
@@ -466,6 +470,21 @@ def test_verify_rejects_non_rfc3339_expires_at():
         )
         assert unsigned.verify(digest, now=now) is False, bad
         assert verify_receipt(unsigned, digest, now=now) is False, bad
+
+
+def test_rfc3339_shared_golden_vectors():
+    """Shared fixture with Rust receipt.rs and TypeScript SDK — exact epoch agreement."""
+    doc = json.loads(_RFC3339_VECTORS.read_text(encoding="utf-8"))
+    for case in doc["valid"]:
+        got = parse_rfc3339_utc_secs(case["input"])
+        assert got == case["epoch_secs"], (
+            f"valid {case['id']!r}: got={got!r} expected={case['epoch_secs']!r} "
+            f"input={case['input']!r}"
+        )
+    for case in doc["invalid"]:
+        assert parse_rfc3339_utc_secs(case["input"]) is None, (
+            f"invalid {case['id']!r} unexpectedly accepted input={case['input']!r}"
+        )
 
 
 # ---- ledgers ---------------------------------------------------------------

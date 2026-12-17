@@ -69,7 +69,11 @@ fn open_regular_file_fallback(path: &Path) -> Result<File, RegularFileError> {
 }
 
 /// `O_NONBLOCK` without depending on the `libc` crate.
+///
+/// `alpha` / `hppa` are historical Linux ABIs; rustc's current target list
+/// omits them, so the lint is allowed so the correct constants stay wired.
 #[cfg(unix)]
+#[allow(unexpected_cfgs)]
 const fn o_nonblock() -> i32 {
     // BSD / macOS / iOS family.
     #[cfg(any(
@@ -83,11 +87,10 @@ const fn o_nonblock() -> i32 {
     {
         0x0004
     }
-    // Linux / Android: asm-generic value on common arches; arch-specific
-    // overrides for the few ABIs that diverge.
+    // Linux / Android / Fuchsia: asm-generic value on common arches;
+    // arch-specific overrides for ABIs that diverge.
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "fuchsia"))]
     {
-        // asm-generic `O_NONBLOCK` on common arches; mips/sparc diverge.
         #[cfg(any(
             target_arch = "mips",
             target_arch = "mips32r6",
@@ -101,6 +104,14 @@ const fn o_nonblock() -> i32 {
         {
             0x4000
         }
+        #[cfg(target_arch = "alpha")]
+        {
+            0x4
+        }
+        #[cfg(target_arch = "hppa")]
+        {
+            0x20000
+        }
         #[cfg(not(any(
             target_arch = "mips",
             target_arch = "mips32r6",
@@ -108,13 +119,19 @@ const fn o_nonblock() -> i32 {
             target_arch = "mips64r6",
             target_arch = "sparc",
             target_arch = "sparc64",
+            target_arch = "alpha",
+            target_arch = "hppa",
         )))]
         {
-            0x0800 // 0o4000
+            0x0800 // 0o4000 — x86_64 / aarch64 / asm-generic
         }
     }
-    // Other Unix: prefer the BSD value (illumos/solaris historically differ;
-    // wrong flag degrades to a blocking open — still gated by post-open fstat).
+    // illumos / Solaris use 0x80 (same numeric value as Linux mips).
+    #[cfg(any(target_os = "illumos", target_os = "solaris"))]
+    {
+        0x80
+    }
+    // Other Unix: BSD-family value as a safe default.
     #[cfg(not(any(
         target_os = "macos",
         target_os = "ios",
@@ -125,6 +142,8 @@ const fn o_nonblock() -> i32 {
         target_os = "linux",
         target_os = "android",
         target_os = "fuchsia",
+        target_os = "illumos",
+        target_os = "solaris",
     )))]
     {
         0x0004
