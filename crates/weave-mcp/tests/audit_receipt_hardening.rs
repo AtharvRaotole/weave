@@ -1,8 +1,7 @@
 //! Fail-closed audit durability, receipt TTL, and single-use ledger.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -122,12 +121,17 @@ fn receipt_max_ttl_and_ledger_require_approval_secret() {
 
 #[test]
 fn audit_fail_closed_blocks_weave_run_and_direct_call_with_zero_invocations() {
-    // /dev/full accepts open/append but every write returns ENOSPC.
-    if !Path::new("/dev/full").exists() {
-        eprintln!("skipping: /dev/full not available");
-        return;
-    }
-    let log = AuditLog::open(Path::new("/dev/full")).unwrap();
+    // Devices like /dev/full are rejected at open (regular-file hardening).
+    // Simulate a durable write failure via chain-mode inode swap instead:
+    // open the log, replace the path with a different inode, then the next
+    // append fails closed before any tool runs.
+    let dir = tmp_dir("fail-closed-write");
+    let path = dir.join("audit.jsonl");
+    let log = AuditLog::open_with_chain(&path, true).unwrap();
+    let replacement = dir.join("replacement.jsonl");
+    fs::write(&replacement, "").unwrap();
+    fs::rename(&replacement, &path).unwrap();
+
     let config = ServerConfig::default()
         .with_policy(parse_policy(r#"{}"#).unwrap())
         .with_audit_log(Arc::new(log))
@@ -152,14 +156,12 @@ fn audit_fail_closed_blocks_weave_run_and_direct_call_with_zero_invocations() {
     assert!(started.elapsed() < Duration::from_secs(5), "tool should not have run");
 
     // Direct tools/call with a slow scripted tool must also abort before invocation.
-    let calls = Arc::new(AtomicUsize::new(0));
-    let counter = calls.clone();
-    let mut engine = Engine::new();
-    engine.register("probe", ToolSpec::effect(Effect::Irreversible), move |_, _| {
-        counter.fetch_add(1, Ordering::SeqCst);
-        Ok(Value::str("ran"))
-    });
-    // Policy path for direct call uses scripted tools from config — use delay_ms tool.
+    let path2 = dir.join("audit2.jsonl");
+    let log2 = AuditLog::open_with_chain(&path2, true).unwrap();
+    let replacement2 = dir.join("replacement2.jsonl");
+    fs::write(&replacement2, "").unwrap();
+    fs::rename(&replacement2, &path2).unwrap();
+
     let config = ServerConfig {
         tools: vec![weave_mcp::ScriptedTool {
             name: "probe".into(),
@@ -175,7 +177,7 @@ fn audit_fail_closed_blocks_weave_run_and_direct_call_with_zero_invocations() {
         }],
         ..ServerConfig::default()
     }
-    .with_audit_log(Arc::new(AuditLog::open(Path::new("/dev/full")).unwrap()))
+    .with_audit_log(Arc::new(log2))
     .with_audit_fail_closed(true);
 
     let started = Instant::now();
@@ -194,6 +196,7 @@ fn audit_fail_closed_blocks_weave_run_and_direct_call_with_zero_invocations() {
         text_of(&direct["result"])
     );
     assert!(started.elapsed() < Duration::from_secs(5));
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]

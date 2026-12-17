@@ -7,7 +7,8 @@
 //! - `weave_run` runs it against scripted echo/const tools (honors `--policy`)
 //! - `weave_replay` re-executes a script from a JSON trace
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,13 +16,14 @@ use std::sync::Arc;
 
 use serde_json::{json, Value as Json};
 use weave::{
-    evaluate_direct_call_with_approval, evaluate_policies_with_approval, parse_policy_value,
-    policy_result_json, ApprovalInput, ApprovalReceipt, Effect, Engine, GateResult, Policy,
-    ToolSpec, Value, Violation, RULE_GATE_REQUIRE_APPROVAL,
+    evaluate_direct_call_with_approval, evaluate_policies_with_approval, parse_policy,
+    parse_policy_value, policy_result_json, ApprovalInput, ApprovalReceipt, Effect, Engine,
+    GateResult, Policy, ToolSpec, Value, Violation, RULE_GATE_REQUIRE_APPROVAL,
 };
 
 pub mod audit;
 pub mod framing;
+pub mod fsutil;
 pub mod http;
 pub mod ledger;
 pub mod metrics;
@@ -114,7 +116,7 @@ impl ServerConfig {
         Ok(config)
     }
 
-    /// Attach a server-side policy (typically loaded via [`weave::load_policy_file`]).
+    /// Attach a server-side policy (typically loaded via [`load_server_policy`]).
     pub fn with_policy(mut self, policy: Policy) -> Self {
         self.policy = Some(policy);
         self
@@ -174,10 +176,136 @@ impl ServerConfig {
         Ok(())
     }
 
-    pub fn load(path: &std::path::Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    pub fn load(path: &Path) -> Result<Self, String> {
+        // Fail closed on FIFOs / devices / oversized configs (same O_NONBLOCK
+        // + fstat pattern as --policy). Error text stays generic — never echo
+        // path bytes that may contain canaries or control characters.
+        let bytes = fsutil::read_regular_file_bounded(path, fsutil::MAX_CONFIG_BYTES).map_err(
+            |err| match err {
+                fsutil::BoundedReadError::Directory => "config path is a directory".to_string(),
+                fsutil::BoundedReadError::NotRegular => {
+                    "config path is not a regular file".to_string()
+                }
+                fsutil::BoundedReadError::Unreadable => "config file is unreadable".to_string(),
+                fsutil::BoundedReadError::TooLarge => {
+                    "config file exceeds 1 MiB limit".to_string()
+                }
+            },
+        )?;
+        if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            return Err("config file must not begin with a UTF-8 BOM".into());
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|_| "config file is not valid UTF-8".to_string())?;
         Self::from_json(&text)
     }
+}
+
+/// Hard cap for `--policy` JSON (1 MiB), matching weave-cli.
+pub const MAX_POLICY_BYTES: u64 = fsutil::MAX_CONFIG_BYTES;
+
+/// Load and strictly validate a server `--policy` file.
+///
+/// - Regular files only (`O_NONBLOCK` + fd `fstat`); FIFOs / devices / dirs fail
+///   closed without hanging.
+/// - 1 MiB size cap; UTF-8 BOM and invalid UTF-8 rejected.
+/// - Unknown JSON fields, empty/whitespace tool names, and duplicate
+///   allow/deny/require_approval/effect entries rejected.
+/// - Error messages are strictly zero-echo (never interpolate field names,
+///   values, file contents, or path bytes).
+pub fn load_server_policy(path: &Path) -> Result<Policy, String> {
+    let bytes = fsutil::read_regular_file_bounded(path, MAX_POLICY_BYTES).map_err(|err| match err {
+        fsutil::BoundedReadError::Directory => "policy path is a directory".to_string(),
+        fsutil::BoundedReadError::NotRegular => "policy path is not a regular file".to_string(),
+        fsutil::BoundedReadError::Unreadable => "policy file is unreadable".to_string(),
+        fsutil::BoundedReadError::TooLarge => "policy file exceeds 1 MiB limit".to_string(),
+    })?;
+    let text = decode_policy_utf8(&bytes)?;
+    let policy = parse_policy(&text).map_err(|err| sanitize_policy_parse_error(&err))?;
+    validate_policy_extras(&policy)?;
+    Ok(policy)
+}
+
+fn decode_policy_utf8(bytes: &[u8]) -> Result<String, String> {
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return Err("policy file must not begin with a UTF-8 BOM".into());
+    }
+    String::from_utf8(bytes.to_vec()).map_err(|_| "policy file is not valid UTF-8".into())
+}
+
+/// Map parse/validate failures to fixed zero-echo messages. Never interpolate
+/// field names, effect values, tool names, or other file-derived strings.
+fn sanitize_policy_parse_error(err: &str) -> String {
+    let msg = err
+        .strip_prefix("invalid policy JSON: ")
+        .unwrap_or(err);
+    if msg.contains("unknown field") {
+        return "policy contains an unknown field".into();
+    }
+    if msg.contains("deny_effects") || msg.contains("require_approval_for_effects") {
+        return "policy contains an invalid effect value".into();
+    }
+    if msg.contains("policy_id") {
+        return "policy contains an invalid policy_id".into();
+    }
+    "invalid policy JSON".into()
+}
+
+fn validate_policy_extras(policy: &Policy) -> Result<(), String> {
+    if let Some(tools) = &policy.deny_tools {
+        validate_tool_name_list(tools)?;
+    }
+    if let Some(tools) = &policy.allow_tools {
+        validate_tool_name_list(tools)?;
+    }
+    if let Some(effects) = &policy.deny_effects {
+        validate_no_duplicate_effects(effects)?;
+    }
+    if let Some(effects) = &policy.require_approval_for_effects {
+        validate_no_duplicate_effects(effects)?;
+    }
+    Ok(())
+}
+
+fn validate_tool_name_list(tools: &[String]) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for name in tools {
+        if name.trim().is_empty() {
+            return Err("policy contains an empty tool entry".into());
+        }
+        if !seen.insert(name.as_str()) {
+            return Err("policy contains a duplicate tool entry".into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_no_duplicate_effects(items: &[String]) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for item in items {
+        if !seen.insert(item.as_str()) {
+            return Err("policy contains a duplicate effect entry".into());
+        }
+    }
+    Ok(())
+}
+
+/// Escape control/ANSI bytes in a CLI error message printed to stderr.
+///
+/// Preserves `\n` so multi-line diagnostics stay readable while blocking
+/// CSI / NUL / other C0-C1 injection via hostile path or policy bytes.
+pub fn escape_cli_error(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch == '\n' {
+            out.push(ch);
+        } else if ch.is_control() {
+            out.extend(ch.escape_debug());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn reserved_tool_name(name: &str) -> bool {
@@ -1979,5 +2107,84 @@ mod compact_type_tests {
         assert!(!is_structured(&json!({"type": "array", "items": {"type": "string"}})));
         assert!(!is_structured(&json!({"type": "string"})));
         assert_eq!(compact_type(&json!({"enum": ["a", "b"]}), 0), "\"a\" | \"b\"");
+    }
+}
+
+#[cfg(test)]
+mod policy_load_tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "weave-mcp-policy-load-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    #[test]
+    fn loads_valid_policy() {
+        let path = temp_path("ok.json");
+        fs::write(&path, br#"{ "forbid_writes": true, "deny_tools": ["charge"] }"#).unwrap();
+        let policy = load_server_policy(&path).unwrap();
+        assert_eq!(policy.forbid_writes, Some(true));
+        assert_eq!(policy.deny_tools.as_ref().unwrap(), &vec!["charge".to_string()]);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rejects_bom_unknown_field_empty_and_duplicate_zero_echo() {
+        const CANARY: &str = "SUPER_SECRET_CANARY_UNIT_777";
+        let path = temp_path("bad.json");
+
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(br#"{"forbid_writes":true}"#);
+        fs::write(&path, &bytes).unwrap();
+        assert!(load_server_policy(&path).unwrap_err().contains("BOM"));
+
+        fs::write(&path, format!(r#"{{ "{CANARY}": true }}"#).as_bytes()).unwrap();
+        let err = load_server_policy(&path).unwrap_err();
+        assert!(err.contains("unknown field"), "{err}");
+        assert!(!err.contains(CANARY), "{err}");
+
+        fs::write(&path, br#"{ "deny_tools": ["  "] }"#).unwrap();
+        assert!(load_server_policy(&path).unwrap_err().contains("empty tool"));
+
+        fs::write(
+            &path,
+            format!(r#"{{ "allow_tools": ["{CANARY}", "{CANARY}"] }}"#).as_bytes(),
+        )
+        .unwrap();
+        let err = load_server_policy(&path).unwrap_err();
+        assert!(err.contains("duplicate tool"), "{err}");
+        assert!(!err.contains(CANARY), "{err}");
+
+        fs::write(
+            &path,
+            br#"{ "require_approval_for_effects": ["irreversible", "irreversible"] }"#,
+        )
+        .unwrap();
+        assert!(load_server_policy(&path)
+            .unwrap_err()
+            .contains("duplicate effect"));
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn escape_cli_error_preserves_newline_escapes_controls() {
+        let escaped = escape_cli_error("line1\n\x1b[31mred\x07\nline2");
+        assert!(escaped.contains('\n'));
+        assert!(!escaped.contains('\u{001b}'));
+        assert!(!escaped.contains('\u{0007}'));
+        assert!(escaped.contains("\\u{1b}") || escaped.contains("\\x1b") || escaped.contains("\\u{1B}"));
     }
 }

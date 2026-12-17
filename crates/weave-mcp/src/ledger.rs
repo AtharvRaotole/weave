@@ -47,42 +47,35 @@ impl ReceiptLedger {
     /// unwritable paths, **or any non-empty unparseable ledger line**.
     /// Uses `fs::metadata` before open so FIFOs never hang in `open(2)`.
     pub fn open(path: &Path) -> Result<Self, String> {
-        if let Ok(meta) = std::fs::metadata(path) {
-            if meta.is_dir() {
-                return Err(format!(
-                    "--receipt-ledger path `{}` is a directory",
-                    path.display()
-                ));
-            }
-            if !meta.is_file() {
-                return Err(format!(
-                    "--receipt-ledger path `{}` is not a regular file",
-                    path.display()
-                ));
-            }
-        } else if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
-                return Err(format!(
-                    "--receipt-ledger parent directory `{}` does not exist",
-                    parent.display()
-                ));
+                return Err("--receipt-ledger parent directory does not exist".into());
             }
         }
 
-        let file = OpenOptions::new()
-            .read(true)
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(|err| format!("--receipt-ledger `{}`: {err}", path.display()))?;
+        // O_NONBLOCK + fd fstat + fchmod(0600): FIFOs / devices / dirs fail
+        // closed without hanging (no path-metadata TOCTOU); new and
+        // pre-existing files end owner-only.
+        let mut options = OpenOptions::new();
+        options.read(true).create(true).append(true);
+        let file = crate::fsutil::open_regular_file_private(path, options).map_err(|err| {
+            match err {
+                crate::fsutil::RegularFileError::Directory => {
+                    "--receipt-ledger path is a directory".to_string()
+                }
+                crate::fsutil::RegularFileError::NotRegular => {
+                    "--receipt-ledger path is not a regular file".to_string()
+                }
+                crate::fsutil::RegularFileError::Unreadable => {
+                    "--receipt-ledger path is unreadable or not writable".to_string()
+                }
+            }
+        })?;
         let metadata = file
             .metadata()
-            .map_err(|err| format!("--receipt-ledger `{}`: {err}", path.display()))?;
+            .map_err(|_| "--receipt-ledger path is unreadable or not writable".to_string())?;
         if metadata.permissions().readonly() {
-            return Err(format!(
-                "--receipt-ledger `{}` is not writable",
-                path.display()
-            ));
+            return Err("--receipt-ledger path is unreadable or not writable".into());
         }
 
         let mut inner = LedgerInner {

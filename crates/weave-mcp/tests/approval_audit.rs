@@ -135,10 +135,8 @@ fn audit_log_fails_closed_for_directory_and_misspelled_require_approval() {
     .unwrap();
     let (code, _, stderr) = mcp_bin(&["--policy", policy.to_str().unwrap()], &[]);
     assert_ne!(code, 0);
-    assert!(
-        stderr.contains("require_approval_for_effects") || stderr.contains("ireversible"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("invalid effect"), "{stderr}");
+    assert!(!stderr.contains("ireversible"), "zero-echo violated: {stderr}");
     let _ = fs::remove_dir_all(dir);
 }
 

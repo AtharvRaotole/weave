@@ -139,41 +139,36 @@ impl AuditLog {
     /// - Streams and verifies every existing line (1 MiB cap, full chain).
     /// - Resumes at `last_seq + 1` / `last_entry_hash`, or genesis if empty.
     pub fn open_with_chain(path: &Path, chain: bool) -> Result<Self, String> {
-        if chain {
-            reject_non_regular_audit_path(path)?;
-        } else if path.is_dir() {
-            return Err(format!(
-                "--audit-log path `{}` is a directory",
-                path.display()
-            ));
-        }
-
+        // Parent must exist before create; missing parent is a clean startup
+        // error (never hang probing a FIFO under a missing directory).
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
-                return Err(format!(
-                    "--audit-log parent directory `{}` does not exist",
-                    parent.display()
-                ));
+                return Err("--audit-log parent directory does not exist".into());
             }
         }
 
-        let file = OpenOptions::new()
-            .read(true)
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
+        // O_NONBLOCK + fd fstat + fchmod(0600): FIFOs / devices / dirs fail
+        // closed without hanging; new and pre-existing files end owner-only.
+        let mut options = OpenOptions::new();
+        options.read(true).create(true).append(true);
+        let file = crate::fsutil::open_regular_file_private(path, options).map_err(|err| {
+            match err {
+                crate::fsutil::RegularFileError::Directory => {
+                    "--audit-log path is a directory".to_string()
+                }
+                crate::fsutil::RegularFileError::NotRegular => {
+                    "--audit-log path is not a regular file".to_string()
+                }
+                crate::fsutil::RegularFileError::Unreadable => {
+                    "--audit-log path is unreadable or not writable".to_string()
+                }
+            }
+        })?;
         let metadata = file
             .metadata()
-            .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
+            .map_err(|_| "--audit-log path is unreadable or not writable".to_string())?;
         if metadata.permissions().readonly() {
-            return Err(format!("--audit-log `{}` is not writable", path.display()));
-        }
-        if chain && !metadata.is_file() {
-            return Err(format!(
-                "--audit-log `{}` is not a regular file",
-                path.display()
-            ));
+            return Err("--audit-log path is unreadable or not writable".into());
         }
 
         let mut inner = AuditInner {
@@ -359,31 +354,6 @@ fn ensure_same_inode(inner: &AuditInner, path: &Path) -> Result<(), String> {
 #[cfg(not(unix))]
 fn ensure_same_inode(_inner: &AuditInner, _path: &Path) -> Result<(), String> {
     Ok(())
-}
-
-/// Pre-open reject for directories / FIFOs / devices when chain mode is on.
-fn reject_non_regular_audit_path(path: &Path) -> Result<(), String> {
-    match std::fs::metadata(path) {
-        Ok(meta) => {
-            if meta.is_dir() {
-                return Err(format!(
-                    "--audit-log path `{}` is a directory",
-                    path.display()
-                ));
-            }
-            if !meta.is_file() {
-                return Err(format!(
-                    "--audit-log path `{}` is not a regular file",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(_) => {
-            // Missing path is fine (create on open); parent checked separately.
-            Ok(())
-        }
-    }
 }
 
 /// Ingest and verify any bytes from `last_known_len` to EOF under the file lock.

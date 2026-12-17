@@ -4,7 +4,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -276,24 +276,28 @@ fn metrics_prometheus_and_auth_and_counters() {
     assert_eq!(denied.status, 200);
     assert_eq!(denied.json()["result"]["isError"], true);
 
-    // Audit write error path (fail-closed against /dev/full when present).
-    if Path::new("/dev/full").exists() {
-        let bad = ServerConfig::default()
-            .with_policy(parse_policy(r#"{}"#).unwrap())
-            .with_audit_log(Arc::new(AuditLog::open(Path::new("/dev/full")).unwrap()))
-            .with_audit_fail_closed(true)
-            .with_metrics(metrics.clone());
-        let _ = handle_with(
-            &json!({
-                "jsonrpc":"2.0","id":9,"method":"tools/call",
-                "params":{"name":"weave_run","arguments":{
-                    "source": "close(\"T-1\")\n",
-                    "tools": tools
-                }}
-            }),
-            &bad,
-        );
-    }
+    // Audit write error path: devices are rejected at open; simulate a durable
+    // write failure via chain-mode inode swap so metrics still increment.
+    let bad_path = dir.join("audit-bad.jsonl");
+    let bad_log = AuditLog::open_with_chain(&bad_path, true).unwrap();
+    let bad_replacement = dir.join("audit-bad-replacement.jsonl");
+    fs::write(&bad_replacement, "").unwrap();
+    fs::rename(&bad_replacement, &bad_path).unwrap();
+    let bad = ServerConfig::default()
+        .with_policy(parse_policy(r#"{}"#).unwrap())
+        .with_audit_log(Arc::new(bad_log))
+        .with_audit_fail_closed(true)
+        .with_metrics(metrics.clone());
+    let _ = handle_with(
+        &json!({
+            "jsonrpc":"2.0","id":9,"method":"tools/call",
+            "params":{"name":"weave_run","arguments":{
+                "source": "close(\"T-1\")\n",
+                "tools": tools
+            }}
+        }),
+        &bad,
+    );
 
     let scraped = get(&base, "/metrics", Some(BEARER));
     assert_eq!(scraped.status, 200, "{}", scraped.text());
@@ -325,9 +329,7 @@ fn metrics_prometheus_and_auth_and_counters() {
     assert!(metric_value(text, "weave_mcp_policy_decisions_total", "decision", "denied") >= 1);
     assert!(metric_value(text, "weave_mcp_approvals_total", "outcome", "accepted") >= 1);
     assert!(metric_value(text, "weave_mcp_approvals_total", "outcome", "replayed") >= 1);
-    if Path::new("/dev/full").exists() {
-        assert!(metric_plain(text, "weave_mcp_audit_write_errors_total") >= 1);
-    }
+    assert!(metric_plain(text, "weave_mcp_audit_write_errors_total") >= 1);
     // The scrape itself is in-flight while `/metrics` is rendered.
     assert!(metric_plain(text, "weave_mcp_inflight_requests") >= 1);
     assert!(!text.contains(BEARER), "metrics leaked bearer token");
