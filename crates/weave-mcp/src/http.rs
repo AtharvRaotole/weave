@@ -5,6 +5,8 @@
 //! - `DELETE /mcp` — close an `Mcp-Session-Id`
 //! - `GET /mcp` — `405 Method Not Allowed` (no SSE stream)
 //! - `GET /healthz` — liveness probe
+//! - `GET /readyz` — readiness probe (`200` ready / `503` draining)
+//! - `GET /metrics` — Prometheus text (opt-in via `--metrics`)
 //!
 //! Security defaults are fail-closed: non-loopback binds require a bearer
 //! token unless `--allow-unauthenticated-non-loopback` is set. Browser
@@ -21,12 +23,15 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value as Json};
 
+use crate::metrics::Metrics;
 use crate::{
     handle_with_meta, request_id_key, RequestControl, RequestMeta, ServerConfig, Transport,
 };
 
 /// Default HTTP body budget (1 MiB).
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
+/// Default graceful shutdown wait for in-flight HTTP requests.
+pub const DEFAULT_SHUTDOWN_GRACE_SECS: u64 = 10;
 /// Cap for the request line and each individual header line.
 pub const MAX_LINE_BYTES: usize = 8 * 1024;
 /// Cap for the sum of all header bytes (including CRLFs).
@@ -50,6 +55,10 @@ pub struct HttpOptions {
     /// Wall-clock budget for reading one HTTP request (headers + body).
     /// Defaults to [`REQUEST_DEADLINE`]. Tests may shorten this to catch slowloris.
     pub request_timeout: Duration,
+    /// Expose `GET /metrics` in Prometheus text format.
+    pub metrics_enabled: bool,
+    /// Seconds to wait for in-flight requests after SIGTERM/SIGINT (`>= 1`).
+    pub shutdown_grace_secs: u64,
 }
 
 impl HttpOptions {
@@ -60,13 +69,16 @@ impl HttpOptions {
         if self.request_timeout.is_zero() {
             return Err("request_timeout must be > 0".into());
         }
+        if self.shutdown_grace_secs < 1 {
+            return Err("--shutdown-grace-secs must be >= 1".into());
+        }
         if !is_loopback(&self.bind)
             && self.bearer_token.is_none()
             && !self.allow_unauthenticated_non_loopback
         {
             return Err(format!(
                 "refusing to bind non-loopback address {} without a bearer token; \
-                 set --bearer-token / WEAVE_MCP_TOKEN, or pass \
+                 set --bearer-token / --auth-token-env / WEAVE_MCP_TOKEN, or pass \
                  --allow-unauthenticated-non-loopback (insecure)",
                 self.bind
             ));
@@ -82,11 +94,19 @@ impl HttpOptions {
 
 /// Running HTTP server. Dropping the handle requests shutdown; call
 /// [`HttpServer::join`] to wait for the accept loop.
-#[derive(Debug)]
 pub struct HttpServer {
     addr: SocketAddr,
     shutdown: Arc<AtomicBool>,
+    state: Arc<State>,
     join: Option<JoinHandle<Result<(), String>>>,
+}
+
+impl std::fmt::Debug for HttpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpServer")
+            .field("addr", &self.addr)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HttpServer {
@@ -94,7 +114,12 @@ impl HttpServer {
         self.addr
     }
 
-    /// Signal the accept loop to stop. Idempotent.
+    /// Shared shutdown flag (also set by Unix SIGTERM/SIGINT handlers).
+    pub fn shutdown_flag(&self) -> Arc<AtomicBool> {
+        self.shutdown.clone()
+    }
+
+    /// Signal the accept loop to stop accepting and begin draining. Idempotent.
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
         let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(200));
@@ -109,9 +134,10 @@ impl HttpServer {
         }
     }
 
-    /// Shutdown and wait for the accept thread.
+    /// Shutdown, wait up to `shutdown_grace_secs` for in-flight work, then join.
     pub fn shutdown_and_join(self) -> Result<(), String> {
         self.shutdown();
+        wait_for_drain(&self.state, Duration::from_secs(self.state.opts.shutdown_grace_secs));
         self.join()
     }
 }
@@ -135,6 +161,7 @@ pub fn serve(config: ServerConfig, opts: HttpOptions) -> Result<HttpServer, Stri
         .set_nonblocking(false)
         .map_err(|err| format!("listener: {err}"))?;
     let addr = listener.local_addr().map_err(|err| err.to_string())?;
+    let shutdown = Arc::new(AtomicBool::new(false));
     let state = Arc::new(State {
         config,
         opts,
@@ -142,13 +169,14 @@ pub fn serve(config: ServerConfig, opts: HttpOptions) -> Result<HttpServer, Stri
         gate: RwLock::new(()),
         session_seq: AtomicU64::new(1),
         active_connections: AtomicUsize::new(0),
+        shutdown: shutdown.clone(),
     });
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let shutdown_flag = shutdown.clone();
-    let join = thread::spawn(move || accept_loop(listener, state, shutdown_flag));
+    let state_accept = state.clone();
+    let join = thread::spawn(move || accept_loop(listener, state_accept));
     Ok(HttpServer {
         addr,
         shutdown,
+        state,
         join: Some(join),
     })
 }
@@ -160,6 +188,17 @@ struct State {
     gate: RwLock<()>,
     session_seq: AtomicU64,
     active_connections: AtomicUsize,
+    shutdown: Arc<AtomicBool>,
+}
+
+fn wait_for_drain(state: &State, grace: Duration) {
+    let deadline = Instant::now() + grace;
+    while state.active_connections.load(Ordering::SeqCst) > 0 {
+        if Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 struct Session {
@@ -204,21 +243,36 @@ impl Deadline {
     }
 }
 
-fn accept_loop(listener: TcpListener, state: Arc<State>, shutdown: Arc<AtomicBool>) -> Result<(), String> {
+fn accept_loop(listener: TcpListener, state: Arc<State>) -> Result<(), String> {
     listener
         .set_nonblocking(true)
         .map_err(|err| format!("listener: {err}"))?;
-    while !shutdown.load(Ordering::SeqCst) {
+    let grace = Duration::from_secs(state.opts.shutdown_grace_secs);
+    let mut drain_started: Option<Instant> = None;
+    loop {
+        if state.shutdown.load(Ordering::SeqCst) {
+            let started = *drain_started.get_or_insert_with(Instant::now);
+            let deadline = started + grace;
+            let now = Instant::now();
+            let idle = state.active_connections.load(Ordering::SeqCst) == 0;
+            // Keep accepting briefly while idle so /readyz can observe `draining`,
+            // then exit; otherwise wait for in-flight work up to the grace window.
+            let idle_probe_window = Duration::from_millis(150);
+            if now >= deadline || (idle && now.duration_since(started) >= idle_probe_window) {
+                if !idle {
+                    wait_for_drain(&state, deadline.saturating_duration_since(Instant::now()));
+                }
+                break;
+            }
+        }
         match listener.accept() {
             Ok((mut stream, _)) => {
-                if shutdown.load(Ordering::SeqCst) {
-                    continue;
-                }
                 let previous = state.active_connections.fetch_add(1, Ordering::SeqCst);
                 if previous >= MAX_CONCURRENT_CONNECTIONS {
                     state.active_connections.fetch_sub(1, Ordering::SeqCst);
                     let _ = write_raw(
                         &mut stream,
+                        state.metrics(),
                         503,
                         "Service Unavailable",
                         "application/json",
@@ -228,14 +282,15 @@ fn accept_loop(listener: TcpListener, state: Arc<State>, shutdown: Arc<AtomicBoo
                     continue;
                 }
                 let state = state.clone();
-                let shutdown = shutdown.clone();
                 thread::spawn(move || {
                     let _guard = ConnectionGuard {
                         counter: &state.active_connections,
                     };
-                    if shutdown.load(Ordering::SeqCst) {
-                        return;
+                    let metrics = state.config.metrics.clone();
+                    if let Some(m) = &metrics {
+                        m.inflight_inc();
                     }
+                    let _inflight = InflightGuard { metrics };
                     if let Err(err) = handle_connection(stream, &state) {
                         eprintln!("weave-mcp http: {err}");
                     }
@@ -246,7 +301,7 @@ fn accept_loop(listener: TcpListener, state: Arc<State>, shutdown: Arc<AtomicBoo
             }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(err) => {
-                if shutdown.load(Ordering::SeqCst) {
+                if state.shutdown.load(Ordering::SeqCst) {
                     break;
                 }
                 return Err(format!("accept: {err}"));
@@ -256,10 +311,33 @@ fn accept_loop(listener: TcpListener, state: Arc<State>, shutdown: Arc<AtomicBoo
     Ok(())
 }
 
+struct InflightGuard {
+    metrics: Option<Arc<Metrics>>,
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        if let Some(metrics) = &self.metrics {
+            metrics.inflight_dec();
+        }
+    }
+}
+
+impl State {
+    fn metrics(&self) -> Option<&Metrics> {
+        self.config.metrics.as_deref()
+    }
+
+    fn draining(&self) -> bool {
+        self.shutdown.load(Ordering::SeqCst)
+    }
+}
+
 fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), String> {
     stream
         .set_write_timeout(Some(Duration::from_secs(30)))
         .map_err(|err| err.to_string())?;
+    let metrics = state.metrics();
     let deadline = Deadline::new(state.opts.request_timeout);
     let request = match read_http_request(&mut stream, state.opts.max_body_bytes, &deadline) {
         Ok(req) => req,
@@ -267,6 +345,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), St
             // Do not drain the body: reply and close immediately.
             return write_raw(
                 &mut stream,
+                metrics,
                 413,
                 "Payload Too Large",
                 "application/json",
@@ -277,6 +356,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), St
         Err(ReadError::UriTooLong) => {
             return write_raw(
                 &mut stream,
+                metrics,
                 414,
                 "URI Too Long",
                 "application/json",
@@ -287,6 +367,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), St
         Err(ReadError::HeaderTooLarge) => {
             return write_raw(
                 &mut stream,
+                metrics,
                 431,
                 "Request Header Fields Too Large",
                 "application/json",
@@ -298,6 +379,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), St
             let body = json!({"error": msg}).to_string();
             return write_raw(
                 &mut stream,
+                metrics,
                 501,
                 "Not Implemented",
                 "application/json",
@@ -309,6 +391,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), St
             let body = json!({"error": msg}).to_string();
             return write_raw(
                 &mut stream,
+                metrics,
                 400,
                 "Bad Request",
                 "application/json",
@@ -319,6 +402,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), St
         Err(ReadError::Timeout) => {
             return write_raw(
                 &mut stream,
+                metrics,
                 408,
                 "Request Timeout",
                 "application/json",
@@ -333,6 +417,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), St
         if !bearer_authorized(&request.headers, token) {
             return write_raw(
                 &mut stream,
+                metrics,
                 401,
                 "Unauthorized",
                 "application/json",
@@ -351,20 +436,88 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), St
                 "transport": "streamable-http"
             })
             .to_string();
-            write_raw(&mut stream, 200, "OK", "application/json", body.as_bytes(), &[])
+            write_raw(
+                &mut stream,
+                metrics,
+                200,
+                "OK",
+                "application/json",
+                body.as_bytes(),
+                &[],
+            )
+        }
+        ("GET", "/readyz") => {
+            if state.draining() {
+                write_raw(
+                    &mut stream,
+                    metrics,
+                    503,
+                    "Service Unavailable",
+                    "application/json",
+                    br#"{"status":"draining"}"#,
+                    &[],
+                )
+            } else {
+                write_raw(
+                    &mut stream,
+                    metrics,
+                    200,
+                    "OK",
+                    "application/json",
+                    br#"{"status":"ready"}"#,
+                    &[],
+                )
+            }
+        }
+        ("GET", "/metrics") => {
+            if !state.opts.metrics_enabled {
+                return write_raw(
+                    &mut stream,
+                    metrics,
+                    404,
+                    "Not Found",
+                    "application/json",
+                    br#"{"error":"not found"}"#,
+                    &[],
+                );
+            }
+            let body = match state.metrics() {
+                Some(m) => m.render(),
+                None => Metrics::new().render(),
+            };
+            write_raw(
+                &mut stream,
+                metrics,
+                200,
+                "OK",
+                "text/plain; version=0.0.4; charset=utf-8",
+                body.as_bytes(),
+                &[],
+            )
         }
         ("GET", "/mcp") => write_raw(
             &mut stream,
+            metrics,
             405,
             "Method Not Allowed",
             "application/json",
             br#"{"error":"SSE stream not offered; use POST or DELETE"}"#,
             &[("Allow", "POST, DELETE".into())],
         ),
+        ("POST", "/mcp") | ("DELETE", "/mcp") if state.draining() => write_raw(
+            &mut stream,
+            metrics,
+            503,
+            "Service Unavailable",
+            "application/json",
+            br#"{"error":"server is draining"}"#,
+            &[],
+        ),
         ("POST", "/mcp") => {
             if let Err(resp) = check_origin(&request.headers, &state.opts.allowed_origins) {
                 return write_raw(
                     &mut stream,
+                    metrics,
                     403,
                     "Forbidden",
                     "application/json",
@@ -378,6 +531,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), St
             if let Err(resp) = check_origin(&request.headers, &state.opts.allowed_origins) {
                 return write_raw(
                     &mut stream,
+                    metrics,
                     403,
                     "Forbidden",
                     "application/json",
@@ -389,6 +543,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), St
         }
         _ => write_raw(
             &mut stream,
+            metrics,
             404,
             "Not Found",
             "application/json",
@@ -446,9 +601,11 @@ fn check_origin(headers: &[(String, String)], allowed: &[String]) -> Result<(), 
 }
 
 fn handle_mcp_post(stream: &mut TcpStream, state: &Arc<State>, request: &HttpRequest) -> Result<(), String> {
+    let metrics = state.metrics();
     if !content_type_is_json(&request.headers) {
         return write_raw(
             stream,
+            metrics,
             415,
             "Unsupported Media Type",
             "application/json",
@@ -465,7 +622,15 @@ fn handle_mcp_post(stream: &mut TcpStream, state: &Arc<State>, request: &HttpReq
                 "error": {"code": -32700, "message": "Parse error"}
             })
             .to_string();
-            return write_raw(stream, 200, "OK", "application/json", body.as_bytes(), &[]);
+            return write_raw(
+                stream,
+                metrics,
+                200,
+                "OK",
+                "application/json",
+                body.as_bytes(),
+                &[],
+            );
         }
     };
 
@@ -476,6 +641,7 @@ fn handle_mcp_post(stream: &mut TcpStream, state: &Arc<State>, request: &HttpReq
         Ok(SessionLookup::Unknown) => {
             return write_raw(
                 stream,
+                metrics,
                 404,
                 "Not Found",
                 "application/json",
@@ -485,7 +651,15 @@ fn handle_mcp_post(stream: &mut TcpStream, state: &Arc<State>, request: &HttpReq
         }
         Err(message) => {
             let body = json!({"error": message}).to_string();
-            return write_raw(stream, 503, "Service Unavailable", "application/json", body.as_bytes(), &[]);
+            return write_raw(
+                stream,
+                metrics,
+                503,
+                "Service Unavailable",
+                "application/json",
+                body.as_bytes(),
+                &[],
+            );
         }
     };
     touch_session(&session);
@@ -497,6 +671,7 @@ fn handle_mcp_post(stream: &mut TcpStream, state: &Arc<State>, request: &HttpReq
     if messages.is_empty() {
         return write_raw(
             stream,
+            metrics,
             400,
             "Bad Request",
             "application/json",
@@ -517,7 +692,15 @@ fn handle_mcp_post(stream: &mut TcpStream, state: &Arc<State>, request: &HttpReq
         if is_new {
             extra.push(("Mcp-Session-Id", session_id));
         }
-        return write_response(stream, 202, "Accepted", "application/json", b"", &extra);
+        return write_response(
+            stream,
+            metrics,
+            202,
+            "Accepted",
+            "application/json",
+            b"",
+            &extra,
+        );
     }
 
     let body = if responses.len() == 1 && !parsed.is_array() {
@@ -529,13 +712,23 @@ fn handle_mcp_post(stream: &mut TcpStream, state: &Arc<State>, request: &HttpReq
     if is_new {
         extra.push(("Mcp-Session-Id", session_id));
     }
-    write_response(stream, 200, "OK", "application/json", body.as_bytes(), &extra)
+    write_response(
+        stream,
+        metrics,
+        200,
+        "OK",
+        "application/json",
+        body.as_bytes(),
+        &extra,
+    )
 }
 
 fn handle_mcp_delete(stream: &mut TcpStream, state: &Arc<State>, request: &HttpRequest) -> Result<(), String> {
+    let metrics = state.metrics();
     let Some(session_id) = header_value(&request.headers, "mcp-session-id") else {
         return write_raw(
             stream,
+            metrics,
             400,
             "Bad Request",
             "application/json",
@@ -550,6 +743,7 @@ fn handle_mcp_delete(stream: &mut TcpStream, state: &Arc<State>, request: &HttpR
     let Some(session) = removed else {
         return write_raw(
             stream,
+            metrics,
             404,
             "Not Found",
             "application/json",
@@ -560,7 +754,15 @@ fn handle_mcp_delete(stream: &mut TcpStream, state: &Arc<State>, request: &HttpR
     for control in session.active.lock().unwrap().values() {
         control.cancel();
     }
-    write_raw(stream, 200, "OK", "application/json", br#"{"status":"closed"}"#, &[])
+    write_raw(
+        stream,
+        metrics,
+        200,
+        "OK",
+        "application/json",
+        br#"{"status":"closed"}"#,
+        &[],
+    )
 }
 
 enum SessionLookup {
@@ -1022,23 +1224,28 @@ fn read_chunked_body(
 
 fn write_raw(
     stream: &mut TcpStream,
+    metrics: Option<&Metrics>,
     status: u16,
     reason: &str,
     content_type: &str,
     body: &[u8],
     extra_headers: &[(&str, String)],
 ) -> Result<(), String> {
-    write_response(stream, status, reason, content_type, body, extra_headers)
+    write_response(stream, metrics, status, reason, content_type, body, extra_headers)
 }
 
 fn write_response(
     stream: &mut TcpStream,
+    metrics: Option<&Metrics>,
     status: u16,
     reason: &str,
     content_type: &str,
     body: &[u8],
     extra_headers: &[(&str, String)],
 ) -> Result<(), String> {
+    if let Some(metrics) = metrics {
+        metrics.record_http_status(status);
+    }
     let mut out = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
         body.len()
@@ -1081,6 +1288,8 @@ mod tests {
             allow_unauthenticated_non_loopback: false,
             allowed_origins: Vec::new(),
             request_timeout: REQUEST_DEADLINE,
+            metrics_enabled: false,
+            shutdown_grace_secs: DEFAULT_SHUTDOWN_GRACE_SECS,
         };
         let err = opts.validate().unwrap_err();
         assert!(err.contains("bearer token"), "{err}");
@@ -1100,8 +1309,25 @@ mod tests {
             allow_unauthenticated_non_loopback: false,
             allowed_origins: Vec::new(),
             request_timeout: REQUEST_DEADLINE,
+            metrics_enabled: false,
+            shutdown_grace_secs: DEFAULT_SHUTDOWN_GRACE_SECS,
         };
         assert!(opts.validate().is_ok());
+    }
+
+    #[test]
+    fn shutdown_grace_secs_must_be_at_least_one() {
+        let opts = HttpOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            bearer_token: None,
+            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            allow_unauthenticated_non_loopback: false,
+            allowed_origins: Vec::new(),
+            request_timeout: REQUEST_DEADLINE,
+            metrics_enabled: false,
+            shutdown_grace_secs: 0,
+        };
+        assert!(opts.validate().unwrap_err().contains("shutdown-grace-secs"));
     }
 
     #[test]

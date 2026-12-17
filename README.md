@@ -334,6 +334,7 @@ stops when a proposed write is still ambiguous. See the
 - [Rust CLI (`docs/cli.md`)](docs/cli.md): `check` / `plan` / `gate` / `run` / `replay` / `trace` / `diff`, `--tools-file`, stdin piping, SARIF 2.1.0 (`--format sarif` / `--sarif-out`), and the reusable [`action.yml`](action.yml) composite action.
 - [OpenTelemetry tracing](https://github.com/AtharvRaotole/weave/blob/main/docs/observability.md): optional spans, attributes, privacy guarantees.
 - [Running in production](https://github.com/AtharvRaotole/weave/blob/main/docs/production.md): guarantees with their tests, isolation, budgets, privacy.
+- [Deploying weave-mcp](docs/deployment.md): non-root Dockerfile, Kubernetes `/healthz`+`/readyz`, Prometheus `/metrics`, security checklist.
 - [Benchmarks](https://github.com/AtharvRaotole/weave/blob/main/docs/benchmarks.md) and the [paper](https://github.com/AtharvRaotole/weave/blob/main/docs/paper/weave.md): every round, every loss, pre-registrations.
 - [Full reference](https://github.com/AtharvRaotole/weave/blob/main/docs/reference.md): the long-form guide. [Architecture](https://github.com/AtharvRaotole/weave/blob/main/docs/architecture.md), [roadmap](https://github.com/AtharvRaotole/weave/blob/main/ROADMAP.md),
   [contributing](https://github.com/AtharvRaotole/weave/blob/main/CONTRIBUTING.md), [security](https://github.com/AtharvRaotole/weave/blob/main/SECURITY.md), [citation](https://github.com/AtharvRaotole/weave/blob/main/CITATION.cff).

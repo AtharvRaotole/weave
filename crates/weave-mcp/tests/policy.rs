@@ -424,6 +424,8 @@ fn policy_enforced_over_http() {
             allow_unauthenticated_non_loopback: false,
             allowed_origins: Vec::new(),
             request_timeout: REQUEST_DEADLINE,
+            metrics_enabled: false,
+            shutdown_grace_secs: weave_mcp::http::DEFAULT_SHUTDOWN_GRACE_SECS,
         },
     )
     .unwrap();
@@ -631,6 +633,8 @@ fn direct_upstream_policy_enforced_over_stdio_and_http() {
             allow_unauthenticated_non_loopback: false,
             allowed_origins: Vec::new(),
             request_timeout: REQUEST_DEADLINE,
+            metrics_enabled: false,
+            shutdown_grace_secs: weave_mcp::http::DEFAULT_SHUTDOWN_GRACE_SECS,
         },
     )
     .unwrap();

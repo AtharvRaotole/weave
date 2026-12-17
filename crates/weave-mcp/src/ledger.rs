@@ -175,6 +175,7 @@ fn with_file_lock<T>(
         .lock()
         .map_err(|err| format!("receipt ledger lock failed: {err}"))?;
     let result = (|| {
+        ensure_same_inode(inner, path)?;
         refresh_locked(inner, path)?;
         body(inner)
     })();
@@ -184,6 +185,30 @@ fn with_file_lock<T>(
         (Err(err), _) => Err(err),
         (Ok(_), Err(err)) => Err(format!("receipt ledger unlock failed: {err}")),
     }
+}
+
+/// Fail closed if the path was unlinked or atomically replaced while we hold
+/// an open handle (different `st_dev`/`st_ino`). Without this check, writes
+/// would land on the unlinked inode and admit execution against a swapped
+/// ledger file.
+#[cfg(unix)]
+fn ensure_same_inode(inner: &LedgerInner, path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let path_meta = std::fs::metadata(path).map_err(|_| {
+        "receipt ledger file was replaced or removed".to_string()
+    })?;
+    let file_meta = inner.file.metadata().map_err(|err| {
+        format!("receipt ledger metadata failed: {err}")
+    })?;
+    if path_meta.dev() != file_meta.dev() || path_meta.ino() != file_meta.ino() {
+        return Err("receipt ledger file was replaced or removed".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_same_inode(_inner: &LedgerInner, _path: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 /// Ingest any bytes from `offset` to EOF. Fail closed on truncated/corrupt lines.
@@ -447,6 +472,25 @@ mod tests {
         assert!(!reader.is_consumed(&sig).unwrap());
         writer.consume(&sig).unwrap();
         assert!(reader.is_consumed(&sig).unwrap());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swapped_path_fails_closed() {
+        let dir = tmp("inode-swap");
+        let path = dir.join("ledger.jsonl");
+        let ledger = ReceiptLedger::open(&path).unwrap();
+        ledger.consume("22".repeat(32).as_str()).unwrap();
+
+        let replacement = dir.join("replacement.jsonl");
+        fs::write(&replacement, "").unwrap();
+        fs::rename(&replacement, &path).unwrap();
+
+        let err = ledger.consume("33".repeat(32).as_str()).unwrap_err();
+        assert!(err.contains("replaced or removed"), "{err}");
+        let err = ledger.is_consumed("33".repeat(32).as_str()).unwrap_err();
+        assert!(err.contains("replaced or removed"), "{err}");
         let _ = fs::remove_dir_all(dir);
     }
 }

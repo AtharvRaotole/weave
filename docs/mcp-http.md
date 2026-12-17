@@ -26,7 +26,7 @@ WEAVE_APPROVAL_SECRET=... cargo run -p weave-mcp -- \
 
 # Non-loopback requires a bearer token (fail-closed)
 WEAVE_MCP_TOKEN=secret cargo run -p weave-mcp -- \
-  --http 0.0.0.0:8080 --bearer-token secret
+  --http 0.0.0.0:8080 --auth-token-env WEAVE_MCP_TOKEN --metrics
 
 # Allow a non-loopback browser Origin (exact match)
 cargo run -p weave-mcp -- --http 127.0.0.1:8080 \
@@ -44,13 +44,23 @@ Endpoints:
 | `DELETE` | `/mcp` | Close `Mcp-Session-Id` |
 | `GET` | `/mcp` | `405 Method Not Allowed` (`Allow: POST, DELETE`; no SSE) |
 | `GET` | `/healthz` | Liveness (`{"status":"ok",...}`) |
+| `GET` | `/readyz` | Readiness (`200 {"status":"ready"}` / `503 {"status":"draining"}`) |
+| `GET` | `/metrics` | Prometheus text (opt-in `--metrics`; same Bearer auth as `/mcp`) |
+
+Production packaging (Dockerfile, Kubernetes probes, scrape config, checklist):
+[deployment.md](deployment.md).
 
 Security defaults:
 
 - Non-loopback binds without a token are **rejected** at startup unless you pass
   `--allow-unauthenticated-non-loopback` (insecure).
-- When a token is configured, every request needs `Authorization: Bearer <token>`
-  (constant-time compare). Missing/wrong token → `401` with `WWW-Authenticate: Bearer`.
+- When a token is configured (`--auth-token-env`, `--bearer-token`, or
+  `WEAVE_MCP_TOKEN`), every request — including `/metrics` — needs
+  `Authorization: Bearer <token>` (constant-time compare). Missing/wrong token →
+  `401` with `WWW-Authenticate: Bearer`.
+- `--metrics` requires `--http` (stdio has no HTTP endpoint); fail-closed exit 1.
+- `SIGTERM` / `SIGINT` drain in-flight requests up to `--shutdown-grace-secs`
+  (default `10`, must be `>= 1`) then exit `0`.
 - **Origin (DNS rebinding):** if a browser sends `Origin`, it must be a loopback
   origin (`http(s)://localhost`, `127.0.0.1`, `[::1]`, any port) or an exact
   `--allowed-origin`. Other Origins → `403`. Requests without `Origin` (curl,

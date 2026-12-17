@@ -24,10 +24,12 @@ pub mod audit;
 pub mod framing;
 pub mod http;
 pub mod ledger;
+pub mod metrics;
 pub mod schema;
 pub mod upstream;
 pub use audit::{AuditDecision, AuditEvent, AuditLog, RequestMeta, Transport};
 pub use ledger::ReceiptLedger;
+pub use metrics::{ApprovalOutcome, Metrics, PolicyDecisionMetric};
 pub use schema::{plan_json_from_tool_text, plan_output_schema, validate_plan_json, PLAN_SCHEMA_URI};
 pub use upstream::{Upstream, UpstreamConfig};
 
@@ -66,6 +68,8 @@ pub struct ServerConfig {
     pub receipt_max_ttl_secs: Option<u64>,
     /// Optional single-use receipt ledger (`--receipt-ledger`).
     pub receipt_ledger: Option<Arc<ReceiptLedger>>,
+    /// Optional Prometheus counters (`--metrics` on `--http`).
+    pub metrics: Option<Arc<Metrics>>,
 }
 
 impl ServerConfig {
@@ -100,6 +104,7 @@ impl ServerConfig {
             audit_fail_closed: false,
             receipt_max_ttl_secs: None,
             receipt_ledger: None,
+            metrics: None,
         };
         config.validate_names()?;
         Ok(config)
@@ -138,6 +143,12 @@ impl ServerConfig {
     /// Attach a single-use receipt ledger (`--receipt-ledger`).
     pub fn with_receipt_ledger(mut self, ledger: Arc<ReceiptLedger>) -> Self {
         self.receipt_ledger = Some(ledger);
+        self
+    }
+
+    /// Attach Prometheus metrics (enabled via `--metrics` with `--http`).
+    pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
+        self.metrics = Some(metrics);
         self
     }
 
@@ -732,8 +743,19 @@ fn elapsed_ms(started: Instant) -> u64 {
 /// abort the request. Error messages never echo secrets, bearer tokens, or
 /// receipt signatures.
 fn write_audit(config: &ServerConfig, _meta: &RequestMeta, event: AuditEvent) -> Result<(), String> {
+    if let Some(metrics) = &config.metrics {
+        let decision = match event.decision {
+            AuditDecision::Allowed => PolicyDecisionMetric::Allowed,
+            AuditDecision::Denied => PolicyDecisionMetric::Denied,
+            AuditDecision::Error => PolicyDecisionMetric::Error,
+        };
+        metrics.record_policy_decision(decision);
+    }
     if let Some(log) = &config.audit_log {
         if let Err(err) = log.write(&event) {
+            if let Some(metrics) = &config.metrics {
+                metrics.record_audit_write_error();
+            }
             let safe = sanitize_audit_error(&err);
             if config.audit_fail_closed {
                 return Err(format!("audit log write failed: {safe}"));
@@ -741,9 +763,18 @@ fn write_audit(config: &ServerConfig, _meta: &RequestMeta, event: AuditEvent) ->
             eprintln!("weave-mcp: audit log write failed: {safe}");
         }
     } else if config.audit_fail_closed {
+        if let Some(metrics) = &config.metrics {
+            metrics.record_audit_write_error();
+        }
         return Err("audit fail-closed requires --audit-log".into());
     }
     Ok(())
+}
+
+fn record_approval(config: &ServerConfig, outcome: ApprovalOutcome) {
+    if let Some(metrics) = &config.metrics {
+        metrics.record_approval(outcome);
+    }
 }
 
 fn sanitize_audit_error(err: &str) -> String {
@@ -947,6 +978,7 @@ fn weave_gate_parts(
     // Read-only ledger check: never consume on weave_gate. An unused valid
     // receipt stays allowed so gate() -> run() still works once; an already
     // consumed receipt is denied honestly.
+    let mut replayed = false;
     if result.allowed && result.receipt_verified {
         if let (Some(ledger), Some(receipt)) = (&config.receipt_ledger, receipt.as_ref()) {
             if let Some(signature) = receipt.signature.as_deref() {
@@ -957,8 +989,19 @@ fn weave_gate_parts(
                         rule_id: RULE_GATE_REQUIRE_APPROVAL,
                         message: "approval receipt has already been used".into(),
                     });
+                    replayed = true;
                 }
             }
+        }
+    }
+    if receipt.is_some() {
+        if replayed {
+            record_approval(config, ApprovalOutcome::Replayed);
+        } else if result.receipt_verified {
+            // HMAC verified (even if a hard policy denial remains).
+            record_approval(config, ApprovalOutcome::Accepted);
+        } else {
+            record_approval(config, ApprovalOutcome::Rejected);
         }
     }
     let body = policy_result_json(&result);
@@ -1126,6 +1169,13 @@ fn weave_run_result(
         plan_hash = Some(gated.plan_hash.clone());
         approved_by = gated.approved_by.clone();
         if !gated.allowed {
+            if receipt.is_some() {
+                if gated.receipt_verified {
+                    record_approval(config, ApprovalOutcome::Accepted);
+                } else {
+                    record_approval(config, ApprovalOutcome::Rejected);
+                }
+            }
             let body = policy_result_json(&gated);
             let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
             write_audit(
@@ -1159,6 +1209,7 @@ fn weave_run_result(
                     return Err("approval receipt is missing a signature".into());
                 };
                 if let Err(err) = ledger.consume(signature) {
+                    record_approval(config, ApprovalOutcome::Replayed);
                     write_audit(
                         config,
                         meta,
@@ -1177,6 +1228,11 @@ fn weave_run_result(
                     return Err(err);
                 }
             }
+        }
+        if receipt.is_some() && gated.receipt_verified {
+            record_approval(config, ApprovalOutcome::Accepted);
+        } else if receipt.is_some() {
+            record_approval(config, ApprovalOutcome::Rejected);
         }
     } else if receipt.is_some() {
         // Receipt supplied without a server policy: still compute plan_hash for audit.
@@ -1310,6 +1366,7 @@ fn engine_from_args(args: &Json, config: &ServerConfig) -> Result<Engine, String
             audit_fail_closed: config.audit_fail_closed,
             receipt_max_ttl_secs: config.receipt_max_ttl_secs,
             receipt_ledger: config.receipt_ledger.clone(),
+            metrics: config.metrics.clone(),
         };
         request_config.validate_names()?;
         for tool in &request_config.tools {
