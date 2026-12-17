@@ -1,8 +1,9 @@
-//! Stdio MCP server. Accepts newline-delimited JSON-RPC (the MCP stdio
-//! transport) and, for older clients, Content-Length framing; replies use the
-//! framing of the request.
+//! MCP server for Weave. Default transport is stdio (newline-delimited
+//! JSON-RPC, plus Content-Length framing for older clients). Pass `--http`
+//! to serve the MCP Streamable HTTP transport instead.
 
 use std::io;
+use std::net::SocketAddr;
 
 fn main() {
     if let Err(err) = serve() {
@@ -12,7 +13,23 @@ fn main() {
 }
 
 fn serve() -> Result<(), String> {
-    let config = config_from_args()?;
+    let (config, mode) = config_from_args()?;
+    match mode {
+        Mode::Stdio => serve_stdio(config),
+        Mode::Http(opts) => {
+            let server = weave_mcp::http::serve(config, opts)?;
+            eprintln!(
+                "weave-mcp: streamable HTTP on http://{}/mcp (healthz http://{}/healthz)",
+                server.addr(),
+                server.addr()
+            );
+            // Accept loop runs until the process exits.
+            server.join()
+        }
+    }
+}
+
+fn serve_stdio(config: weave_mcp::ServerConfig) -> Result<(), String> {
     let stdin = io::stdin();
     let mut input = stdin.lock();
     // Keep reading notifications while scripts run. Declared reads share a gate;
@@ -30,7 +47,7 @@ fn serve() -> Result<(), String> {
                 let method = message.get("method").and_then(|v| v.as_str()).unwrap_or("");
                 if method == "notifications/cancelled" && message.get("id").is_none() {
                     if let Some(id) = message.pointer("/params/requestId") {
-                        let key = request_id_key(id);
+                        let key = weave_mcp::request_id_key(id);
                         if let Some(control) = active.lock().unwrap().get(&key) { control.cancel(); }
                     }
                     continue;
@@ -41,7 +58,7 @@ fn serve() -> Result<(), String> {
                     }
                     continue;
                 }
-                let id = request_id_key(&message["id"]);
+                let id = weave_mcp::request_id_key(&message["id"]);
                 let control = weave_mcp::RequestControl::default();
                 let rejected = {
                     let mut requests = active.lock().unwrap();
@@ -84,56 +101,96 @@ fn serve() -> Result<(), String> {
     })
 }
 
-/// Canonical active-map key for a JSON-RPC id / cancel `requestId`.
-/// JSON-RPC 2.0 treats string `"1"` and number `1` as distinct ids, so the
-/// key preserves that distinction while normalizing within each type.
-fn request_id_key(id: &serde_json::Value) -> String {
-    match id {
-        serde_json::Value::String(s) => format!("s:{s}"),
-        serde_json::Value::Number(n) => format!("n:{n}"),
-        other => format!("o:{other}"),
-    }
+enum Mode {
+    Stdio,
+    Http(weave_mcp::http::HttpOptions),
 }
 
-fn config_from_args() -> Result<weave_mcp::ServerConfig, String> {
+fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
     let mut args = std::env::args().skip(1);
     let mut path = None;
+    let mut http_bind = None::<String>;
+    let mut bearer_token = std::env::var("WEAVE_MCP_TOKEN").ok().filter(|s| !s.is_empty());
+    let mut max_body_bytes = weave_mcp::http::DEFAULT_MAX_BODY_BYTES;
+    let mut allow_unauthenticated_non_loopback = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--config" => {
                 path = Some(args.next().ok_or("--config needs a path")?);
+            }
+            "--http" => {
+                http_bind = Some(args.next().ok_or("--http needs a bind address like 127.0.0.1:8080")?);
+            }
+            "--bearer-token" => {
+                bearer_token = Some(args.next().ok_or("--bearer-token needs a token")?);
+            }
+            "--max-body-bytes" => {
+                let raw = args.next().ok_or("--max-body-bytes needs an integer")?;
+                max_body_bytes = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("bad --max-body-bytes `{raw}`"))?;
+            }
+            "--allow-unauthenticated-non-loopback" => {
+                allow_unauthenticated_non_loopback = true;
             }
             "-V" | "--version" => {
                 println!("weave-mcp {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             "-h" | "--help" => {
-                println!("weave-mcp [--config tools.json] [--version]");
+                print_help();
                 std::process::exit(0);
             }
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
-    match path {
-        Some(path) => weave_mcp::ServerConfig::load(std::path::Path::new(&path)),
-        None => Ok(weave_mcp::ServerConfig::default()),
-    }
+    let config = match path {
+        Some(path) => weave_mcp::ServerConfig::load(std::path::Path::new(&path))?,
+        None => weave_mcp::ServerConfig::default(),
+    };
+    let mode = match http_bind {
+        None => Mode::Stdio,
+        Some(bind) => {
+            let bind: SocketAddr = bind
+                .parse()
+                .map_err(|err| format!("bad --http bind `{bind}`: {err}"))?;
+            Mode::Http(weave_mcp::http::HttpOptions {
+                bind,
+                bearer_token,
+                max_body_bytes,
+                allow_unauthenticated_non_loopback,
+            })
+        }
+    };
+    Ok((config, mode))
+}
+
+fn print_help() {
+    println!(
+        "weave-mcp [--config tools.json] [--http BIND] [--bearer-token TOKEN]\n\
+         \x20         [--max-body-bytes N] [--allow-unauthenticated-non-loopback]\n\
+         \x20         [--version]\n\
+         \n\
+         Default transport: stdio MCP.\n\
+         --http BIND   Serve MCP Streamable HTTP on BIND (e.g. 127.0.0.1:8080).\n\
+                       Endpoints: POST/DELETE /mcp, GET /healthz.\n\
+         Auth:         --bearer-token or WEAVE_MCP_TOKEN. Non-loopback binds\n\
+                       require a token unless --allow-unauthenticated-non-loopback.\n\
+         Body limit:   --max-body-bytes (default 1048576)."
+    );
 }
 
 #[cfg(test)]
 mod request_id_tests {
-    use super::request_id_key;
     use serde_json::json;
 
     #[test]
     fn string_and_number_ids_do_not_collide() {
-        assert_ne!(request_id_key(&json!("1")), request_id_key(&json!(1)));
-        assert_eq!(request_id_key(&json!("1")), request_id_key(&json!("1")));
-        assert_eq!(request_id_key(&json!(1)), request_id_key(&json!(1)));
-        assert_ne!(request_id_key(&json!("req")), request_id_key(&json!(0)));
-        // Same-type cancel must match the active request key.
-        let active = request_id_key(&json!("req-string"));
-        assert_eq!(active, request_id_key(&json!("req-string")));
+        assert_ne!(weave_mcp::request_id_key(&json!("1")), weave_mcp::request_id_key(&json!(1)));
+        assert_eq!(weave_mcp::request_id_key(&json!("1")), weave_mcp::request_id_key(&json!("1")));
+        assert_eq!(weave_mcp::request_id_key(&json!(1)), weave_mcp::request_id_key(&json!(1)));
+        assert_ne!(weave_mcp::request_id_key(&json!("req")), weave_mcp::request_id_key(&json!(0)));
+        let active = weave_mcp::request_id_key(&json!("req-string"));
+        assert_eq!(active, weave_mcp::request_id_key(&json!("req-string")));
     }
 }
-
