@@ -14,8 +14,11 @@
   - `--receipt-max-ttl-secs SECS` on `weave-mcp` and `weave gate` (reject
     missing/`expires_at` beyond `now+SECS`; startup fail-closed pairing).
   - `weave-mcp --receipt-ledger PATH`: single-use SHA-256 signature digests
-    only, restart-safe, mutex-serialized; consumed on `weave_run` not
-    `weave_gate` so `gate()` → `run()` works once.
+    only; restart-safe; corrupt/truncated lines fail closed at startup;
+    `flush`+`sync_data`; exclusive `File::lock` so cross-process replicas
+    admit at most one consume; consumed on `weave_run` only; `weave_gate`
+    read-only `is_consumed` so `gate()` → `run()` works once and post-consume
+    `gate()` denies honestly.
   - GitHub Action inputs `approval-receipt`, `approval-secret-env`,
     `receipt-max-ttl-secs` wired through `scripts/ci/weave-action.sh`.
   - Docs: [mcp-http](docs/mcp-http.md), [cli](docs/cli.md) / `cli.html`;

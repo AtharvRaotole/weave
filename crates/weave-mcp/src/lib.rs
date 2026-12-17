@@ -17,7 +17,7 @@ use serde_json::{json, Value as Json};
 use weave::{
     evaluate_direct_call_with_approval, evaluate_policies_with_approval, parse_policy_value,
     policy_result_json, ApprovalInput, ApprovalReceipt, Effect, Engine, GateResult, Policy,
-    ToolSpec, Value,
+    ToolSpec, Value, Violation, RULE_GATE_REQUIRE_APPROVAL,
 };
 
 pub mod audit;
@@ -936,7 +936,7 @@ fn weave_gate_parts(
         return Err(diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"));
     }
     let plan = engine.plan(&source).map_err(|err| err.to_string())?;
-    let result = gate_plan_with_approval(
+    let mut result = gate_plan_with_approval(
         &plan,
         config.policy.as_ref(),
         inline.as_ref(),
@@ -944,6 +944,23 @@ fn weave_gate_parts(
         receipt.as_ref(),
         config.receipt_max_ttl_secs,
     )?;
+    // Read-only ledger check: never consume on weave_gate. An unused valid
+    // receipt stays allowed so gate() -> run() still works once; an already
+    // consumed receipt is denied honestly.
+    if result.allowed && result.receipt_verified {
+        if let (Some(ledger), Some(receipt)) = (&config.receipt_ledger, receipt.as_ref()) {
+            if let Some(signature) = receipt.signature.as_deref() {
+                if ledger.is_consumed(signature)? {
+                    result.allowed = false;
+                    result.approved_by = None;
+                    result.violations.push(Violation {
+                        rule_id: RULE_GATE_REQUIRE_APPROVAL,
+                        message: "approval receipt has already been used".into(),
+                    });
+                }
+            }
+        }
+    }
     let body = policy_result_json(&result);
     let text = serde_json::to_string_pretty(&body).map_err(|err| err.to_string())?;
     Ok((text, body, result))

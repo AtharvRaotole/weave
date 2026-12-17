@@ -205,6 +205,10 @@ fn receipt_ledger_gate_then_run_once_replay_denied() {
     let digest = live_plan_hash(source);
     let receipt = signed_receipt(&digest);
     let sig = receipt.signature.clone().unwrap();
+    let gate_tools = json!([{
+        "name":"close","effect":"irreversible","arity":1,
+        "behavior":"const","result":{"t":"str","v":"ok"}
+    }]);
 
     let config = ServerConfig::default()
         .with_policy(
@@ -220,7 +224,7 @@ fn receipt_ledger_gate_then_run_once_replay_denied() {
             "params":{"name":"weave_gate","arguments":{
                 "script": source,
                 "approval_receipt": receipt_json(&receipt),
-                "tools": [{"name":"close","effect":"irreversible","arity":1,"behavior":"const","result":{"t":"str","v":"ok"}}]
+                "tools": gate_tools
             }}
         }),
         &config,
@@ -259,11 +263,48 @@ fn receipt_ledger_gate_then_run_once_replay_denied() {
     assert!(ledger_text.contains("receipt_digest"));
     assert!(!ledger_text.contains(&sig), "must never store raw signature");
 
+    // Post-consume weave_gate must deny honestly without consuming again.
+    let gate_after = handle_with(
+        &json!({
+            "jsonrpc":"2.0","id":3,"method":"tools/call",
+            "params":{"name":"weave_gate","arguments":{
+                "script": source,
+                "approval_receipt": receipt_json(&receipt),
+                "tools": gate_tools
+            }}
+        }),
+        &config,
+    )
+    .unwrap();
+    assert_eq!(gate_after["result"]["isError"], false, "{gate_after}");
+    assert_eq!(gate_after["result"]["structuredContent"]["allowed"], false);
+    let gate_violations = gate_after["result"]["structuredContent"]["violations"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        gate_violations.iter().any(|v| {
+            v.as_str()
+                .unwrap_or("")
+                .contains("already been used")
+        }),
+        "{gate_after}"
+    );
+    assert_eq!(
+        fs::read_to_string(&ledger_path)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count(),
+        1,
+        "gate must not append another ledger line"
+    );
+
     // Replay with same receipt: denied, and a slow tool must not run.
     let started = Instant::now();
     let replay = handle_with(
         &json!({
-            "jsonrpc":"2.0","id":3,"method":"tools/call",
+            "jsonrpc":"2.0","id":4,"method":"tools/call",
             "params":{"name":"weave_run","arguments":{
                 "source": source,
                 "approval_receipt": receipt_json(&receipt),
@@ -288,7 +329,7 @@ fn receipt_ledger_gate_then_run_once_replay_denied() {
         .with_receipt_ledger(Arc::new(ReceiptLedger::open(&ledger_path).unwrap()));
     let again = handle_with(
         &json!({
-            "jsonrpc":"2.0","id":4,"method":"tools/call",
+            "jsonrpc":"2.0","id":5,"method":"tools/call",
             "params":{"name":"weave_run","arguments":{
                 "source": source,
                 "approval_receipt": receipt_json(&receipt),
@@ -299,6 +340,63 @@ fn receipt_ledger_gate_then_run_once_replay_denied() {
     )
     .unwrap();
     assert_eq!(again["result"]["isError"], true, "{again}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn receipt_ledger_corrupt_line_fails_closed_at_startup() {
+    let dir = tmp_dir("ledger-corrupt");
+    let ledger = dir.join("ledger.jsonl");
+    fs::write(&ledger, "{\"receipt_digest\":\"trunc").unwrap();
+    let (code, stderr) = mcp_bin(
+        &[
+            "--approval-secret-env",
+            "WEAVE_APPROVAL_SECRET",
+            "--receipt-ledger",
+            ledger.to_str().unwrap(),
+        ],
+        &[("WEAVE_APPROVAL_SECRET", HMAC_SECRET)],
+    );
+    assert_ne!(code, 0, "{stderr}");
+    assert!(
+        stderr.contains("truncated")
+            || stderr.contains("invalid")
+            || stderr.contains("receipt-ledger")
+            || stderr.contains("receipt_digest"),
+        "{stderr}"
+    );
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn receipt_ledger_cross_handle_consume_admits_one() {
+    let dir = tmp_dir("ledger-xproc");
+    let path = dir.join("ledger.jsonl");
+    let a = Arc::new(ReceiptLedger::open(&path).unwrap());
+    let b = Arc::new(ReceiptLedger::open(&path).unwrap());
+    let sig = "aa".repeat(32);
+    let mut handles = Vec::new();
+    for ledger in [a.clone(), b.clone()] {
+        for _ in 0..4 {
+            let ledger = ledger.clone();
+            let sig = sig.clone();
+            handles.push(std::thread::spawn(move || ledger.consume(&sig)));
+        }
+    }
+    let ok = handles
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .filter(|r| r.is_ok())
+        .count();
+    assert_eq!(ok, 1);
+    assert_eq!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .count(),
+        1
+    );
     let _ = fs::remove_dir_all(dir);
 }
 

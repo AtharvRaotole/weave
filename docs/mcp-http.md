@@ -160,12 +160,21 @@ exit 1.
 - Stores **only** the lowercase hex SHA-256 digest of `receipt.signature` (JSONL
   with `receipt_digest` + `consumed_at`). Never the raw HMAC signature or secret.
 - Loads previously consumed digests on startup so protection survives restarts.
-- A `Mutex` serializes in-memory set + file append so two concurrent requests
-  with the same valid receipt admit **at most one** success; the loser is denied
-  with **zero** upstream calls. Ledger write failures also fail closed.
+  **Any non-empty truncated/corrupt/unparseable ledger line fails closed at
+  startup** (exit 1) — never silently skipped.
+- An in-process `Mutex` plus an exclusive OS file lock (`File::lock`) serialize
+  refresh + check + append across threads **and** processes sharing the same
+  path, so concurrent `weave-mcp` replicas admit **at most one** success; the
+  loser is denied with **zero** upstream calls. Each append uses `flush` +
+  `sync_data` for crash durability. Ledger write/sync failures also fail closed.
 - **Consumption happens only on `weave_run`**, never on dry-run `weave_gate`.
-  The natural `gate()` → `run()` workflow therefore succeeds once; a second
-  `run()` with the same receipt is denied.
+  `weave_gate` performs a **read-only** `is_consumed` check (refreshing new
+  bytes under the lock, never appending):
+  - unused valid receipt → `allowed: true` and **not** consumed, so
+    `gate()` → `run()` still succeeds once;
+  - already-consumed receipt → `allowed: false` (violation: already used);
+  - after a successful `run()`, a second `gate()` / `run()` with the same
+    receipt is denied.
 
 ### `--audit-log` and `--audit-fail-closed`
 

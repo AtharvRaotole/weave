@@ -272,8 +272,9 @@ fn print_help() {
                        Requires --approval-secret-env.\n\
          --receipt-ledger PATH\n\
                        Single-use receipt digests (SHA-256 of signature only).\n\
-                       Consumed on weave_run, not weave_gate. Requires\n\
-                       --approval-secret-env. Replay → deny, zero upstream calls.\n\
+                       Consumed on weave_run; weave_gate checks read-only.\n\
+                       Cross-process File::lock + sync_data; corrupt lines exit 1.\n\
+                       Requires --approval-secret-env. Replay → deny, 0 upstream.\n\
          --http BIND   Serve MCP Streamable HTTP on BIND (e.g. 127.0.0.1:8080).\n\
                        Endpoints: POST/DELETE /mcp, GET /healthz; GET /mcp -> 405.\n\
          Auth:         --bearer-token or WEAVE_MCP_TOKEN. Non-loopback binds\n\

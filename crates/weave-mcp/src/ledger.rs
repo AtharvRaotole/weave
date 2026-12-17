@@ -1,13 +1,17 @@
 //! Single-use approval receipt ledger for `weave-mcp`.
 //!
 //! Stores only the lowercase hex SHA-256 digest of each consumed receipt
-//! signature (never the raw HMAC signature or secret). Consumption is
-//! mutex-serialized so concurrent races with the same valid receipt admit at
-//! most one execution.
+//! signature (never the raw HMAC signature or secret).
+//!
+//! Concurrency:
+//! - In-process: a `Mutex` serializes callers.
+//! - Cross-process: an exclusive `std::fs::File::lock` (Rust 1.89+) around
+//!   refresh + check + append + `flush` + `sync_data`, so two `weave-mcp`
+//!   processes sharing one `--receipt-ledger` admit at most one execution.
 
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,19 +19,33 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value as Json;
 use weave::receipt_signature_digest;
 
+struct LedgerInner {
+    consumed: HashSet<String>,
+    file: File,
+    /// Byte offset of the next unread ledger byte (end of last ingested line).
+    offset: u64,
+}
+
 /// Persistently tracks consumed receipt signature digests.
 #[derive(Debug)]
 pub struct ReceiptLedger {
     path: PathBuf,
-    consumed: Mutex<HashSet<String>>,
-    file: Mutex<File>,
+    inner: Mutex<LedgerInner>,
+}
+
+impl std::fmt::Debug for LedgerInner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LedgerInner")
+            .field("consumed_len", &self.consumed.len())
+            .field("offset", &self.offset)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ReceiptLedger {
-    /// Open or create `path`. Fail closed on directories, non-regular files, or
-    /// unwritable paths. Loads previously consumed digests so replay protection
-    /// survives process restarts. Uses `fs::metadata` before open so FIFOs never
-    /// hang in `open(2)`.
+    /// Open or create `path`. Fail closed on directories, non-regular files,
+    /// unwritable paths, **or any non-empty unparseable ledger line**.
+    /// Uses `fs::metadata` before open so FIFOs never hang in `open(2)`.
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Ok(meta) = std::fs::metadata(path) {
             if meta.is_dir() {
@@ -51,27 +69,8 @@ impl ReceiptLedger {
             }
         }
 
-        let mut consumed = HashSet::new();
-        if path.exists() {
-            let existing = File::open(path).map_err(|err| {
-                format!("--receipt-ledger `{}`: {err}", path.display())
-            })?;
-            let reader = BufReader::new(existing);
-            for line in reader.lines() {
-                let line = line.map_err(|err| {
-                    format!("--receipt-ledger `{}`: {err}", path.display())
-                })?;
-                let line = line.trim();
-                if line.is_empty() {
-                    continue;
-                }
-                if let Some(digest) = parse_ledger_line(line) {
-                    consumed.insert(digest);
-                }
-            }
-        }
-
         let file = OpenOptions::new()
+            .read(true)
             .create(true)
             .append(true)
             .open(path)
@@ -86,10 +85,23 @@ impl ReceiptLedger {
             ));
         }
 
+        let mut inner = LedgerInner {
+            consumed: HashSet::new(),
+            file,
+            offset: 0,
+        };
+        // Exclusive lock while loading so concurrent writers cannot race open.
+        inner
+            .file
+            .lock()
+            .map_err(|err| format!("--receipt-ledger `{}`: lock failed: {err}", path.display()))?;
+        let load = refresh_locked(&mut inner, path);
+        let _ = inner.file.unlock();
+        load?;
+
         Ok(Self {
             path: path.to_path_buf(),
-            consumed: Mutex::new(consumed),
-            file: Mutex::new(file),
+            inner: Mutex::new(inner),
         })
     }
 
@@ -97,61 +109,169 @@ impl ReceiptLedger {
         &self.path
     }
 
-    /// Atomically record that `signature` has been consumed.
-    ///
-    /// Holds the in-memory set + file append under one mutex so two concurrent
-    /// requests with the same valid receipt cannot both succeed. On write
-    /// failure, the digest is not marked consumed and the caller must fail
-    /// closed (no upstream execution).
-    pub fn consume(&self, signature: &str) -> Result<(), String> {
+    /// Read-only check: refresh from disk under the exclusive file lock and
+    /// report whether `signature`'s digest was already consumed. Never appends.
+    pub fn is_consumed(&self, signature: &str) -> Result<bool, String> {
         let digest = receipt_signature_digest(signature);
-        let mut set = self
-            .consumed
+        let mut inner = self
+            .inner
             .lock()
             .map_err(|_| "receipt ledger lock poisoned".to_string())?;
-        if set.contains(&digest) {
-            return Err("approval receipt has already been used".into());
-        }
+        with_file_lock(&mut inner, &self.path, |inner| {
+            Ok(inner.consumed.contains(&digest))
+        })
+    }
 
-        let line = format!(
-            "{{\"receipt_digest\":\"{digest}\",\"consumed_at\":\"{}\"}}\n",
-            rfc3339_now()
-        );
-        {
-            let mut file = self
+    /// Atomically record that `signature` has been consumed.
+    ///
+    /// Under an exclusive OS file lock: re-read any new bytes since `offset`
+    /// (fail closed on unparseable lines), deny if already present, then append
+    /// JSONL + `flush` + `sync_data`. Two processes sharing the same path admit
+    /// at most one success.
+    pub fn consume(&self, signature: &str) -> Result<(), String> {
+        let digest = receipt_signature_digest(signature);
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| "receipt ledger lock poisoned".to_string())?;
+        with_file_lock(&mut inner, &self.path, |inner| {
+            if inner.consumed.contains(&digest) {
+                return Err("approval receipt has already been used".into());
+            }
+
+            let line = format!(
+                "{{\"receipt_digest\":\"{digest}\",\"consumed_at\":\"{}\"}}\n",
+                rfc3339_now()
+            );
+            // `append(true)` always writes at EOF regardless of seek position.
+            // `refresh_locked` already advanced `offset` to the pre-append EOF.
+            let before = inner.offset;
+            inner
                 .file
-                .lock()
-                .map_err(|_| "receipt ledger lock poisoned".to_string())?;
-            file.write_all(line.as_bytes())
+                .write_all(line.as_bytes())
                 .map_err(|err| format!("receipt ledger write failed: {err}"))?;
-            file.flush()
+            inner
+                .file
+                .flush()
                 .map_err(|err| format!("receipt ledger flush failed: {err}"))?;
-        }
-        set.insert(digest);
-        Ok(())
+            inner
+                .file
+                .sync_data()
+                .map_err(|err| format!("receipt ledger sync failed: {err}"))?;
+            inner.offset = before + line.len() as u64;
+            inner.consumed.insert(digest);
+            Ok(())
+        })
     }
 }
 
-fn parse_ledger_line(line: &str) -> Option<String> {
+fn with_file_lock<T>(
+    inner: &mut LedgerInner,
+    path: &Path,
+    body: impl FnOnce(&mut LedgerInner) -> Result<T, String>,
+) -> Result<T, String> {
+    inner
+        .file
+        .lock()
+        .map_err(|err| format!("receipt ledger lock failed: {err}"))?;
+    let result = (|| {
+        refresh_locked(inner, path)?;
+        body(inner)
+    })();
+    let unlock = inner.file.unlock();
+    match (result, unlock) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Err(err), _) => Err(err),
+        (Ok(_), Err(err)) => Err(format!("receipt ledger unlock failed: {err}")),
+    }
+}
+
+/// Ingest any bytes from `offset` to EOF. Fail closed on truncated/corrupt lines.
+fn refresh_locked(inner: &mut LedgerInner, path: &Path) -> Result<(), String> {
+    let end = inner
+        .file
+        .seek(SeekFrom::End(0))
+        .map_err(|err| format!("--receipt-ledger `{}`: {err}", path.display()))?;
+    if end < inner.offset {
+        return Err(format!(
+            "--receipt-ledger `{}` shrank unexpectedly (corrupt or truncated)",
+            path.display()
+        ));
+    }
+    if end == inner.offset {
+        return Ok(());
+    }
+
+    inner
+        .file
+        .seek(SeekFrom::Start(inner.offset))
+        .map_err(|err| format!("--receipt-ledger `{}`: {err}", path.display()))?;
+    let mut buf = vec![0u8; (end - inner.offset) as usize];
+    inner
+        .file
+        .read_exact(&mut buf)
+        .map_err(|err| format!("--receipt-ledger `{}`: {err}", path.display()))?;
+
+    let text = String::from_utf8(buf).map_err(|_| {
+        format!(
+            "--receipt-ledger `{}` contains non-UTF-8 data",
+            path.display()
+        )
+    })?;
+
+    // Incomplete trailing line (no final newline) is corrupt — fail closed.
+    if !text.is_empty() && !text.ends_with('\n') {
+        return Err(format!(
+            "--receipt-ledger `{}` has a truncated line",
+            path.display()
+        ));
+    }
+
+    for (idx, line) in text.split_inclusive('\n').enumerate() {
+        let line = line.trim_end_matches(['\n', '\r']);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let digest = parse_ledger_line(line).map_err(|err| {
+            format!(
+                "--receipt-ledger `{}` line {}: {err}",
+                path.display(),
+                // 1-based among newly read physical lines for operator clarity.
+                idx + 1
+            )
+        })?;
+        inner.consumed.insert(digest);
+    }
+    inner.offset = end;
+    Ok(())
+}
+
+fn parse_ledger_line(line: &str) -> Result<String, String> {
     let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Err("empty ledger line".into());
+    }
     if trimmed.starts_with('{') {
-        let value: Json = serde_json::from_str(trimmed).ok()?;
-        let digest = value.get("receipt_digest")?.as_str()?;
+        let value: Json = serde_json::from_str(trimmed)
+            .map_err(|_| "invalid JSON ledger line".to_string())?;
+        let Some(digest) = value.get("receipt_digest").and_then(|v| v.as_str()) else {
+            return Err("ledger line missing receipt_digest".into());
+        };
         return normalize_digest(digest);
     }
     normalize_digest(trimmed)
 }
 
-fn normalize_digest(digest: &str) -> Option<String> {
+fn normalize_digest(digest: &str) -> Result<String, String> {
     let digest = digest.trim().to_ascii_lowercase();
     if digest.len() == 64
         && digest
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     {
-        Some(digest)
+        Ok(digest)
     } else {
-        None
+        Err("receipt_digest must be 64 lowercase hex characters".into())
     }
 }
 
@@ -190,10 +310,9 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
 
-    #[test]
-    fn consumes_once_and_survives_reload() {
+    fn tmp(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "weave-ledger-{}-{}",
+            "weave-ledger-{label}-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -201,12 +320,23 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn consumes_once_and_survives_reload() {
+        let dir = tmp("reload");
         let path = dir.join("ledger.jsonl");
         let ledger = ReceiptLedger::open(&path).unwrap();
         ledger.consume("ab".repeat(32).as_str()).unwrap();
-        assert!(ledger.consume("ab".repeat(32).as_str()).unwrap_err().contains("already"));
+        assert!(ledger
+            .consume("ab".repeat(32).as_str())
+            .unwrap_err()
+            .contains("already"));
+        assert!(ledger.is_consumed("ab".repeat(32).as_str()).unwrap());
 
         let reloaded = ReceiptLedger::open(&path).unwrap();
+        assert!(reloaded.is_consumed("ab".repeat(32).as_str()).unwrap());
         assert!(reloaded
             .consume("ab".repeat(32).as_str())
             .unwrap_err()
@@ -219,16 +349,8 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_consume_admits_at_most_one() {
-        let dir = std::env::temp_dir().join(format!(
-            "weave-ledger-race-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
+    fn concurrent_in_process_consume_admits_at_most_one() {
+        let dir = tmp("race-thread");
         let path = dir.join("ledger.jsonl");
         let ledger = Arc::new(ReceiptLedger::open(&path).unwrap());
         let sig = "cd".repeat(32);
@@ -244,21 +366,87 @@ mod tests {
             .filter(|r| r.is_ok())
             .count();
         assert_eq!(ok, 1);
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().filter(|l| !l.trim().is_empty()).count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn concurrent_cross_handle_consume_admits_at_most_one() {
+        // Two independent ledger handles (= two processes) on the same file.
+        let dir = tmp("race-process");
+        let path = dir.join("ledger.jsonl");
+        let a = Arc::new(ReceiptLedger::open(&path).unwrap());
+        let b = Arc::new(ReceiptLedger::open(&path).unwrap());
+        let sig = "ef".repeat(32);
+        let mut handles = Vec::new();
+        for ledger in [a, b] {
+            for _ in 0..4 {
+                let ledger = ledger.clone();
+                let sig = sig.clone();
+                handles.push(thread::spawn(move || ledger.consume(&sig)));
+            }
+        }
+        let ok = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|r| r.is_ok())
+            .count();
+        assert_eq!(ok, 1, "cross-handle race must admit exactly one consumer");
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().filter(|l| !l.trim().is_empty()).count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn corrupted_or_truncated_line_fails_closed_at_startup() {
+        let dir = tmp("corrupt");
+        let path = dir.join("ledger.jsonl");
+        // Truncated JSONL (no closing brace / no newline completeness for digest).
+        fs::write(&path, "{\"receipt_digest\":\"aabb").unwrap();
+        let err = ReceiptLedger::open(&path).unwrap_err();
+        assert!(
+            err.contains("truncated") || err.contains("invalid") || err.contains("receipt_digest"),
+            "{err}"
+        );
+
+        // Complete line but invalid digest length.
+        fs::write(&path, "{\"receipt_digest\":\"deadbeef\",\"consumed_at\":\"2024-01-01T00:00:00Z\"}\n")
+            .unwrap();
+        let err = ReceiptLedger::open(&path).unwrap_err();
+        assert!(err.contains("64") || err.contains("hex") || err.contains("receipt_digest"), "{err}");
+
+        // Valid digest line then a garbage line.
+        let good = format!(
+            "{{\"receipt_digest\":\"{}\",\"consumed_at\":\"2024-01-01T00:00:00Z\"}}\nNOT-A-LEDGER-LINE\n",
+            "ab".repeat(32)
+        );
+        fs::write(&path, good).unwrap();
+        let err = ReceiptLedger::open(&path).unwrap_err();
+        assert!(
+            err.contains("invalid") || err.contains("hex") || err.contains("line"),
+            "{err}"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn rejects_directory() {
-        let dir = std::env::temp_dir().join(format!(
-            "weave-ledger-dir-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = tmp("dir");
         assert!(ReceiptLedger::open(&dir).unwrap_err().contains("directory"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn is_consumed_sees_writes_from_other_handle() {
+        let dir = tmp("is-consumed");
+        let path = dir.join("ledger.jsonl");
+        let writer = ReceiptLedger::open(&path).unwrap();
+        let reader = ReceiptLedger::open(&path).unwrap();
+        let sig = "11".repeat(32);
+        assert!(!reader.is_consumed(&sig).unwrap());
+        writer.consume(&sig).unwrap();
+        assert!(reader.is_consumed(&sig).unwrap());
         let _ = fs::remove_dir_all(dir);
     }
 }
