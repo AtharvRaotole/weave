@@ -15,7 +15,7 @@ readme = "../../README.md"
 [dependencies]
 futures = "0.3"
 hmac = "0.12"
-ruff_python_ast = "0.0.18"
+ruff_python_ast = "0.0.24"
 ruff_python_parser = "0.0.18"
 ruff_text_size = "0.0.18"
 serde = { version = "1", features = ["derive"] }
