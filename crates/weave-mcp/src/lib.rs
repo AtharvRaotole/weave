@@ -16,7 +16,10 @@ use serde_json::{json, Value as Json};
 use weave::{Effect, Engine, ToolSpec, Value};
 
 pub mod framing;
+pub mod http;
+pub mod schema;
 pub mod upstream;
+pub use schema::{plan_json_from_tool_text, plan_output_schema, validate_plan_json, PLAN_SCHEMA_URI};
 pub use upstream::{Upstream, UpstreamConfig};
 
 /// Tools the server exposes directly, in addition to `weave_check`, `weave_plan`,
@@ -141,12 +144,17 @@ pub fn handle_with_control(message: &Json, config: &ServerConfig, control: &Requ
     } else { match method {
         "initialize" => Ok(json!({
             "protocolVersion": negotiated_version(&params),
-            "capabilities": {"tools": {"listChanged": false}},
+            "capabilities": {
+                "tools": {"listChanged": false},
+                "resources": {"listChanged": false, "subscribe": false}
+            },
             "serverInfo": {"name": "weave", "version": env!("CARGO_PKG_VERSION")}
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(tools_list(config)),
         "tools/call" => tools_call(&params, config, control),
+        "resources/list" => Ok(json!({ "resources": [schema::plan_schema_resource()] })),
+        "resources/read" => resources_read(&params),
         other => Err((
             -32601,
             format!("unknown method `{other}`"),
@@ -192,7 +200,7 @@ fn tools_list(config: &ServerConfig) -> Json {
         }),
         json!({
             "name": "weave_plan",
-            "description": "Show a Weave script's static plan without running anything: every tool call with its effect, how many times it can run, where its arguments come from, what it may write, and which calls it waits for. Use it to review writes before weave_run.",
+            "description": "Show a Weave script's static plan without running anything: every tool call with its effect, how many times it can run, where its arguments come from, what it may write, and which calls it waits for. Use it to review writes before weave_run. The final line of the text result is a plan.v1 JSON object; see outputSchema and the weave://schemas/plan.v1.json resource.",
             "annotations": {"readOnlyHint": true},
             "inputSchema": {
                 "type": "object",
@@ -201,7 +209,8 @@ fn tools_list(config: &ServerConfig) -> Json {
                     "tools": {"type": "array", "items": tool_schema()}
                 },
                 "required": ["source"]
-            }
+            },
+            "outputSchema": schema::plan_output_schema()
         }),
         json!({
             "name": "weave_run",
@@ -364,15 +373,48 @@ fn plain_json_object_kwargs(args: &Json) -> Result<BTreeMap<String, Value>, Stri
         .collect())
 }
 
+/// Canonical active-map key for a JSON-RPC id / cancel `requestId`.
+/// JSON-RPC 2.0 treats string `"1"` and number `1` as distinct ids, so the
+/// key preserves that distinction while normalizing within each type.
+pub fn request_id_key(id: &Json) -> String {
+    match id {
+        Json::String(s) => format!("s:{s}"),
+        Json::Number(n) => format!("n:{n}"),
+        other => format!("o:{other}"),
+    }
+}
+
+fn resources_read(params: &Json) -> Result<Json, (i32, String)> {
+    let uri = params
+        .get("uri")
+        .and_then(Json::as_str)
+        .ok_or((-32602, "resources/read needs a uri".to_string()))?;
+    if uri != schema::PLAN_SCHEMA_URI {
+        return Err((-32602, format!("unknown resource `{uri}`")));
+    }
+    Ok(json!({
+        "contents": [{
+            "uri": schema::PLAN_SCHEMA_URI,
+            "mimeType": "application/schema+json",
+            "text": schema::PLAN_SCHEMA_TEXT
+        }]
+    }))
+}
+
 fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) -> Result<Json, (i32, String)> {
     let name = params
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or((-32602, "tools/call needs a name".to_string()))?;
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    if name == "weave_plan" {
+        return match weave_plan_parts(&args, config) {
+            Ok((text, plan)) => Ok(tool_ok_structured(&text, plan)),
+            Err(message) => Ok(tool_err(&message)),
+        };
+    }
     let text = match name {
         "weave_check" => weave_check(&args, config),
-        "weave_plan" => weave_plan(&args, config),
         "weave_run" => weave_run(&args, config, control),
         "weave_replay" => weave_replay(&args, config),
         other => match config.tools.iter().find(|tool| tool.name == other) {
@@ -415,6 +457,14 @@ fn tool_ok(text: &str) -> Json {
     })
 }
 
+fn tool_ok_structured(text: &str, structured: Json) -> Json {
+    json!({
+        "content": [{"type": "text", "text": text}],
+        "structuredContent": structured,
+        "isError": false
+    })
+}
+
 fn tool_err(text: &str) -> Json {
     json!({
         "content": [{"type": "text", "text": text}],
@@ -439,12 +489,14 @@ fn weave_check(args: &Json, config: &ServerConfig) -> Result<String, String> {
     }
 }
 
-/// The rendered plan, then the plan as JSON.
-fn weave_plan(args: &Json, config: &ServerConfig) -> Result<String, String> {
+/// Rendered summary plus plan.v1 JSON (also returned as `structuredContent`).
+fn weave_plan_parts(args: &Json, config: &ServerConfig) -> Result<(String, Json), String> {
     let source = weave::echo_last_expression(source_of(args)?);
     let engine = engine_from_args(args, config)?;
     let plan = engine.plan(&source).map_err(|err| err.to_string())?;
-    Ok(format!("{}\n{}", plan.render().trim_end(), plan.to_json()))
+    let plan_json: Json = serde_json::from_str(&plan.to_json()).map_err(|err| err.to_string())?;
+    let text = format!("{}\n{}", plan.render().trim_end(), plan.to_json());
+    Ok((text, plan_json))
 }
 
 fn weave_run(args: &Json, config: &ServerConfig, control: &RequestControl) -> Result<String, String> {
@@ -769,9 +821,9 @@ mod tests {
         let mut args = json!({"source": "fetch(1)", "tools": [
             {"name": "fetch", "effect": "read", "arity": 1, "behavior": "echo"}
         ]});
-        let plan = weave_plan(&args, &config).unwrap();
+        let plan = weave_plan_parts(&args, &config).unwrap().0;
         args["source"] = json!("print(fetch(1))\n");
-        assert_eq!(plan, weave_plan(&args, &config).unwrap());
+        assert_eq!(plan, weave_plan_parts(&args, &config).unwrap().0);
         args["source"] = json!("unknown(1)");
         let diagnostic = weave_check(&args, &config).unwrap_err();
         let error = weave_run(&args, &config, &RequestControl::default()).unwrap_err();
@@ -901,9 +953,10 @@ mod tests {
         assert_eq!(response["result"]["isError"], false, "{text}");
         assert!(text.starts_with("plan: 2 tool calls, 1 dependent stage, strongest effect reversible"), "{text}");
         assert!(text.contains("close('T-1' | 'T-2') reversible x2 stage 1, writes ticket:T-1, ticket:T-2"), "{text}");
-        let json_line = text.lines().last().unwrap();
-        let plan: Json = serde_json::from_str(json_line).unwrap();
+        let plan = plan_json_from_tool_text(text).unwrap();
         assert_eq!(plan["may_write"], true);
+        validate_plan_json(&plan).unwrap();
+        assert_eq!(response["result"]["structuredContent"], plan);
 
         let bad = handle_message(&json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -911,6 +964,42 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(bad["result"]["isError"], true);
+    }
+
+    #[test]
+    fn plan_schema_is_listed_and_readable() {
+        let listed = handle_message(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list"
+        }))
+        .unwrap();
+        let plan_tool = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "weave_plan")
+            .unwrap();
+        assert_eq!(plan_tool["outputSchema"]["$id"], PLAN_SCHEMA_URI);
+
+        let init = handle_message(&json!({
+            "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {}
+        }))
+        .unwrap();
+        assert!(init["result"]["capabilities"]["resources"].is_object());
+
+        let resources = handle_message(&json!({
+            "jsonrpc": "2.0", "id": 3, "method": "resources/list"
+        }))
+        .unwrap();
+        assert_eq!(resources["result"]["resources"][0]["uri"], PLAN_SCHEMA_URI);
+
+        let read = handle_message(&json!({
+            "jsonrpc": "2.0", "id": 4, "method": "resources/read",
+            "params": {"uri": PLAN_SCHEMA_URI}
+        }))
+        .unwrap();
+        let text = read["result"]["contents"][0]["text"].as_str().unwrap();
+        let schema: Json = serde_json::from_str(text).unwrap();
+        assert_eq!(schema, plan_output_schema());
     }
 
     #[test]

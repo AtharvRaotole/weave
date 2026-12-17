@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "weave://schemas/plan.v1.json",
+  "title": "Weave plan v1",
+  "description": "JSON object returned by Engine::plan / weave_plan (the final JSON line of the tool text). Matches crates/weave Plan serde output.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["calls", "min_calls", "max_calls", "stages", "max_effect", "may_write"],
+  "properties": {
+    "calls": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/plannedCall" }
+    },
+    "min_calls": { "type": "integer", "minimum": 0 },
+    "max_calls": {
+      "anyOf": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "null" }
+      ]
+    },
+    "stages": {
+      "anyOf": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "null" }
+      ]
+    },
+    "max_effect": {
+      "type": "string",
+      "enum": ["pure", "read", "reversible", "irreversible"]
+    },
+    "may_write": { "type": "boolean" }
+  },
+  "$defs": {
+    "effect": {
+      "type": "string",
+      "enum": ["pure", "read", "reversible", "irreversible"]
+    },
+    "argSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "values"],
+          "properties": {
+            "kind": { "const": "literal" },
+            "values": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "calls"],
+          "properties": {
+            "kind": { "const": "tools" },
+            "calls": {
+              "type": "array",
+              "items": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "computed" }
+          }
+        }
+      ]
+    },
+    "plannedArg": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "position", "source"],
+      "properties": {
+        "name": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }]
+        },
+        "position": {
+          "anyOf": [
+            { "type": "integer", "minimum": 0 },
+            { "type": "null" }
+          ]
+        },
+        "source": { "$ref": "#/$defs/argSource" }
+      }
+    },
+    "plannedFootprint": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind"],
+          "properties": {
+            "kind": { "const": "all" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "names"],
+          "properties": {
+            "kind": { "const": "names" },
+            "names": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "templates"],
+          "properties": {
+            "kind": { "const": "templates" },
+            "templates": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        }
+      ]
+    },
+    "plannedCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "line",
+        "col",
+        "tool",
+        "effect",
+        "min_count",
+        "max_count",
+        "args",
+        "data_from",
+        "control_from",
+        "reads",
+        "writes",
+        "stage"
+      ],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "line": { "type": "integer", "minimum": 0 },
+        "col": { "type": "integer", "minimum": 0 },
+        "tool": { "type": "string" },
+        "effect": { "$ref": "#/$defs/effect" },
+        "min_count": { "type": "integer", "minimum": 0 },
+        "max_count": {
+          "anyOf": [
+            { "type": "integer", "minimum": 0 },
+            { "type": "null" }
+          ]
+        },
+        "args": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/plannedArg" }
+        },
+        "data_from": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0 }
+        },
+        "control_from": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 0 }
+        },
+        "reads": { "$ref": "#/$defs/plannedFootprint" },
+        "writes": {
+          "anyOf": [
+            { "$ref": "#/$defs/plannedFootprint" },
+            { "type": "null" }
+          ]
+        },
+        "stage": {
+          "anyOf": [
+            { "type": "integer", "minimum": 0 },
+            { "type": "null" }
+          ]
+        }
+      }
+    }
+  }
+}
