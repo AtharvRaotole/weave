@@ -4,6 +4,10 @@ use serde::Deserialize;
 use weave::Plan;
 
 use crate::plan_hash::{plan_hash, plan_v1_json};
+use crate::sarif::{
+    self, RULE_GATE_ALLOW_TOOLS, RULE_GATE_DENY_EFFECT, RULE_GATE_DENY_TOOL,
+    RULE_GATE_FORBID_WRITES, RULE_GATE_MAX_CALLS, RULE_GATE_MAX_FAN_OUT, RULE_GATE_MAX_STAGES,
+};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,10 +22,16 @@ pub struct Policy {
 }
 
 #[derive(Clone, Debug)]
+pub struct Violation {
+    pub rule_id: &'static str,
+    pub message: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct GateResult {
     pub allowed: bool,
     pub plan_hash: String,
-    pub violations: Vec<String>,
+    pub violations: Vec<Violation>,
     pub plan: serde_json::Value,
 }
 
@@ -47,13 +57,23 @@ fn validate_policy(policy: &Policy) -> Result<(), String> {
     Ok(())
 }
 
+fn violation(rule_id: &'static str, message: impl Into<String>) -> Violation {
+    Violation {
+        rule_id,
+        message: message.into(),
+    }
+}
+
 pub fn evaluate(plan: &Plan, policy: &Policy) -> Result<GateResult, String> {
     let plan_json = plan_v1_json(plan)?;
     let digest = plan_hash(plan)?;
     let mut violations = Vec::new();
 
     if policy.forbid_writes == Some(true) && plan.may_write {
-        violations.push("plan may_write is true (writes forbidden)".into());
+        violations.push(violation(
+            RULE_GATE_FORBID_WRITES,
+            "plan may_write is true (writes forbidden)",
+        ));
     }
 
     if let Some(denied) = &policy.deny_effects {
@@ -61,13 +81,19 @@ pub fn evaluate(plan: &Plan, policy: &Policy) -> Result<GateResult, String> {
             let denied_set: std::collections::BTreeSet<&str> =
                 denied.iter().map(String::as_str).collect();
             if denied_set.contains(plan.max_effect) {
-                violations.push(format!("max_effect `{}` is denied", plan.max_effect));
+                violations.push(violation(
+                    RULE_GATE_DENY_EFFECT,
+                    format!("max_effect `{}` is denied", plan.max_effect),
+                ));
             }
             for call in &plan.calls {
                 if denied_set.contains(call.effect) {
-                    violations.push(format!(
-                        "call #{} tool `{}` has denied effect `{}`",
-                        call.id, call.tool, call.effect
+                    violations.push(violation(
+                        RULE_GATE_DENY_EFFECT,
+                        format!(
+                            "call #{} tool `{}` has denied effect `{}`",
+                            call.id, call.tool, call.effect
+                        ),
                     ));
                 }
             }
@@ -80,7 +106,10 @@ pub fn evaluate(plan: &Plan, policy: &Policy) -> Result<GateResult, String> {
                 denied.iter().map(String::as_str).collect();
             for call in &plan.calls {
                 if denied_set.contains(call.tool.as_str()) {
-                    violations.push(format!("tool `{}` is denied", call.tool));
+                    violations.push(violation(
+                        RULE_GATE_DENY_TOOL,
+                        format!("tool `{}` is denied", call.tool),
+                    ));
                 }
             }
         }
@@ -91,23 +120,33 @@ pub fn evaluate(plan: &Plan, policy: &Policy) -> Result<GateResult, String> {
             allowed.iter().map(String::as_str).collect();
         for call in &plan.calls {
             if !allowed_set.contains(call.tool.as_str()) {
-                violations.push(format!("tool `{}` is not in the allow-list", call.tool));
+                violations.push(violation(
+                    RULE_GATE_ALLOW_TOOLS,
+                    format!("tool `{}` is not in the allow-list", call.tool),
+                ));
             }
         }
     }
 
     if let Some(limit) = policy.max_calls {
         match plan.max_calls {
-            None => violations.push("plan call count is unbounded".into()),
+            None => violations.push(violation(
+                RULE_GATE_MAX_CALLS,
+                "plan call count is unbounded",
+            )),
             Some(max) if max > limit => {
-                violations.push(format!(
-                    "plan may perform up to {max} calls (limit {limit})"
+                violations.push(violation(
+                    RULE_GATE_MAX_CALLS,
+                    format!("plan may perform up to {max} calls (limit {limit})"),
                 ));
             }
             Some(_) if plan.min_calls > limit => {
-                violations.push(format!(
-                    "plan requires at least {} calls (limit {limit})",
-                    plan.min_calls
+                violations.push(violation(
+                    RULE_GATE_MAX_CALLS,
+                    format!(
+                        "plan requires at least {} calls (limit {limit})",
+                        plan.min_calls
+                    ),
                 ));
             }
             _ => {}
@@ -117,10 +156,16 @@ pub fn evaluate(plan: &Plan, policy: &Policy) -> Result<GateResult, String> {
     if let Some(limit) = policy.max_fan_out {
         for call in &plan.calls {
             match call.max_count {
-                None => violations.push(format!("tool `{}` fan-out is unbounded", call.tool)),
-                Some(max) if max > limit => violations.push(format!(
-                    "call #{} tool `{}` fan-out {max} exceeds limit {limit}",
-                    call.id, call.tool
+                None => violations.push(violation(
+                    RULE_GATE_MAX_FAN_OUT,
+                    format!("tool `{}` fan-out is unbounded", call.tool),
+                )),
+                Some(max) if max > limit => violations.push(violation(
+                    RULE_GATE_MAX_FAN_OUT,
+                    format!(
+                        "call #{} tool `{}` fan-out {max} exceeds limit {limit}",
+                        call.id, call.tool
+                    ),
                 )),
                 _ => {}
             }
@@ -129,9 +174,15 @@ pub fn evaluate(plan: &Plan, policy: &Policy) -> Result<GateResult, String> {
 
     if let Some(limit) = policy.max_stages {
         match plan.stages {
-            None => violations.push("plan stage depth is unbounded".into()),
+            None => violations.push(violation(
+                RULE_GATE_MAX_STAGES,
+                "plan stage depth is unbounded",
+            )),
             Some(stages) if stages > limit => {
-                violations.push(format!("plan has {stages} stages (limit {limit})"));
+                violations.push(violation(
+                    RULE_GATE_MAX_STAGES,
+                    format!("plan has {stages} stages (limit {limit})"),
+                ));
             }
             _ => {}
         }
@@ -152,7 +203,7 @@ pub fn render_human(result: &GateResult) -> String {
         let mut out = format!("denied\nplan_hash {}\n", result.plan_hash);
         for violation in &result.violations {
             out.push_str("violation: ");
-            out.push_str(violation);
+            out.push_str(&violation.message);
             out.push('\n');
         }
         out
@@ -160,11 +211,26 @@ pub fn render_human(result: &GateResult) -> String {
 }
 
 pub fn render_json(result: &GateResult) -> Result<String, String> {
+    let messages: Vec<&str> = result.violations.iter().map(|v| v.message.as_str()).collect();
     let value = serde_json::json!({
         "allowed": result.allowed,
         "plan_hash": result.plan_hash,
-        "violations": result.violations,
+        "violations": messages,
         "plan": result.plan,
     });
     serde_json::to_string_pretty(&value).map_err(|err| err.to_string())
+}
+
+pub fn to_sarif_results(uri: &str, result: &GateResult) -> Vec<sarif::SarifResult> {
+    result
+        .violations
+        .iter()
+        .map(|v| sarif::SarifResult {
+            rule_id: v.rule_id.to_string(),
+            message: v.message.clone(),
+            uri: uri.to_string(),
+            start_line: None,
+            start_column: None,
+        })
+        .collect()
 }

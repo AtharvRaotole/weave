@@ -1,0 +1,1 @@
+[{ "name": "weather", "effect": "read", "arity": 1, "behavior": "echo" }]

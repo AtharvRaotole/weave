@@ -6,6 +6,7 @@
 mod diff;
 mod gate;
 mod plan_hash;
+mod sarif;
 mod source;
 mod tools;
 
@@ -25,6 +26,10 @@ fn main() -> ExitCode {
         Outcome::Denied(text) => {
             emit(&text);
             ExitCode::from(2)
+        }
+        Outcome::Fail(text) => {
+            emit(&text);
+            ExitCode::from(1)
         }
         Outcome::Err(err) => {
             eprintln!("weave: {err}");
@@ -46,6 +51,8 @@ fn emit(text: &str) {
 enum Outcome {
     Ok(String),
     Denied(String),
+    /// Structured failure on stdout (check diagnostics with `--format json|sarif`).
+    Fail(String),
     Err(String),
 }
 
@@ -69,7 +76,7 @@ fn run(args: impl Iterator<Item = String>) -> Outcome {
     let cmd = args[0].as_str();
     let rest = &args[1..];
     match cmd {
-        "check" => cmd_check(rest).into(),
+        "check" => cmd_check(rest),
         "run" => cmd_run(rest).into(),
         "replay" => cmd_replay(rest).into(),
         "trace" => cmd_trace(rest).into(),
@@ -82,8 +89,10 @@ fn run(args: impl Iterator<Item = String>) -> Outcome {
 
 const HELP: &str = "\
 weave check FILE [--tools-file PATH] [--tool name=...,effect=read,arity=1]
+             [--format text|json|sarif] [--json] [--sarif-out PATH]
 weave plan FILE [--tools-file PATH] [--tool ...] [--json]
-weave gate FILE --policy POLICY.json [--tools-file PATH] [--tool ...] [--json]
+weave gate FILE --policy POLICY.json [--tools-file PATH] [--tool ...]
+            [--format text|json|sarif] [--json] [--sarif-out PATH]
 weave run FILE [--tools-file PATH] [--tool name=...,effect=read,behavior=echo] [--trace-out PATH]
 weave replay FILE --trace PATH [--tools-file PATH] [--tool ...]
 weave trace PATH
@@ -96,18 +105,29 @@ optional arity, reads, writes, behavior, result.
 behavior (echo|const), result (a string, required for const),
 reads and writes (footprint templates separated by `;`, e.g. writes=ticket:{0}).
 echo returns its single positional argument.
+--format selects stdout encoding for check/gate (default text). --json is
+shorthand for --format json. --sarif-out writes SARIF 2.1.0 to a file while
+leaving stdout in the selected format.
 
 Exit codes: 0 success / identical / policy allowed; 2 policy denied or traces
 diverged; 1 usage, IO, parse, or check error.
 ";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutputFormat {
+    Text,
+    Json,
+    Sarif,
+}
 
 struct Flags {
     file: String,
     trace: Option<String>,
     trace_out: Option<String>,
     tools: Vec<ToolFlag>,
-    json: bool,
+    format: OutputFormat,
     policy: Option<String>,
+    sarif_out: Option<String>,
 }
 
 fn parse_flags(args: &[String], need_trace: bool) -> Result<Flags, String> {
@@ -116,8 +136,10 @@ fn parse_flags(args: &[String], need_trace: bool) -> Result<Flags, String> {
     let mut trace_out = None;
     let mut flag_tools = Vec::new();
     let mut file_tools = Vec::new();
-    let mut json = false;
+    let mut format: Option<OutputFormat> = None;
+    let mut saw_json = false;
     let mut policy = None;
+    let mut sarif_out = None;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
@@ -141,8 +163,26 @@ fn parse_flags(args: &[String], need_trace: bool) -> Result<Flags, String> {
                 i += 2;
             }
             "--json" => {
-                json = true;
+                saw_json = true;
                 i += 1;
+            }
+            "--format" => {
+                let value = args.get(i + 1).ok_or("--format needs a value")?;
+                let parsed = parse_output_format(value)?;
+                if let Some(existing) = format {
+                    if existing != parsed {
+                        return Err(format!(
+                            "conflicting --format values (`{}` vs `{value}`)",
+                            format_name(existing)
+                        ));
+                    }
+                }
+                format = Some(parsed);
+                i += 2;
+            }
+            "--sarif-out" => {
+                sarif_out = Some(args.get(i + 1).ok_or("--sarif-out needs a path")?.clone());
+                i += 2;
             }
             "--trace-out" => {
                 trace_out = Some(args.get(i + 1).ok_or("--trace-out needs a path")?.clone());
@@ -158,6 +198,16 @@ fn parse_flags(args: &[String], need_trace: bool) -> Result<Flags, String> {
             other => return Err(format!("unexpected argument `{other}`")),
         }
     }
+    let mut resolved = format.unwrap_or(OutputFormat::Text);
+    if saw_json {
+        if format.is_some() && resolved != OutputFormat::Json {
+            return Err(format!(
+                "conflicting --json and --format {}",
+                format_name(resolved)
+            ));
+        }
+        resolved = OutputFormat::Json;
+    }
     let file = file.ok_or("expected a script path")?;
     if need_trace && trace.is_none() {
         return Err("--trace is required".into());
@@ -168,23 +218,103 @@ fn parse_flags(args: &[String], need_trace: bool) -> Result<Flags, String> {
         trace,
         trace_out,
         tools,
-        json,
+        format: resolved,
         policy,
+        sarif_out,
     })
 }
 
-fn cmd_check(args: &[String]) -> Result<String, String> {
-    let flags = parse_flags(args, false)?;
-    let source = source::read_script(&flags.file)?;
+fn parse_output_format(value: &str) -> Result<OutputFormat, String> {
+    match value {
+        "text" => Ok(OutputFormat::Text),
+        "json" => Ok(OutputFormat::Json),
+        "sarif" => Ok(OutputFormat::Sarif),
+        other => Err(format!(
+            "unknown --format `{other}`; use text, json, or sarif"
+        )),
+    }
+}
+
+fn format_name(format: OutputFormat) -> &'static str {
+    match format {
+        OutputFormat::Text => "text",
+        OutputFormat::Json => "json",
+        OutputFormat::Sarif => "sarif",
+    }
+}
+
+fn maybe_write_sarif(path: Option<&str>, results: &[sarif::SarifResult]) -> Result<(), String> {
+    if let Some(path) = path {
+        sarif::write_sarif_file(path, results)?;
+    }
+    Ok(())
+}
+
+fn cmd_check(args: &[String]) -> Outcome {
+    let flags = match parse_flags(args, false) {
+        Ok(flags) => flags,
+        Err(err) => return Outcome::Err(err),
+    };
+    let source = match source::read_script(&flags.file) {
+        Ok(source) => source,
+        Err(err) => return Outcome::Err(err),
+    };
     let diags = engine_from(&flags.tools).check(&source);
+    let uri = sarif::artifact_uri(&flags.file);
+    let sarif_results = sarif::from_diagnostics(&uri, &diags);
+
+    if let Err(err) = maybe_write_sarif(flags.sarif_out.as_deref(), &sarif_results) {
+        return Outcome::Err(err);
+    }
+
     if diags.is_empty() {
-        Ok("ok\n".into())
+        match flags.format {
+            OutputFormat::Text => Outcome::Ok("ok\n".into()),
+            OutputFormat::Json => Outcome::Ok(
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "diagnostics": []
+                }))
+                .unwrap_or_else(|_| "{\"ok\":true,\"diagnostics\":[]}".into()),
+            ),
+            OutputFormat::Sarif => match sarif::render(&sarif_results) {
+                Ok(text) => Outcome::Ok(text),
+                Err(err) => Outcome::Err(err),
+            },
+        }
     } else {
-        Err(diags
-            .iter()
-            .map(|d| d.to_string())
-            .collect::<Vec<_>>()
-            .join("\n"))
+        match flags.format {
+            OutputFormat::Text => Outcome::Err(
+                diags
+                    .iter()
+                    .map(|d| d.to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            OutputFormat::Json => {
+                let diagnostics: Vec<_> = diags
+                    .iter()
+                    .map(|d| {
+                        serde_json::json!({
+                            "line": d.line,
+                            "col": d.col,
+                            "message": d.to_string(),
+                        })
+                    })
+                    .collect();
+                match serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": false,
+                    "diagnostics": diagnostics,
+                })) {
+                    Ok(text) => Outcome::Fail(text),
+                    Err(err) => Outcome::Err(err.to_string()),
+                }
+            }
+            OutputFormat::Sarif => match sarif::render(&sarif_results) {
+                Ok(text) => Outcome::Fail(text),
+                Err(err) => Outcome::Err(err),
+            },
+        }
     }
 }
 
@@ -219,7 +349,7 @@ fn cmd_plan(args: &[String]) -> Result<String, String> {
     let plan = engine_from(&flags.tools)
         .plan(&source)
         .map_err(|err| err.to_string())?;
-    if flags.json {
+    if flags.format == OutputFormat::Json {
         // Exact plan.v1 object (Engine::plan / weave_plan serde form).
         Ok(plan.to_json())
     } else {
@@ -267,13 +397,23 @@ fn cmd_gate(args: &[String]) -> Outcome {
         Ok(result) => result,
         Err(err) => return Outcome::Err(err),
     };
-    let text = if flags.json {
-        match gate::render_json(&result) {
+
+    let uri = sarif::artifact_uri(&flags.file);
+    let sarif_results = gate::to_sarif_results(&uri, &result);
+    if let Err(err) = maybe_write_sarif(flags.sarif_out.as_deref(), &sarif_results) {
+        return Outcome::Err(err);
+    }
+
+    let text = match flags.format {
+        OutputFormat::Text => gate::render_human(&result),
+        OutputFormat::Json => match gate::render_json(&result) {
             Ok(text) => text,
             Err(err) => return Outcome::Err(err),
-        }
-    } else {
-        gate::render_human(&result)
+        },
+        OutputFormat::Sarif => match sarif::render(&sarif_results) {
+            Ok(text) => text,
+            Err(err) => return Outcome::Err(err),
+        },
     };
     if result.allowed {
         Outcome::Ok(text)

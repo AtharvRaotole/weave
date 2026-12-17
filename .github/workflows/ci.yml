@@ -16,9 +16,35 @@ jobs:
         with:
           components: clippy
       - name: cargo test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
       - name: clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: weave composite action smoke
+        run: |
+          cargo build -p weave-cli --locked
+          WEAVE_BIN="$PWD/target/debug/weave" bash tests/ci/test_weave_action.sh
+      - name: weave composite action (uses ./)
+        id: weave_gate
+        uses: ./
+        with:
+          files: tests/fixtures/weave-cli/ok.weave
+          command: gate
+          policy: tests/fixtures/weave-cli/policy-readonly.json
+          tools-file: tests/fixtures/weave-cli/tools-weather.json
+          weave-bin: ${{ github.workspace }}/target/debug/weave
+          sarif-file: weave-gate.sarif
+          fail-on-violation: true
+      - name: assert action outputs
+        run: |
+          test "${{ steps.weave_gate.outputs.passed }}" = "true"
+          test "${{ steps.weave_gate.outputs.violations-count }}" = "0"
+          test -f weave-gate.sarif
+          python3 - <<'PY'
+          import json
+          doc = json.load(open("weave-gate.sarif", encoding="utf-8"))
+          assert doc["version"] == "2.1.0"
+          assert doc["runs"][0]["results"] == []
+          PY
 
   python:
     runs-on: ubuntu-latest

@@ -1,0 +1,84 @@
+name: Weave Policy Gate
+description: >-
+  Run Weave pre-execution checks and fail-closed policy gates in CI.
+  Emits optional SARIF 2.1.0 for GitHub code scanning upload.
+author: Atharv Raotole
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  files:
+    description: >-
+      Whitespace- or newline-separated Weave script paths or globs to check/gate.
+    required: true
+  command:
+    description: "Command to run (gate or check)."
+    required: false
+    default: gate
+  policy:
+    description: "Path to policy JSON (required when command is gate)."
+    required: false
+    default: ""
+  tools-file:
+    description: Optional tools manifest JSON path.
+    required: false
+    default: ""
+  sarif-file:
+    description: Optional path to write a merged SARIF 2.1.0 report.
+    required: false
+    default: ""
+  fail-on-violation:
+    description: "When true, fail the step on policy denial or check diagnostics."
+    required: false
+    default: "true"
+  weave-bin:
+    description: >-
+      Optional path to a pre-built weave binary. When empty, builds
+      weave-cli from this action repository with cargo.
+    required: false
+    default: ""
+
+outputs:
+  passed:
+    description: "true when every file passed; otherwise false."
+    value: ${{ steps.run.outputs.passed }}
+  sarif-file:
+    description: Path to the written SARIF file (empty when not requested).
+    value: ${{ steps.run.outputs.sarif-file }}
+  violations-count:
+    description: Number of SARIF results (diagnostics or policy violations).
+    value: ${{ steps.run.outputs.violations-count }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain
+      if: ${{ inputs.weave-bin == '' }}
+      uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
+
+    - name: Build weave-cli
+      if: ${{ inputs.weave-bin == '' }}
+      id: build
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        cargo build -p weave-cli --release --locked
+        echo "bin=${GITHUB_ACTION_PATH}/target/release/weave" >> "$GITHUB_OUTPUT"
+
+    - name: Run Weave gate/check
+      id: run
+      shell: bash
+      env:
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_POLICY: ${{ inputs.policy }}
+        INPUT_TOOLS_FILE: ${{ inputs.tools-file }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_FAIL_ON_VIOLATION: ${{ inputs.fail-on-violation }}
+        INPUT_WEAVE_BIN: ${{ inputs.weave-bin }}
+        BUILT_WEAVE_BIN: ${{ steps.build.outputs.bin }}
+      run: |
+        set -euo pipefail
+        bash "${GITHUB_ACTION_PATH}/scripts/ci/weave-action.sh"
