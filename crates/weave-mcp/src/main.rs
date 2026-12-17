@@ -164,6 +164,7 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
                 max_body_bytes,
                 allow_unauthenticated_non_loopback,
                 allowed_origins,
+                request_timeout: weave_mcp::http::REQUEST_DEADLINE,
             })
         }
     };

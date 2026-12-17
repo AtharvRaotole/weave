@@ -45,12 +45,18 @@ pub struct HttpOptions {
     pub allow_unauthenticated_non_loopback: bool,
     /// Extra Origins allowed for browser clients (exact match, including scheme).
     pub allowed_origins: Vec<String>,
+    /// Wall-clock budget for reading one HTTP request (headers + body).
+    /// Defaults to [`REQUEST_DEADLINE`]. Tests may shorten this to catch slowloris.
+    pub request_timeout: Duration,
 }
 
 impl HttpOptions {
     pub fn validate(&self) -> Result<(), String> {
         if self.max_body_bytes == 0 {
             return Err("--max-body-bytes must be > 0".into());
+        }
+        if self.request_timeout.is_zero() {
+            return Err("request_timeout must be > 0".into());
         }
         if !is_loopback(&self.bind)
             && self.bearer_token.is_none()
@@ -252,7 +258,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), St
     stream
         .set_write_timeout(Some(Duration::from_secs(30)))
         .map_err(|err| err.to_string())?;
-    let deadline = Deadline::new(REQUEST_DEADLINE);
+    let deadline = Deadline::new(state.opts.request_timeout);
     let request = match read_http_request(&mut stream, state.opts.max_body_bytes, &deadline) {
         Ok(req) => req,
         Err(ReadError::PayloadTooLarge) => {
@@ -866,6 +872,19 @@ fn read_http_request(
     })
 }
 
+fn line_too_long(is_request_line: bool) -> ReadError {
+    if is_request_line {
+        ReadError::UriTooLong
+    } else {
+        ReadError::HeaderTooLarge
+    }
+}
+
+/// Read one HTTP line under a wall-clock deadline.
+///
+/// Unlike `BufRead::read_line`, this re-checks [`Deadline`] before every
+/// `fill_buf` / consume step so a slowloris client dripping one byte at a
+/// time cannot reset the OS socket timeout past the overall budget.
 fn read_line_limited(
     reader: &mut BufReader<TcpStream>,
     stream: &mut TcpStream,
@@ -873,35 +892,45 @@ fn read_line_limited(
     max_bytes: usize,
     is_request_line: bool,
 ) -> Result<String, ReadError> {
-    deadline.apply_read_timeout(stream)?;
-    let mut line = String::new();
-    let n = (&mut *reader)
-        .take(max_bytes as u64 + 1)
-        .read_line(&mut line)
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => ReadError::Timeout,
-            _ => ReadError::Io(e.to_string()),
-        })?;
-    if n == 0 {
-        return Err(ReadError::Io("connection closed".into()));
+    let mut line = Vec::new();
+    loop {
+        // Hard wall-clock check before any blocking read.
+        deadline.remaining()?;
+        deadline.apply_read_timeout(stream)?;
+        let available = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::WouldBlock
+                    || err.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                return Err(ReadError::Timeout);
+            }
+            Err(err) => return Err(ReadError::Io(err.to_string())),
+        };
+        if available.is_empty() {
+            return Err(ReadError::Io("connection closed".into()));
+        }
+        // Allow one extra byte so a line longer than `max_bytes` is detected.
+        let room = (max_bytes + 1).saturating_sub(line.len());
+        if room == 0 {
+            return Err(line_too_long(is_request_line));
+        }
+        let take = available.len().min(room);
+        if let Some(newline) = available[..take].iter().position(|&b| b == b'\n') {
+            line.extend_from_slice(&available[..=newline]);
+            reader.consume(newline + 1);
+            break;
+        }
+        line.extend_from_slice(&available[..take]);
+        reader.consume(take);
+        if line.len() > max_bytes {
+            return Err(line_too_long(is_request_line));
+        }
     }
-    if n > max_bytes || line.len() > max_bytes {
-        return Err(if is_request_line {
-            ReadError::UriTooLong
-        } else {
-            ReadError::HeaderTooLarge
-        });
+    if line.len() > max_bytes {
+        return Err(line_too_long(is_request_line));
     }
-    // A line without a terminating newline that already hit the take cap is
-    // treated as too long above; remaining case is a short EOF mid-line.
-    if !line.ends_with('\n') && n == max_bytes + 1 {
-        return Err(if is_request_line {
-            ReadError::UriTooLong
-        } else {
-            ReadError::HeaderTooLarge
-        });
-    }
-    Ok(line)
+    String::from_utf8(line).map_err(|err| ReadError::BadRequest(format!("request line is not UTF-8: {err}")))
 }
 
 fn read_exact_deadline(
@@ -912,6 +941,8 @@ fn read_exact_deadline(
 ) -> Result<(), ReadError> {
     let mut filled = 0;
     while filled < buf.len() {
+        // Re-check wall clock so slow drips cannot outrun the budget.
+        deadline.remaining()?;
         deadline.apply_read_timeout(stream)?;
         match reader.read(&mut buf[filled..]) {
             Ok(0) => return Err(ReadError::Io("truncated body".into())),
@@ -1024,6 +1055,7 @@ mod tests {
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             allow_unauthenticated_non_loopback: false,
             allowed_origins: Vec::new(),
+            request_timeout: REQUEST_DEADLINE,
         };
         let err = opts.validate().unwrap_err();
         assert!(err.contains("bearer token"), "{err}");
@@ -1042,6 +1074,7 @@ mod tests {
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             allow_unauthenticated_non_loopback: false,
             allowed_origins: Vec::new(),
+            request_timeout: REQUEST_DEADLINE,
         };
         assert!(opts.validate().is_ok());
     }

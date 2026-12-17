@@ -17,6 +17,7 @@ fn opts(token: Option<&str>) -> HttpOptions {
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         allow_unauthenticated_non_loopback: false,
         allowed_origins: Vec::new(),
+        request_timeout: weave_mcp::http::REQUEST_DEADLINE,
     }
 }
 
@@ -530,6 +531,47 @@ fn chunked_body_roundtrip_and_oversize() {
     );
     assert_eq!(too_big.status, 413, "{}", too_big.text());
 
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn slowloris_request_line_hits_wall_clock_deadline() {
+    let mut options = opts(None);
+    options.request_timeout = Duration::from_millis(300);
+    let server = weave_mcp::http::serve(ServerConfig::default(), options).unwrap();
+    let base = format!("http://{}", server.addr());
+    std::thread::sleep(Duration::from_millis(20));
+    let host = base.strip_prefix("http://").unwrap();
+
+    let started = Instant::now();
+    let mut stream = TcpStream::connect(host).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+    // Drip one byte of a request line every 80 ms without sending '\n'.
+    // Under the old read_line path this would stretch far past the deadline;
+    // with wall-clock checks the server must abort promptly.
+    for &byte in b"GET /slowloris HTTP/1.1" {
+        if started.elapsed() > Duration::from_secs(2) {
+            break;
+        }
+        if stream.write_all(&[byte]).is_err() {
+            break;
+        }
+        let _ = stream.flush();
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "slowloris held the connection open for {elapsed:?}"
+    );
+    let text = String::from_utf8_lossy(&raw);
+    assert!(
+        text.contains("408") || text.contains("Request Timeout"),
+        "expected 408 Request Timeout, got: {text:?}"
+    );
     server.shutdown_and_join().unwrap();
 }
 
