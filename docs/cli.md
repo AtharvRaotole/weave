@@ -174,15 +174,16 @@ result, effect/status, and related field differences.
 
 ```bash
 weave audit LOG_PATH [--format text|json] [--filter-decision allowed|denied|error]
-            [--fail-on-denied]
+            [--fail-on-denied] [--verify-chain]
 ```
 
 Validates and summarizes a JSONL audit log written by `weave-mcp --audit-log`
 (schema: `ts`, `transport`, `event`, `decision` ∈ `allowed|denied|error`,
 `duration_ms`, plus optional `session_id` / `tool` / `plan_hash` / `approved_by` /
-`violations`). Every non-empty line must be a valid event object; malformed,
-truncated, unknown-field, or invalid-`decision` lines exit **1** with the
-**1-based line number** and **never echo raw line contents**.
+`violations`, and optional hash-chain fields `seq` / `prev_hash` / `entry_hash`
+from `weave-mcp --audit-chain`). Every non-empty line must be a valid event
+object; malformed, truncated, unknown-field, or invalid-`decision` lines exit
+**1** with the **1-based line number** and **never echo raw line contents**.
 
 Fail-closed file safety (same spirit as `--approval-receipt`):
 
@@ -197,11 +198,15 @@ Flags:
 | `--format text\|json` | Default `text`. Unknown formats exit 1. `--json` is shorthand for `--format json`. |
 | `--filter-decision allowed\|denied\|error` | Optional; unknown values exit 1. Summary counters apply to the matching set; `total_events` stays unfiltered. |
 | `--fail-on-denied` | After successful validation, exit **2** when the matching set contains ≥1 `denied` event (same convention as `weave gate` policy denial); otherwise exit 0. |
+| `--verify-chain` | Verify the full SHA-256 hash chain (`seq` / `prev_hash` / `entry_hash`) across **every** JSONL line (independent of `--filter-decision`). Empty logs verify as an empty chain. Failures name the 1-based line and never echo raw contents. |
 
 Summary (text and JSON) includes total events (and filtered count when filtered),
 breakdown by `decision`, breakdown by `approved_by` (sorted by approver name),
 top denial `violations` (count desc, then reason asc), and first/last `ts`
-(`null` when the log is empty). Empty logs exit 0.
+(`null` when the log is empty). Empty logs exit 0. With `--verify-chain`, text
+reports `chain: verified (N entries, head sha256:...)` and JSON adds
+`chain_verified` / `chain_entries` / `chain_head` (omitted when the flag is not
+passed so existing JSON consumers stay compatible).
 
 ## Exit codes
 

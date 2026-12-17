@@ -1610,6 +1610,41 @@ fn write_sample_audit_log(path: &std::path::Path) {
     fs::write(path, lines.join("\n") + "\n").unwrap();
 }
 
+fn write_chained_audit_log(path: &std::path::Path) -> String {
+    use weave::{compute_audit_entry_hash, AUDIT_CHAIN_GENESIS_HASH};
+    let mut prev = AUDIT_CHAIN_GENESIS_HASH.to_string();
+    let mut out = String::new();
+    let specs = [
+        ("2024-01-15T12:00:00Z", "allowed", Some("alice")),
+        ("2024-01-15T12:00:01Z", "denied", None),
+        ("2024-01-15T12:00:02Z", "error", None),
+    ];
+    for (i, (ts, decision, approved)) in specs.iter().enumerate() {
+        let mut obj = serde_json::json!({
+            "ts": ts,
+            "transport": "stdio",
+            "event": "weave_run",
+            "decision": decision,
+            "duration_ms": 1,
+            "seq": i as u64 + 1,
+            "prev_hash": prev,
+        });
+        if let Some(a) = approved {
+            obj["approved_by"] = serde_json::json!(a);
+        }
+        if *decision == "denied" {
+            obj["violations"] = serde_json::json!(["forbid_writes"]);
+        }
+        let hash = compute_audit_entry_hash(obj.as_object().unwrap()).unwrap();
+        obj["entry_hash"] = serde_json::json!(hash);
+        out.push_str(&obj.to_string());
+        out.push('\n');
+        prev = hash;
+    }
+    fs::write(path, &out).unwrap();
+    prev
+}
+
 #[test]
 fn audit_summarizes_valid_jsonl_text_and_json() {
     let dir = temp_dir();
@@ -1875,4 +1910,113 @@ fn audit_rejects_malformed_invalid_oversized_and_special_files() {
     }
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_verify_chain_empty_valid_and_json_schema() {
+    let dir = temp_dir();
+    let empty = dir.join("empty.jsonl");
+    fs::write(&empty, "").unwrap();
+    let (code, stdout, stderr) = weave(&[
+        "audit",
+        empty.to_str().unwrap(),
+        "--verify-chain",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(parsed["chain_verified"], true);
+    assert_eq!(parsed["chain_entries"], 0);
+    assert_eq!(
+        parsed["chain_head"],
+        weave::AUDIT_CHAIN_GENESIS_HASH
+    );
+
+    let log = dir.join("chained.jsonl");
+    let head = write_chained_audit_log(&log);
+    let (code, stdout, stderr) = weave(&["audit", log.to_str().unwrap(), "--verify-chain"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("chain: verified (3 entries"), "{stdout}");
+    assert!(stdout.contains(&head), "{stdout}");
+
+    // Without --verify-chain, chain_* keys are omitted from JSON.
+    let (code, stdout, stderr) = weave(&["audit", log.to_str().unwrap(), "--format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(parsed.get("chain_verified").is_none(), "{stdout}");
+
+    // Unchained historical log fails --verify-chain.
+    let plain = dir.join("plain.jsonl");
+    write_sample_audit_log(&plain);
+    let (code, _stdout, stderr) =
+        weave(&["audit", plain.to_str().unwrap(), "--verify-chain"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("line 1"), "{stderr}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_verify_chain_tamper_and_filter_composition() {
+    let dir = temp_dir();
+    let log = dir.join("chained.jsonl");
+    let _ = write_chained_audit_log(&log);
+    let original = fs::read_to_string(&log).unwrap();
+
+    // Filter to error-only still verifies the full chain (including denied/allowed).
+    let (code, stdout, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--verify-chain",
+        "--filter-decision",
+        "error",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(parsed["chain_verified"], true);
+    assert_eq!(parsed["total_events"], 3);
+    assert_eq!(parsed["filtered_events"], 1);
+
+    // Delete the denied middle line (would be excluded by --filter-decision error)
+    // → chain must still fail.
+    let lines: Vec<&str> = original.lines().collect();
+    fs::write(&log, format!("{}\n{}\n", lines[0], lines[2])).unwrap();
+    let (code, stdout, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--verify-chain",
+        "--filter-decision",
+        "error",
+    ]);
+    assert_eq!(code, 1);
+    let blob = format!("{stdout}{stderr}");
+    assert!(blob.contains("line 2"), "{blob}");
+
+    // Field tamper zero-echo.
+    fs::write(&log, &original).unwrap();
+    let secret = "PLANTED-CLI-CHAIN-SECRET";
+    let mut planted = original.replace("\"alice\"", &format!("\"{secret}\""));
+    // Recompute would be needed for a valid chain; instead just break entry_hash
+    // by changing decision without updating hash.
+    planted = planted.replacen("\"allowed\"", "\"denied\"", 1);
+    fs::write(&log, planted).unwrap();
+    let (code, stdout, stderr) =
+        weave(&["audit", log.to_str().unwrap(), "--verify-chain"]);
+    assert_eq!(code, 1);
+    let blob = format!("{stdout}{stderr}");
+    assert!(blob.contains("line 1"), "{blob}");
+    assert!(!blob.contains(secret), "{blob}");
+    assert!(!blob.contains("denied"), "must not echo decision: {blob}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_help_mentions_verify_chain() {
+    let (code, stdout, stderr) = weave(&["--help"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("--verify-chain"), "{stdout}");
 }

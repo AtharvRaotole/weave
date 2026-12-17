@@ -128,6 +128,7 @@ fn config_from_args() -> Result<Mode, String> {
     let mut approval_secret_env = None::<String>;
     let mut audit_log_path = None::<String>;
     let mut audit_fail_closed = false;
+    let mut audit_chain = false;
     let mut receipt_max_ttl_secs = None::<u64>;
     let mut receipt_ledger_path = None::<String>;
     let mut http_bind = None::<String>;
@@ -158,6 +159,9 @@ fn config_from_args() -> Result<Mode, String> {
             }
             "--audit-fail-closed" => {
                 audit_fail_closed = true;
+            }
+            "--audit-chain" => {
+                audit_chain = true;
             }
             "--receipt-max-ttl-secs" => {
                 let raw = args
@@ -250,6 +254,7 @@ fn config_from_args() -> Result<Mode, String> {
             ("--receipt-ledger", receipt_ledger_path.is_some()),
             ("--approval-secret-env", approval_secret_env.is_some()),
             ("--audit-fail-closed", audit_fail_closed),
+            ("--audit-chain", audit_chain),
             ("--receipt-max-ttl-secs", receipt_max_ttl_secs.is_some()),
             ("--shutdown-grace-secs", shutdown_grace_set),
             ("--max-body-bytes", max_body_bytes != weave_mcp::http::DEFAULT_MAX_BODY_BYTES),
@@ -309,8 +314,12 @@ fn config_from_args() -> Result<Mode, String> {
         config = config.with_approval_secret(value.into_bytes());
         has_approval_secret = true;
     }
+    if audit_chain && audit_log_path.is_none() {
+        return Err("--audit-chain requires --audit-log".into());
+    }
     if let Some(path) = audit_log_path {
-        let log = weave_mcp::AuditLog::open(std::path::Path::new(&path))?;
+        let log =
+            weave_mcp::AuditLog::open_with_chain(std::path::Path::new(&path), audit_chain)?;
         config = config.with_audit_log(std::sync::Arc::new(log));
     } else if audit_fail_closed {
         return Err("--audit-fail-closed requires --audit-log".into());
@@ -410,6 +419,7 @@ fn print_help() {
     println!(
         "weave-mcp [--config tools.json] [--policy POLICY.json]\n\
          \x20         [--approval-secret-env VAR] [--audit-log PATH] [--audit-fail-closed]\n\
+         \x20         [--audit-chain]\n\
          \x20         [--receipt-max-ttl-secs SECS] [--receipt-ledger PATH]\n\
          \x20         [--http BIND] [--bearer-token TOKEN] [--auth-token-env VAR]\n\
          \x20         [--max-body-bytes N] [--allowed-origin ORIGIN]...\n\
@@ -429,6 +439,12 @@ fn print_help() {
          --audit-fail-closed\n\
                        Require --audit-log. Audit write/flush failures abort the\n\
                        request before any upstream tool call (stdio and --http).\n\
+         --audit-chain\n\
+                       Require --audit-log. Emit tamper-evident SHA-256 hash-chain\n\
+                       fields (seq/prev_hash/entry_hash) on every line. Existing\n\
+                       non-empty logs are fully verified at startup (fail closed\n\
+                       on tamper/truncation). File::lock + inode swap guard +\n\
+                       sync_data; verify with `weave audit --verify-chain`.\n\
          --receipt-max-ttl-secs SECS\n\
                        Require receipt expires_at within SECS of now (>= 1).\n\
                        Requires --approval-secret-env.\n\

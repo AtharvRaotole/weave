@@ -26,6 +26,7 @@ docker run --rm --read-only \
   --policy /config/policy.json \
   --audit-log /data/audit.jsonl \
   --audit-fail-closed \
+  --audit-chain \
   --receipt-ledger /data/receipts.jsonl \
   --receipt-max-ttl-secs 3600 \
   --metrics \
@@ -124,6 +125,7 @@ spec:
             - --audit-log
             - /data/audit.jsonl
             - --audit-fail-closed
+            - --audit-chain
             - --receipt-ledger
             - /data/receipts.jsonl
             - --receipt-max-ttl-secs
@@ -251,6 +253,7 @@ label values or metric text.
       non-loopback bind; never commit the token
 - [ ] `--policy` fail-closed at startup; treat missing/invalid policy as deploy failure
 - [ ] `--audit-log` on a durable volume **and** `--audit-fail-closed`
+      (optional `--audit-chain`; verify with `weave audit --verify-chain`)
 - [ ] `--approval-secret-env WEAVE_APPROVAL_SECRET` (HMAC); never pass the secret on argv
 - [ ] `--receipt-max-ttl-secs` sized to your approval workflow
 - [ ] `--receipt-ledger` on a durable volume (single-use digests; inode-swap fail-closed)

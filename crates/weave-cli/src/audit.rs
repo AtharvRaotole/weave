@@ -10,6 +10,9 @@ use std::io::Read;
 use std::path::Path;
 
 use serde_json::{json, Map, Value as Json};
+use weave::{
+    next_audit_seq, verify_audit_chain_value, AUDIT_CHAIN_GENESIS_HASH,
+};
 
 use crate::fsutil::{self, RegularFileError};
 
@@ -70,6 +73,12 @@ pub struct AuditSummary {
     pub last_timestamp: Option<String>,
     /// True when the matching (post-filter) set contains at least one denied event.
     pub has_denied: bool,
+    /// Set when `--verify-chain` was requested and the full raw sequence verified.
+    pub chain_verified: Option<bool>,
+    /// Head `entry_hash` when chain verified (genesis sentinel when empty).
+    pub chain_head: Option<String>,
+    /// Number of chained entries verified (equals total non-empty JSON objects).
+    pub chain_entries: Option<usize>,
 }
 
 /// Parse `--format text|json` for audit (rejects sarif and unknowns).
@@ -103,9 +112,23 @@ pub fn open_audit_file(path: &Path) -> Result<File, String> {
 ///
 /// On any malformed / invalid-schema / oversized line, returns `Err` naming the
 /// 1-based line number **without** echoing raw line contents.
+///
+/// When `verify_chain` is true, every JSON object line is checked against the
+/// full raw hash chain (`seq` / `prev_hash` / `entry_hash`) **before** any
+/// `--filter-decision` accounting — deleting a filtered-out line cannot bypass
+/// verification. Truncated trailing content (no final newline) fails closed.
 pub fn summarize_audit_log(
     path: &Path,
     filter: Option<DecisionFilter>,
+) -> Result<AuditSummary, String> {
+    summarize_audit_log_with_chain(path, filter, false)
+}
+
+/// Like [`summarize_audit_log`], with optional hash-chain verification.
+pub fn summarize_audit_log_with_chain(
+    path: &Path,
+    filter: Option<DecisionFilter>,
+    verify_chain: bool,
 ) -> Result<AuditSummary, String> {
     let mut file = open_audit_file(path)?;
     let mut summary = AuditSummary {
@@ -119,16 +142,24 @@ pub fn summarize_audit_log(
     };
 
     let mut line_no: usize = 0;
+    let mut expected_seq: u64 = 1;
+    let mut expected_prev = AUDIT_CHAIN_GENESIS_HASH.to_string();
+    let mut chain_entries: usize = 0;
+    let mut saw_content = false;
+    let mut last_byte_was_newline = true;
+
     loop {
         let next_line = line_no + 1;
         let line = read_line_bounded(&mut file, MAX_LINE_BYTES).map_err(|err| {
             // Oversized / IO — attribute to the line we were about to count (1-based).
             format!("audit log line {next_line}: {err}")
         })?;
-        let Some(raw) = line else {
+        let Some((raw, terminated)) = line else {
             break;
         };
         line_no = next_line;
+        saw_content = true;
+        last_byte_was_newline = terminated;
 
         // Strip optional trailing `\r` (CRLF).
         let mut bytes = raw;
@@ -155,6 +186,21 @@ pub fn summarize_audit_log(
         let event = parse_audit_event(&value).map_err(|msg| {
             format!("audit log line {line_no}: {msg}")
         })?;
+
+        // Chain verification always covers the full raw sequence (not filtered).
+        if verify_chain {
+            let entry_hash = verify_audit_chain_value(
+                line_no as u64,
+                &value,
+                expected_seq,
+                &expected_prev,
+            )
+            .map_err(|err| err.to_string())?;
+            expected_prev = entry_hash;
+            expected_seq = next_audit_seq(expected_seq, line_no as u64)
+                .map_err(|err| err.to_string())?;
+            chain_entries += 1;
+        }
 
         summary.total_events += 1;
         if summary.first_timestamp.is_none() {
@@ -191,6 +237,21 @@ pub fn summarize_audit_log(
         }
     }
 
+    if verify_chain {
+        if saw_content && !last_byte_was_newline {
+            return Err(format!(
+                "audit log line {line_no}: truncated line"
+            ));
+        }
+        summary.chain_verified = Some(true);
+        summary.chain_entries = Some(chain_entries);
+        summary.chain_head = Some(if chain_entries == 0 {
+            AUDIT_CHAIN_GENESIS_HASH.to_string()
+        } else {
+            expected_prev
+        });
+    }
+
     // When unfiltered, filtered_events == total_events.
     if filter.is_none() {
         summary.filtered_events = summary.total_events;
@@ -216,6 +277,10 @@ fn parse_audit_event(value: &Json) -> Result<AuditEvent, String> {
         "plan_hash",
         "approved_by",
         "violations",
+        // Optional hash-chain fields from `weave-mcp --audit-chain`.
+        "seq",
+        "prev_hash",
+        "entry_hash",
     ];
     for key in obj.keys() {
         if !KNOWN.contains(&key.as_str()) {
@@ -241,6 +306,10 @@ fn parse_audit_event(value: &Json) -> Result<AuditEvent, String> {
     let plan_hash = optional_string(obj, "plan_hash")?;
     let approved_by = optional_string(obj, "approved_by")?;
     let violations = optional_string_array(obj, "violations")?;
+    // Type-check optional chain fields when present (full chain check is separate).
+    let _seq = optional_u64(obj, "seq")?;
+    let _prev_hash = optional_string(obj, "prev_hash")?;
+    let _entry_hash = optional_string(obj, "entry_hash")?;
 
     // Transport must be one of the weave-mcp labels when present.
     if transport != "stdio" && transport != "http" {
@@ -283,6 +352,17 @@ fn require_u64(obj: &Map<String, Json>, key: &str) -> Result<u64, String> {
     }
 }
 
+fn optional_u64(obj: &Map<String, Json>, key: &str) -> Result<Option<u64>, String> {
+    match obj.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Number(n)) => n
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("missing or wrong-typed field `{key}`")),
+        Some(_) => Err(format!("missing or wrong-typed field `{key}`")),
+    }
+}
+
 fn optional_string_array(obj: &Map<String, Json>, key: &str) -> Result<Vec<String>, String> {
     match obj.get(key) {
         None | Some(Json::Null) => Ok(Vec::new()),
@@ -301,8 +381,14 @@ fn optional_string_array(obj: &Map<String, Json>, key: &str) -> Result<Vec<Strin
 }
 
 /// Read one line (without trailing `\n`), bounded to `max` bytes of content.
-/// Returns `Ok(None)` on EOF with no buffered bytes.
-fn read_line_bounded<R: Read>(reader: &mut R, max: usize) -> Result<Option<Vec<u8>>, String> {
+///
+/// Returns `Ok(None)` on EOF with no buffered bytes. On a successful read,
+/// the bool is `true` when the line was terminated by `\n`, and `false` when
+/// EOF ended a remnant without a newline (truncated trailing line).
+fn read_line_bounded<R: Read>(
+    reader: &mut R,
+    max: usize,
+) -> Result<Option<(Vec<u8>, bool)>, String> {
     let mut out = Vec::new();
     let mut one = [0u8; 1];
     loop {
@@ -311,10 +397,10 @@ fn read_line_bounded<R: Read>(reader: &mut R, max: usize) -> Result<Option<Vec<u
                 return if out.is_empty() {
                     Ok(None)
                 } else {
-                    Ok(Some(out))
+                    Ok(Some((out, false)))
                 };
             }
-            Ok(_) if one[0] == b'\n' => return Ok(Some(out)),
+            Ok(_) if one[0] == b'\n' => return Ok(Some((out, true))),
             Ok(_) => {
                 if out.len() >= max {
                     return Err(format!(
@@ -393,6 +479,20 @@ pub fn render_text(summary: &AuditSummary) -> String {
             out.push_str("last_timestamp: null\n");
         }
     }
+    if let (Some(true), Some(n), Some(head)) = (
+        summary.chain_verified,
+        summary.chain_entries,
+        summary.chain_head.as_deref(),
+    ) {
+        if n == 0 {
+            out.push_str("chain: verified (0 entries, empty)\n");
+        } else {
+            out.push_str(&format!(
+                "chain: verified ({n} entries, head {})\n",
+                escape_text_field(head)
+            ));
+        }
+    }
     out
 }
 
@@ -421,6 +521,13 @@ pub fn render_json(summary: &AuditSummary) -> Result<String, String> {
     });
     if let Some(filter) = summary.filter {
         body["filter_decision"] = json!(filter.as_str());
+    }
+    // Only include chain fields when --verify-chain was requested so existing
+    // JSON schema consumers are not broken by new required keys.
+    if let Some(verified) = summary.chain_verified {
+        body["chain_verified"] = json!(verified);
+        body["chain_entries"] = json!(summary.chain_entries);
+        body["chain_head"] = json!(summary.chain_head);
     }
     serde_json::to_string_pretty(&body).map_err(|err| err.to_string())
 }
@@ -697,5 +804,130 @@ mod tests {
         }
         let rc = unsafe { mkfifo(c_path.as_ptr(), 0o644) };
         assert_eq!(rc, 0, "mkfifo failed for {}", path.display());
+    }
+
+    fn chained_line(
+        seq: u64,
+        prev: &str,
+        ts: &str,
+        decision: &str,
+        approved_by: Option<&str>,
+    ) -> (String, String) {
+        let mut obj = json!({
+            "ts": ts,
+            "transport": "stdio",
+            "event": "weave_run",
+            "decision": decision,
+            "duration_ms": 1,
+            "seq": seq,
+            "prev_hash": prev,
+        });
+        if let Some(a) = approved_by {
+            obj["approved_by"] = json!(a);
+        }
+        let hash = weave::compute_audit_entry_hash(obj.as_object().unwrap()).unwrap();
+        obj["entry_hash"] = json!(hash);
+        (format!("{obj}\n"), hash)
+    }
+
+    #[test]
+    fn verify_chain_empty_and_valid() {
+        let path = temp_path("empty-chain.jsonl");
+        fs::write(&path, "").unwrap();
+        let summary = summarize_audit_log_with_chain(&path, None, true).unwrap();
+        assert_eq!(summary.total_events, 0);
+        assert_eq!(summary.chain_verified, Some(true));
+        assert_eq!(summary.chain_entries, Some(0));
+        assert_eq!(
+            summary.chain_head.as_deref(),
+            Some(AUDIT_CHAIN_GENESIS_HASH)
+        );
+        let text = render_text(&summary);
+        assert!(text.contains("chain: verified (0 entries, empty)"), "{text}");
+        let json = render_json(&summary).unwrap();
+        assert!(json.contains("\"chain_verified\": true"), "{json}");
+
+        let path = temp_path("ok-chain.jsonl");
+        let (l1, h1) = chained_line(1, AUDIT_CHAIN_GENESIS_HASH, "2024-01-15T12:00:00Z", "allowed", Some("alice"));
+        let (l2, h2) = chained_line(2, &h1, "2024-01-15T12:00:01Z", "denied", None);
+        fs::write(&path, format!("{l1}{l2}")).unwrap();
+        let summary = summarize_audit_log_with_chain(&path, None, true).unwrap();
+        assert_eq!(summary.total_events, 2);
+        assert_eq!(summary.chain_verified, Some(true));
+        assert_eq!(summary.chain_head.as_deref(), Some(h2.as_str()));
+        assert!(render_text(&summary).contains("chain: verified (2 entries"));
+    }
+
+    #[test]
+    fn verify_chain_detects_tamper_delete_reorder_unchained() {
+        let secret = "PLANTED-CHAIN-SECRET-4242";
+        let path = temp_path("tamper.jsonl");
+        let (l1, h1) = chained_line(1, AUDIT_CHAIN_GENESIS_HASH, "2024-01-15T12:00:00Z", "denied", None);
+        let (l2, h2) = chained_line(2, &h1, "2024-01-15T12:00:01Z", "allowed", Some(secret));
+        let (l3, _) = chained_line(3, &h2, "2024-01-15T12:00:02Z", "error", None);
+        fs::write(&path, format!("{l1}{l2}{l3}")).unwrap();
+
+        // Field tamper on line 2.
+        let mut text = fs::read_to_string(&path).unwrap();
+        text = text.replacen("\"allowed\"", "\"denied\"", 1);
+        fs::write(&path, &text).unwrap();
+        let err = summarize_audit_log_with_chain(&path, None, true).unwrap_err();
+        assert!(err.contains("line 2"), "{err}");
+        assert!(err.contains("entry_hash") || err.contains("mismatch"), "{err}");
+        assert!(!err.contains(secret), "must not echo secret: {err}");
+
+        // Restore, then delete middle line (would be excluded by filter-decision=error).
+        fs::write(&path, format!("{l1}{l2}{l3}")).unwrap();
+        fs::write(&path, format!("{l1}{l3}")).unwrap();
+        let err = summarize_audit_log_with_chain(
+            &path,
+            Some(DecisionFilter::Error),
+            true,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("line 2")
+                && (err.contains("seq") || err.contains("prev_hash") || err.contains("mismatch")),
+            "{err}"
+        );
+
+        // Reorder.
+        fs::write(&path, format!("{l2}{l1}")).unwrap();
+        let err = summarize_audit_log_with_chain(&path, None, true).unwrap_err();
+        assert!(err.contains("line 1"), "{err}");
+
+        // Unchained append.
+        fs::write(
+            &path,
+            format!(
+                "{l1}{l2}{}",
+                sample_line("2024-01-15T12:00:09Z", "allowed", None, &[])
+            ),
+        )
+        .unwrap();
+        let err = summarize_audit_log_with_chain(&path, None, true).unwrap_err();
+        assert!(
+            err.contains("line 3")
+                && (err.contains("seq") || err.contains("missing") || err.contains("prev_hash")),
+            "{err}"
+        );
+
+        // Without --verify-chain, chain fields are accepted and JSON omits chain_*.
+        fs::write(&path, format!("{l1}{l2}")).unwrap();
+        let summary = summarize_audit_log(&path, None).unwrap();
+        assert_eq!(summary.total_events, 2);
+        assert!(summary.chain_verified.is_none());
+        let json = render_json(&summary).unwrap();
+        assert!(!json.contains("chain_verified"), "{json}");
+    }
+
+    #[test]
+    fn verify_chain_rejects_truncated_trailing_line() {
+        let path = temp_path("trunc.jsonl");
+        let (l1, _) = chained_line(1, AUDIT_CHAIN_GENESIS_HASH, "2024-01-15T12:00:00Z", "allowed", None);
+        let truncated = l1.trim_end_matches('\n');
+        fs::write(&path, truncated).unwrap();
+        let err = summarize_audit_log_with_chain(&path, None, true).unwrap_err();
+        assert!(err.contains("truncated") || err.contains("line 1"), "{err}");
     }
 }
