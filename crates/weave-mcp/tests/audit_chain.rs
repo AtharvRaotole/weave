@@ -155,6 +155,64 @@ fn audit_chain_requires_audit_log_flag() {
 }
 
 #[test]
+fn audit_chain_two_loggers_concurrent_strict_seq() {
+    // Two independent AuditLog handles (= two processes) on one chained file.
+    let dir = tmp_dir("two-loggers");
+    let audit_path = dir.join("audit.jsonl");
+    let a = Arc::new(AuditLog::open_with_chain(&audit_path, true).unwrap());
+    let b = Arc::new(AuditLog::open_with_chain(&audit_path, true).unwrap());
+    let mut handles = Vec::new();
+    for log in [a, b] {
+        for i in 0..10 {
+            let log = Arc::clone(&log);
+            handles.push(std::thread::spawn(move || {
+                log.write(&weave_mcp::AuditEvent {
+                    transport: weave_mcp::Transport::Http,
+                    session_id: Some(format!("c-{i}")),
+                    event: "weave_run",
+                    tool: None,
+                    plan_hash: None,
+                    decision: weave_mcp::AuditDecision::Allowed,
+                    approved_by: None,
+                    violations: Vec::new(),
+                    duration_ms: 1,
+                })
+            }));
+        }
+    }
+    for h in handles {
+        h.join().unwrap().expect("write");
+    }
+    let head = verify_chain_file(&audit_path).expect("multi-handle chain");
+    assert!(head.starts_with("sha256:"));
+    let text = fs::read_to_string(&audit_path).unwrap();
+    let seqs: Vec<u64> = text
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let v: Json = serde_json::from_str(l).unwrap();
+            v["seq"].as_u64().unwrap()
+        })
+        .collect();
+    assert_eq!(seqs.len(), 20);
+    assert_eq!(seqs, (1..=20).collect::<Vec<_>>());
+    if weave_bin().is_file() {
+        let (code, stdout, stderr) = weave_audit(&[
+            "audit",
+            audit_path.to_str().unwrap(),
+            "--verify-chain",
+            "--format",
+            "json",
+        ]);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        let parsed: Json = serde_json::from_str(&stdout).unwrap();
+        assert_eq!(parsed["chain_verified"], true);
+        assert_eq!(parsed["chain_entries"], 20);
+    }
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn audit_chain_stdio_restart_boundary_verifies() {
     let dir = tmp_dir("restart");
     let audit_path = dir.join("audit.jsonl");

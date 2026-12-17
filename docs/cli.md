@@ -206,7 +206,9 @@ top denial `violations` (count desc, then reason asc), and first/last `ts`
 (`null` when the log is empty). Empty logs exit 0. With `--verify-chain`, text
 reports `chain: verified (N entries, head sha256:...)` and JSON adds
 `chain_verified` / `chain_entries` / `chain_head` (omitted when the flag is not
-passed so existing JSON consumers stay compatible).
+passed so existing JSON consumers stay compatible). `--verify-chain` detects
+in-log edits, deletions, and reordering; operators should record/anchor the
+latest `chain_head` externally to detect silent tail truncation.
 
 ## Exit codes
 

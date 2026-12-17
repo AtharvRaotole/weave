@@ -6,11 +6,12 @@
 //! Optional `--audit-chain` mode adds a tamper-evident SHA-256 hash chain
 //! (`seq` / `prev_hash` / `entry_hash`) using the shared primitives in
 //! `weave::governance`. Chain updates use the same Mutex + `File::lock` +
-//! `(st_dev, st_ino)` swap guard + `flush`/`sync_data` discipline as the
-//! receipt ledger.
+//! `(st_dev, st_ino)` swap guard + under-lock offset refresh + `flush` /
+//! `sync_data` discipline as the receipt ledger, so two processes sharing one
+//! `--audit-log` never fork or duplicate `seq`.
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -85,6 +86,11 @@ struct AuditInner {
     next_seq: u64,
     /// Previous entry hash (or genesis) when chain mode is enabled.
     prev_hash: String,
+    /// Byte length of the file last known to be fully verified / durably written.
+    /// Catch-up and truncation detection compare against live `metadata().len()`.
+    last_known_len: u64,
+    /// Physical lines (including empties) verified through `last_known_len`.
+    physical_line_count: u64,
 }
 
 /// Mutex-serialized append-only JSONL writer.
@@ -100,6 +106,8 @@ impl std::fmt::Debug for AuditInner {
         f.debug_struct("AuditInner")
             .field("next_seq", &self.next_seq)
             .field("prev_hash", &self.prev_hash)
+            .field("last_known_len", &self.last_known_len)
+            .field("physical_line_count", &self.physical_line_count)
             .finish_non_exhaustive()
     }
 }
@@ -162,13 +170,15 @@ impl AuditLog {
             file,
             next_seq: 1,
             prev_hash: AUDIT_CHAIN_GENESIS_HASH.to_string(),
+            last_known_len: 0,
+            physical_line_count: 0,
         };
 
         if chain {
             inner.file.lock().map_err(|err| {
                 format!("--audit-log `{}`: lock failed: {err}", path.display())
             })?;
-            let load = resume_chain_locked(&mut inner, path);
+            let load = refresh_chain_locked(&mut inner, path);
             let _ = inner.file.unlock();
             load?;
         }
@@ -191,8 +201,11 @@ impl AuditLog {
     /// Append one JSON line and flush. Never logs secrets/signatures/args.
     ///
     /// When chain mode is enabled: exclusive file lock, inode swap guard,
-    /// `flush` + `sync_data`, and in-memory `(seq, prev_hash)` advance only
-    /// after a successful durable write.
+    /// under-lock catch-up of any bytes written by other handles since
+    /// `last_known_len`, then `flush` + `sync_data`. In-memory
+    /// `(seq, prev_hash, last_known_len)` advance only after a successful
+    /// durable write — so a failed `sync_data` after `write_all` is healed on
+    /// the next write via catch-up rather than duplicating `seq`.
     pub fn write(&self, event: &AuditEvent) -> Result<(), String> {
         let mut inner = self
             .inner
@@ -222,8 +235,10 @@ impl AuditLog {
                 .map_err(|err| format!("audit chain canonicalize: {err}"))?;
             obj.insert("entry_hash".into(), Json::String(entry_hash.clone()));
 
-            let mut text = serde_json::to_string(&Json::Object(obj)).map_err(|err| err.to_string())?;
+            let mut text =
+                serde_json::to_string(&Json::Object(obj)).map_err(|err| err.to_string())?;
             text.push('\n');
+            let written = text.len() as u64;
 
             inner
                 .file
@@ -239,10 +254,18 @@ impl AuditLog {
                 .map_err(|err| format!("audit log sync: {err}"))?;
 
             // Advance ONLY after durable write succeeds.
-            let line_no = inner.next_seq; // best-effort for overflow message
-            inner.next_seq = next_audit_seq(inner.next_seq, line_no)
-                .map_err(|err| err.to_string())?;
+            let line_no = inner.next_seq;
+            inner.next_seq =
+                next_audit_seq(inner.next_seq, line_no).map_err(|err| err.to_string())?;
             inner.prev_hash = entry_hash;
+            inner.last_known_len = inner
+                .last_known_len
+                .checked_add(written)
+                .ok_or_else(|| "audit log length overflow".to_string())?;
+            inner.physical_line_count = inner
+                .physical_line_count
+                .checked_add(1)
+                .ok_or_else(|| "audit log line count overflow".to_string())?;
             Ok(())
         })
     }
@@ -290,6 +313,7 @@ fn with_file_lock<T>(
         .map_err(|err| format!("audit log lock failed: {err}"))?;
     let result = (|| {
         ensure_same_inode(inner, path)?;
+        refresh_chain_locked(inner, path)?;
         body(inner)
     })();
     let unlock = inner.file.unlock();
@@ -348,38 +372,63 @@ fn reject_non_regular_audit_path(path: &Path) -> Result<(), String> {
     }
 }
 
-/// Stream-verify every existing line and set resume `(next_seq, prev_hash)`.
-fn resume_chain_locked(inner: &mut AuditInner, path: &Path) -> Result<(), String> {
+/// Ingest and verify any bytes from `last_known_len` to EOF under the file lock.
+///
+/// Fail closed on external truncation (`current_len < last_known_len`), a
+/// truncated trailing line (no final `\n`), oversized lines, or any chain
+/// mismatch. On success advances `(next_seq, prev_hash, last_known_len,
+/// physical_line_count)`.
+fn refresh_chain_locked(inner: &mut AuditInner, path: &Path) -> Result<(), String> {
     let end = inner
         .file
         .seek(SeekFrom::End(0))
         .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
-    if end == 0 {
-        inner.next_seq = 1;
-        inner.prev_hash = AUDIT_CHAIN_GENESIS_HASH.to_string();
+    if end < inner.last_known_len {
+        return Err(format!(
+            "--audit-log `{}` shrank unexpectedly (corrupt or truncated)",
+            path.display()
+        ));
+    }
+    if end == inner.last_known_len {
         return Ok(());
     }
 
     inner
         .file
-        .seek(SeekFrom::Start(0))
+        .seek(SeekFrom::Start(inner.last_known_len))
         .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
 
-    let mut expected_seq: u64 = 1;
-    let mut expected_prev = AUDIT_CHAIN_GENESIS_HASH.to_string();
-    let mut line_no: u64 = 0;
-    let mut saw_bytes = false;
+    let span = end - inner.last_known_len;
+    let mut limited = (&mut inner.file).take(span);
+    let mut reader = BufReader::with_capacity(64 * 1024, &mut limited);
+
+    let mut expected_seq = inner.next_seq;
+    let mut expected_prev = inner.prev_hash.clone();
+    let mut line_no = inner.physical_line_count;
+    let mut consumed: u64 = 0;
 
     loop {
         let next_line = line_no + 1;
-        let line = read_line_bounded(&mut inner.file, MAX_AUDIT_LINE_BYTES).map_err(|err| {
-            format!("--audit-log `{}` line {next_line}: {err}", path.display())
-        })?;
-        let Some(raw) = line else {
-            break;
-        };
+        let (raw, terminated) =
+            match read_line_bounded_buf(&mut reader, MAX_AUDIT_LINE_BYTES).map_err(|err| {
+                format!("--audit-log `{}` line {next_line}: {err}", path.display())
+            })? {
+                None => break,
+                Some(pair) => pair,
+            };
+        // Include the trailing `\n` in consumed when present.
+        let line_bytes = raw.len() as u64 + u64::from(terminated);
+        consumed = consumed
+            .checked_add(line_bytes)
+            .ok_or_else(|| format!("--audit-log `{}`: length overflow", path.display()))?;
         line_no = next_line;
-        saw_bytes = true;
+
+        if !terminated {
+            return Err(format!(
+                "--audit-log `{}` has a truncated line",
+                path.display()
+            ));
+        }
 
         let mut bytes = raw;
         if bytes.last() == Some(&b'\r') {
@@ -409,68 +458,68 @@ fn resume_chain_locked(inner: &mut AuditInner, path: &Path) -> Result<(), String
             .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
     }
 
-    // Truncated trailing line (file ends mid-line without `\n`) fails closed.
-    // `read_line_bounded` returns the remnant on EOF; detect via seek position
-    // vs reading a non-terminated final chunk: if the file is non-empty and the
-    // last byte is not `\n`, reject.
-    if saw_bytes {
+    if consumed != span {
+        // Region ended mid-line without a final newline (Take exhausted).
+        return Err(format!(
+            "--audit-log `{}` has a truncated line",
+            path.display()
+        ));
+    }
+    // Defensive: non-empty catch-up regions must end with `\n`.
+    if span > 0 {
+        let mut last = [0u8; 1];
         inner
             .file
-            .seek(SeekFrom::End(0))
+            .seek(SeekFrom::Start(end - 1))
             .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
-        // Re-check last byte.
-        if end > 0 {
-            let mut last = [0u8; 1];
-            inner
-                .file
-                .seek(SeekFrom::Start(end - 1))
-                .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
-            inner
-                .file
-                .read_exact(&mut last)
-                .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
-            if last[0] != b'\n' {
-                return Err(format!(
-                    "--audit-log `{}` has a truncated line",
-                    path.display()
-                ));
-            }
+        inner
+            .file
+            .read_exact(&mut last)
+            .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
+        if last[0] != b'\n' {
+            return Err(format!(
+                "--audit-log `{}` has a truncated line",
+                path.display()
+            ));
         }
     }
 
     inner.next_seq = expected_seq;
     inner.prev_hash = expected_prev;
-    // Leave file position at EOF for append (OpenOptions append ignores seek,
-    // but keep offset consistent).
+    inner.last_known_len = end;
+    inner.physical_line_count = line_no;
     let _ = inner.file.seek(SeekFrom::End(0));
     Ok(())
 }
 
-/// Read one line (without trailing `\n`), bounded to `max` bytes of content.
-fn read_line_bounded<R: Read>(reader: &mut R, max: usize) -> Result<Option<Vec<u8>>, String> {
-    let mut out = Vec::new();
-    let mut one = [0u8; 1];
-    loop {
-        match reader.read(&mut one) {
-            Ok(0) => {
-                return if out.is_empty() {
-                    Ok(None)
-                } else {
-                    // Remnant without newline — treat as a line for the caller;
-                    // resume_chain_locked also checks the final byte.
-                    Ok(Some(out))
-                };
-            }
-            Ok(_) if one[0] == b'\n' => return Ok(Some(out)),
-            Ok(_) => {
-                if out.len() >= max {
-                    return Err(format!("line exceeds {max} byte limit"));
-                }
-                out.push(one[0]);
-            }
-            Err(err) => return Err(format!("read error: {err}")),
-        }
+/// Read one line via buffered IO, capped at `max` content bytes (excluding `\n`).
+///
+/// Returns `Ok(None)` on EOF with no buffered bytes. The bool is `true` when
+/// the line was newline-terminated.
+fn read_line_bounded_buf<R: BufRead>(
+    reader: &mut R,
+    max: usize,
+) -> Result<Option<(Vec<u8>, bool)>, String> {
+    let mut capped = reader.take(max as u64 + 1);
+    let mut buf = Vec::new();
+    let n = capped
+        .read_until(b'\n', &mut buf)
+        .map_err(|err| format!("read error: {err}"))?;
+    if n == 0 {
+        return Ok(None);
     }
+    let terminated = buf.last() == Some(&b'\n');
+    if terminated {
+        buf.pop();
+    }
+    // `take(max+1)`: more than `max` content bytes without a newline → oversized.
+    if !terminated && buf.len() > max {
+        return Err(format!("line exceeds {max} byte limit"));
+    }
+    if terminated && buf.len() > max {
+        return Err(format!("line exceeds {max} byte limit"));
+    }
+    Ok(Some((buf, terminated)))
 }
 
 fn rfc3339_now() -> String {
@@ -506,6 +555,8 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 mod tests {
     use super::*;
     use std::fs;
+    use std::sync::Arc;
+    use std::thread;
 
     fn tmp(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -532,6 +583,31 @@ mod tests {
             violations: Vec::new(),
             duration_ms: 12,
         }
+    }
+
+    fn verify_file_chain(path: &Path) -> Result<usize, String> {
+        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let mut expected_seq = 1u64;
+        let mut expected_prev = AUDIT_CHAIN_GENESIS_HASH.to_string();
+        let mut n = 0usize;
+        for (idx, line) in text.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let value: Json = serde_json::from_str(line).map_err(|_| "malformed JSON".to_string())?;
+            let hash = verify_audit_chain_value(
+                (idx + 1) as u64,
+                &value,
+                expected_seq,
+                &expected_prev,
+            )
+            .map_err(|e| e.to_string())?;
+            expected_prev = hash;
+            expected_seq = next_audit_seq(expected_seq, (idx + 1) as u64)
+                .map_err(|e| e.to_string())?;
+            n += 1;
+        }
+        Ok(n)
     }
 
     #[test]
@@ -620,6 +696,108 @@ mod tests {
             err.contains("truncated") || err.contains("malformed"),
             "{err}"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chain_cross_handle_concurrent_writes_verify() {
+        let dir = tmp("cross-handle");
+        let path = dir.join("audit.jsonl");
+        let a = Arc::new(AuditLog::open_with_chain(&path, true).unwrap());
+        let b = Arc::new(AuditLog::open_with_chain(&path, true).unwrap());
+
+        let mut handles = Vec::new();
+        for (i, log) in [a, b].into_iter().enumerate() {
+            for j in 0..8 {
+                let log = Arc::clone(&log);
+                handles.push(thread::spawn(move || {
+                    log.write(&AuditEvent {
+                        transport: Transport::Http,
+                        session_id: Some(format!("s-{i}-{j}")),
+                        event: "weave_run",
+                        tool: None,
+                        plan_hash: None,
+                        decision: AuditDecision::Allowed,
+                        approved_by: None,
+                        violations: Vec::new(),
+                        duration_ms: 1,
+                    })
+                }));
+            }
+        }
+        for h in handles {
+            h.join().unwrap().expect("chained write");
+        }
+
+        let n = verify_file_chain(&path).expect("chain must verify");
+        assert_eq!(n, 16);
+        let text = fs::read_to_string(&path).unwrap();
+        let seqs: Vec<u64> = text
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let v: Json = serde_json::from_str(l).unwrap();
+                v["seq"].as_u64().unwrap()
+            })
+            .collect();
+        let mut sorted = seqs.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (1..=16).collect::<Vec<_>>());
+        assert_eq!(
+            seqs, sorted,
+            "seq must be assigned under the lock in order of durable append"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chain_external_truncation_fails_closed() {
+        let dir = tmp("ext-trunc");
+        let path = dir.join("audit.jsonl");
+        let log = AuditLog::open_with_chain(&path, true).unwrap();
+        log.write(&sample_event(AuditDecision::Allowed)).unwrap();
+        log.write(&sample_event(AuditDecision::Denied)).unwrap();
+
+        // Externally truncate after durable writes — next write must fail closed.
+        let meta_len = fs::metadata(&path).unwrap().len();
+        assert!(meta_len > 0);
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(0)
+            .unwrap();
+
+        let err = log.write(&sample_event(AuditDecision::Error)).unwrap_err();
+        assert!(
+            err.contains("shrank") || err.contains("truncated"),
+            "{err}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chain_catchup_heals_after_unsynced_peer_write() {
+        // Two handles: A writes+syncs, B's next write must catch up under lock
+        // and continue the chain (never reuse seq).
+        let dir = tmp("catchup");
+        let path = dir.join("audit.jsonl");
+        let a = AuditLog::open_with_chain(&path, true).unwrap();
+        let b = AuditLog::open_with_chain(&path, true).unwrap();
+        a.write(&sample_event(AuditDecision::Allowed)).unwrap();
+        b.write(&sample_event(AuditDecision::Denied)).unwrap();
+        a.write(&sample_event(AuditDecision::Error)).unwrap();
+        assert_eq!(verify_file_chain(&path).unwrap(), 3);
+        let text = fs::read_to_string(&path).unwrap();
+        let seqs: Vec<u64> = text
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let v: Json = serde_json::from_str(l).unwrap();
+                v["seq"].as_u64().unwrap()
+            })
+            .collect();
+        assert_eq!(seqs, vec![1, 2, 3]);
         let _ = fs::remove_dir_all(dir);
     }
 

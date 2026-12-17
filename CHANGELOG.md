@@ -8,12 +8,15 @@
     + SHA-256 so `weave-mcp` and `weave audit` compute identical digests.
   - `weave-mcp --audit-chain` (requires `--audit-log`): emit `seq` /
     `prev_hash` / `entry_hash` on every JSONL line; fully verify existing logs
-    at startup (fail closed); `File::lock` + inode swap guard + `sync_data`;
-    in-memory chain state advances only after durable write. Without the flag,
-    the historical audit format is unchanged.
+    at startup (fail closed); `File::lock` + inode swap guard + under-lock
+    offset catch-up (`last_known_len`) + `sync_data`; in-memory chain state
+    advances only after durable write so multi-process shares and failed syncs
+    never duplicate `seq`. Without the flag, the historical audit format is
+    unchanged.
   - `weave audit --verify-chain`: stream-verify the full raw hash chain
     (independent of `--filter-decision`); text/JSON report chain status;
     empty logs verify cleanly; failures name the 1-based line with zero-echo.
+    Anchor `chain_head` externally to detect silent tail truncation.
   - Docs: [cli.md](docs/cli.md) / `cli.html`, [mcp-http.md](docs/mcp-http.md),
     [deployment.md](docs/deployment.md).
 
