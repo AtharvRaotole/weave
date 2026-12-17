@@ -6,7 +6,10 @@
   `weave.run` / `weave.govern` / `weave.tool` spans with plan, policy, approval,
   receipt and ledger attributes. Zero mandatory dependency (`opentelemetry-api`
   via the `otel` extra); privacy-first by default (no raw args, returns, secrets
-  or host exception messages). See [observability](docs/observability.md).
+  or host exception messages). Spans start with `record_exception=False` /
+  `set_status_on_exception=False`, and `weave.tool` spans attach to the captured
+  `weave.run` context across Rust worker threads. See [observability](docs/observability.md).
+
 - Pre-execution governance (PR #99): plan-level `policy=` (Rule / OPA / Cedar),
   HMAC `receipt_secret=` approval receipts, and crash-safe `write_ledger=`
   (`MemoryWriteLedger` / `SqliteWriteLedger`) with `run_id=` retry scope and

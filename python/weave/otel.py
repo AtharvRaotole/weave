@@ -9,12 +9,20 @@ values, secrets, ``receipt_secret``, or host exception messages. On error only
 the exception **type name** is recorded (matching Weave's redaction model).
 Pass ``record_args=True`` to attach a redacted argument summary; secrets are
 still never recorded.
+
+The real OpenTelemetry SDK defaults ``record_exception=True`` and
+``set_status_on_exception=True`` on ``start_as_current_span``. Weave always
+disables both so a re-raised host exception cannot attach ``exception.message``
+or a stacktrace to the span. Host tools also run on worker threads that do not
+inherit ``contextvars``; ``RunTracing`` therefore captures the ``weave.run``
+context and passes it explicitly when starting ``weave.tool`` spans.
 """
 
 from __future__ import annotations
 
 import contextvars
 import functools
+import inspect
 from contextlib import contextmanager, nullcontext
 from typing import Any, Callable, Iterator, Mapping
 
@@ -31,6 +39,12 @@ __all__ = [
 # the tool span can set ``weave.ledger.status`` without coupling to OTEL.
 ledger_status_var: contextvars.ContextVar[str] = contextvars.ContextVar(
     "weave_ledger_status", default="none"
+)
+
+# Captured on the run thread while ``weave.run`` is active; tool wrappers on
+# Rust worker threads attach child spans to this context explicitly.
+_run_context_var: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
+    "weave_otel_run_context", default=None
 )
 
 
@@ -110,6 +124,49 @@ def _args_summary(args: tuple, kwargs: dict) -> str:
     return f"args={len(args)};kwargs={keys}"
 
 
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    """True when ``fn`` takes ``name`` or ``**kwargs`` (custom tracers may omit OTEL kwargs)."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return True  # bound C / opaque callables: try the kwarg and fall back
+    if name in params:
+        return True
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _span_context(span: Any) -> Any | None:
+    """Parent token for child spans: OTEL ``Context`` for real spans, else the span.
+
+    Real SDK spans are wrapped with ``set_span_in_context`` so
+    ``start_as_current_span(..., context=...)`` links the child. Custom /
+    in-memory test spans (no valid ``get_span_context``) are returned as-is:
+    ``set_span_in_context`` does not round-trip them through
+    ``get_current_span`` (it yields an invalid ``NonRecordingSpan``), which
+    would orphan ``weave.tool`` spans on worker threads that do not inherit
+    ``contextvars``.
+    """
+    try:
+        from opentelemetry import context as otel_context  # type: ignore
+        from opentelemetry import trace as otel_trace  # type: ignore
+    except ImportError:
+        return span
+
+    get_sc = getattr(span, "get_span_context", None)
+    if not callable(get_sc):
+        return span
+    try:
+        sc = get_sc()
+        if sc is None or not getattr(sc, "is_valid", False):
+            return span
+    except Exception:  # noqa: BLE001
+        return span
+    try:
+        return otel_trace.set_span_in_context(span, otel_context.get_current())
+    except Exception:  # noqa: BLE001
+        return span
+
+
 class RunTracing:
     """Per-``WeaveTool`` tracing helper. Disabled instances are cheap no-ops."""
 
@@ -117,6 +174,8 @@ class RunTracing:
         self.tracer = tracer
         self.record_args = bool(record_args)
         self.enabled = tracer is not None
+        # Snapshot of the active weave.run context for cross-thread tool spans.
+        self._run_context: Any | None = None
 
     @classmethod
     def resolve(
@@ -128,22 +187,70 @@ class RunTracing:
     ) -> RunTracing:
         return cls(resolve_tracer(otel=otel, tracer=tracer), record_args=record_args)
 
-    def _start(self, name: str, attributes: Mapping[str, Any] | None = None):
+    def _start(
+        self,
+        name: str,
+        attributes: Mapping[str, Any] | None = None,
+        *,
+        context: Any | None = None,
+    ):
         if not self.enabled:
             return nullcontext(NoOpSpan())
         attrs = {k: _safe_attr(v) for k, v in (attributes or {}).items() if v is not None}
-        return self.tracer.start_as_current_span(name, attributes=attrs or None)
+        # Privacy: never let the SDK attach exception.message / stacktrace on re-raise.
+        kwargs: dict[str, Any] = {
+            "attributes": attrs or None,
+            "record_exception": False,
+            "set_status_on_exception": False,
+        }
+        if context is not None:
+            kwargs["context"] = context
+        return self._call_start(name, kwargs)
+
+    def _call_start(self, name: str, kwargs: dict[str, Any]):
+        """Invoke ``start_as_current_span``, dropping unsupported kwargs for custom tracers."""
+        start = self.tracer.start_as_current_span
+        filtered = dict(kwargs)
+        for key in ("record_exception", "set_status_on_exception", "context", "attributes"):
+            if key in filtered and not _accepts_kwarg(start, key):
+                # Still try once; opaque callables report True above. If TypeError,
+                # peel kwargs until the call succeeds.
+                pass
+        try:
+            return start(name, **filtered)
+        except TypeError:
+            # Custom / minimal tracers may reject unknown keyword arguments.
+            for key in ("record_exception", "set_status_on_exception", "context", "attributes"):
+                if key not in filtered:
+                    continue
+                retry = dict(filtered)
+                retry.pop(key, None)
+                try:
+                    return start(name, **retry)
+                except TypeError:
+                    filtered = retry
+            return start(name)
 
     @contextmanager
     def run_span(self) -> Iterator[Any]:
         """Root ``weave.run`` span for one script execution."""
         with self._start("weave.run") as span:
-            yield span
+            previous = self._run_context
+            captured = _span_context(span)
+            self._run_context = captured
+            token = _run_context_var.set(captured)
+            try:
+                yield span
+            finally:
+                _run_context_var.reset(token)
+                self._run_context = previous
 
     @contextmanager
     def govern_span(self) -> Iterator[Any]:
         """Child ``weave.govern`` span covering policy, approval, and receipts."""
-        with self._start("weave.govern") as span:
+        # Govern runs on the same thread as weave.run, so ambient context is enough;
+        # still pass the captured run context when present for consistency.
+        with self._start("weave.govern", context=self._run_context) as span:
             yield span
 
     def wrap_tool(self, func: Callable) -> Callable:
@@ -165,7 +272,12 @@ class RunTracing:
             }
             if tracing.record_args:
                 attributes["weave.tool.args_summary"] = _args_summary(args, kwargs)
-            with tracing._start("weave.tool", attributes=attributes) as span:
+            # Prefer the instance snapshot (set on the run thread); fall back to
+            # the contextvar for same-thread callers / nested tooling.
+            parent_ctx = tracing._run_context
+            if parent_ctx is None:
+                parent_ctx = _run_context_var.get()
+            with tracing._start("weave.tool", attributes=attributes, context=parent_ctx) as span:
                 try:
                     value = func(*args, **kwargs)
                 except Exception as exc:

@@ -1,7 +1,17 @@
-"""OpenTelemetry tracing for WeaveTool. Offline; no opentelemetry package required."""
+"""OpenTelemetry tracing for WeaveTool. Offline; no opentelemetry package required.
+
+``FakeTracer`` mirrors the real SDK defaults (``record_exception=True``,
+``set_status_on_exception=True``) and uses ``contextvars`` for the current span
+so cross-thread tool calls do not accidentally inherit a parent. That catches
+privacy and hierarchy regressions without installing ``opentelemetry-sdk``.
+A separate test exercises the real SDK when it is available.
+"""
 
 from __future__ import annotations
 
+import contextvars
+import traceback
+import uuid
 from contextlib import contextmanager
 from typing import Any
 
@@ -38,23 +48,55 @@ def boom(msg: str = PLANTED_MSG) -> str:
     raise RuntimeError(msg)
 
 
+@weave.declare(effect="read", arity=1)
+def get_a(item_id: str) -> dict:
+    CALLS.append(("get_a", item_id))
+    return {"id": item_id}
+
+
+@weave.declare(effect="read", arity=1)
+def get_b(item_id: str) -> dict:
+    CALLS.append(("get_b", item_id))
+    return {"id": item_id}
+
+
 @pytest.fixture(autouse=True)
 def _reset():
     CALLS.clear()
 
 
-# ---- lightweight in-memory tracer (no opentelemetry dependency) ------------
+# ---- FakeTracer: mirrors real OTEL defaults + contextvars ------------------
+
+
+_fake_current: contextvars.ContextVar[FakeSpan | None] = contextvars.ContextVar(
+    "fake_otel_current", default=None
+)
 
 
 class FakeSpan:
-    def __init__(self, name: str, parent: FakeSpan | None, tracer: FakeTracer):
+    def __init__(
+        self,
+        name: str,
+        parent: FakeSpan | None,
+        tracer: FakeTracer,
+        *,
+        trace_id: str,
+        span_id: str,
+    ):
         self.name = name
         self.parent = parent
         self.tracer = tracer
+        self.trace_id = trace_id
+        self.span_id = span_id
+        self.parent_span_id = parent.span_id if parent is not None else None
         self.attributes: dict[str, Any] = {}
+        self.events: list[dict[str, Any]] = []
         self.status = None
         self.ended = False
         self.children: list[FakeSpan] = []
+        # Mirrors start_as_current_span kwargs (not the record_exception method).
+        self.auto_record_exception = True
+        self.auto_set_status_on_exception = True
 
     def set_attribute(self, key: str, value: Any) -> None:
         self.attributes[key] = value
@@ -66,8 +108,23 @@ class FakeSpan:
         self.status = status
 
     def record_exception(self, exception: BaseException, **kwargs: Any) -> None:
-        # Deliberately unused by Weave; if called, still never store the message.
-        self.attributes["exception.type"] = type(exception).__name__
+        # Real SDK attaches message + stacktrace. FakeTracer does the same so
+        # tests fail if Weave forgets to disable automatic recording.
+        self.events.append(
+            {
+                "name": "exception",
+                "attributes": {
+                    "exception.type": type(exception).__name__,
+                    "exception.message": str(exception),
+                    "exception.stacktrace": "".join(
+                        traceback.format_exception(type(exception), exception, exception.__traceback__)
+                    ),
+                },
+            }
+        )
+
+    def add_event(self, name: str, attributes: dict | None = None) -> None:
+        self.events.append({"name": name, "attributes": dict(attributes or {})})
 
     def end(self, end_time: int | None = None) -> None:
         self.ended = True
@@ -75,37 +132,102 @@ class FakeSpan:
     def __enter__(self) -> FakeSpan:
         return self
 
-    def __exit__(self, *exc: Any) -> None:
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if exc is not None:
+            if self.auto_record_exception:
+                self.record_exception(exc)
+            if self.auto_set_status_on_exception:
+                self.status = "ERROR"
         self.end()
 
 
 class FakeTracer:
-    """Minimal tracer matching the OpenTelemetry ``start_as_current_span`` surface."""
+    """In-memory tracer that matches OpenTelemetry SDK defaults.
+
+    * ``record_exception`` / ``set_status_on_exception`` default to ``True``.
+    * Current span is stored in a ``contextvars.ContextVar`` (not a shared list),
+      so a worker thread without an explicit ``context=`` sees ``parent=None``.
+    """
 
     def __init__(self) -> None:
         self.spans: list[FakeSpan] = []
-        self._stack: list[FakeSpan] = []
+
+    def _parent_from_context(self, context: Any) -> FakeSpan | None:
+        if context is None:
+            return _fake_current.get()
+        if isinstance(context, FakeSpan):
+            return context
+        # Real OTEL context that may carry our FakeSpan (when api is installed).
+        try:
+            from opentelemetry import trace as otel_trace  # type: ignore
+
+            span = otel_trace.get_current_span(context)
+            if isinstance(span, FakeSpan):
+                return span
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            items = context.items() if hasattr(context, "items") else ()
+            for _, value in items:
+                if isinstance(value, FakeSpan):
+                    return value
+        except Exception:  # noqa: BLE001
+            pass
+        return getattr(context, "span", None) or _fake_current.get()
 
     @contextmanager
-    def start_as_current_span(self, name: str, attributes: dict | None = None, **kwargs: Any):
-        parent = self._stack[-1] if self._stack else None
-        span = FakeSpan(name, parent, self)
+    def start_as_current_span(
+        self,
+        name: str,
+        attributes: dict | None = None,
+        context: Any | None = None,
+        record_exception: bool = True,
+        set_status_on_exception: bool = True,
+        **kwargs: Any,
+    ):
+        parent = self._parent_from_context(context)
+        trace_id = parent.trace_id if parent is not None else uuid.uuid4().hex
+        span = FakeSpan(
+            name,
+            parent,
+            self,
+            trace_id=trace_id,
+            span_id=uuid.uuid4().hex[:16],
+        )
+        span.auto_record_exception = record_exception
+        span.auto_set_status_on_exception = set_status_on_exception
         if attributes:
             span.attributes.update(attributes)
         self.spans.append(span)
         if parent is not None:
             parent.children.append(span)
-        self._stack.append(span)
+        token = _fake_current.set(span)
         try:
             yield span
+        except Exception as exc:
+            if record_exception:
+                # Attach the secret-bearing message the way the real SDK does.
+                span.record_exception(exc)
+            if set_status_on_exception:
+                span.status = "ERROR"
+            raise
         finally:
             span.end()
-            self._stack.pop()
+            _fake_current.reset(token)
 
-    def start_span(self, name: str, **kwargs: Any) -> FakeSpan:
-        parent = self._stack[-1] if self._stack else None
-        span = FakeSpan(name, parent, self)
+    def start_span(self, name: str, context: Any | None = None, **kwargs: Any) -> FakeSpan:
+        parent = self._parent_from_context(context)
+        trace_id = parent.trace_id if parent is not None else uuid.uuid4().hex
+        span = FakeSpan(
+            name,
+            parent,
+            self,
+            trace_id=trace_id,
+            span_id=uuid.uuid4().hex[:16],
+        )
         self.spans.append(span)
+        if parent is not None:
+            parent.children.append(span)
         return span
 
     def roots(self) -> list[FakeSpan]:
@@ -120,14 +242,26 @@ class FakeTracer:
             out.extend(span.attributes.values())
             if span.status is not None:
                 out.append(span.status)
+            for event in span.events:
+                out.append(event.get("name"))
+                out.extend((event.get("attributes") or {}).values())
         return out
 
 
 def _flatten_text(values: list[Any]) -> str:
-    parts = []
-    for v in values:
-        parts.append(str(v))
-    return "\n".join(parts)
+    return "\n".join(str(v) for v in values)
+
+
+def _assert_no_planted_secrets(tracer: FakeTracer) -> None:
+    blob = _flatten_text(tracer.all_attr_values())
+    assert PLANTED_MSG not in blob
+    assert SECRET not in blob
+    for span in tracer.spans:
+        for event in span.events:
+            attrs = event.get("attributes") or {}
+            for key, value in attrs.items():
+                assert PLANTED_MSG not in str(value), f"leak in {span.name} event.{key}"
+                assert SECRET not in str(value), f"leak in {span.name} event.{key}"
 
 
 # ---- unit helpers ----------------------------------------------------------
@@ -135,7 +269,20 @@ def _flatten_text(values: list[Any]) -> str:
 
 def test_resolve_tracer_noop_without_otel_flag():
     assert resolve_tracer(otel=False) is None
-    assert resolve_tracer(otel=True) is None or resolve_tracer(otel=True) is not None
+
+
+def test_resolve_tracer_otel_true_without_api(monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def blocked(name, *args, **kwargs):
+        if name == "opentelemetry" or name.startswith("opentelemetry."):
+            raise ImportError("blocked for test")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", blocked)
+    assert resolve_tracer(otel=True) is None
 
 
 def test_resolve_tracer_prefers_explicit():
@@ -205,6 +352,8 @@ def test_span_hierarchy_run_govern_and_tools():
     govern = run.children[0]
     assert govern.attributes["weave.policy.decision"] == "allow"
     assert govern.attributes["weave.receipt.signed"] is True
+    assert govern.trace_id == run.trace_id
+    assert govern.parent_span_id == run.span_id
 
     tools = [c for c in run.children if c.name == "weave.tool"]
     names = {t.attributes["weave.tool.name"] for t in tools}
@@ -214,6 +363,25 @@ def test_span_hierarchy_run_govern_and_tools():
     assert effects["charge"] == "irreversible"
     for t in tools:
         assert t.attributes["weave.ledger.status"] == "none"
+        assert t.trace_id == run.trace_id
+        assert t.parent_span_id == run.span_id
+
+
+def test_parallel_tool_spans_share_run_trace():
+    """Independent reads run on worker threads; they must stay under weave.run."""
+    tracer = FakeTracer()
+    tool = weave.WeaveTool([get_a, get_b], tracer=tracer)
+    # Two independent calls → scheduler may run them on separate threads.
+    out = tool.run('print(get_a("1")["id"])\nprint(get_b("2")["id"])\n')
+    assert "1" in out and "2" in out
+
+    run = tracer.roots()[0]
+    tools = tracer.by_name("weave.tool")
+    assert len(tools) == 2
+    for t in tools:
+        assert t.trace_id == run.trace_id, (t.trace_id, run.trace_id, t.parent)
+        assert t.parent_span_id == run.span_id
+        assert t.parent is run
 
 
 def test_ledger_replay_sets_span_status():
@@ -240,7 +408,6 @@ def test_ledger_replay_sets_span_status():
     assert tools[0].attributes["weave.tool.name"] == "charge"
     assert tools[0].attributes["weave.ledger.status"] == "replayed"
 
-    # First run's committed status
     tracer2 = FakeTracer()
     ledger2 = MemoryWriteLedger()
     tool2 = weave.WeaveTool(
@@ -274,22 +441,35 @@ def test_policy_deny_records_decision_without_tool_spans():
     assert tracer.by_name("weave.tool") == []
 
 
-def test_error_records_exception_type_only():
+def test_error_records_exception_type_only_no_sdk_event_leak():
+    """FakeTracer defaults record_exception=True; Weave must disable it."""
     tracer = FakeTracer()
     tool = weave.WeaveTool([boom], approve=lambda plan: True, tracer=tracer)
     out = tool.run("boom()\n")
     assert out.startswith("error:")
-    assert PLANTED_MSG not in out  # model-facing redaction still holds
+    assert PLANTED_MSG not in out
 
-    blob = _flatten_text(tracer.all_attr_values())
-    assert PLANTED_MSG not in blob
-    assert SECRET not in blob
+    _assert_no_planted_secrets(tracer)
     tools = tracer.by_name("weave.tool")
     assert len(tools) == 1
     assert tools[0].attributes.get("exception.type") == "RuntimeError"
-    # Raw message must never appear as an attribute value
-    for v in tools[0].attributes.values():
-        assert PLANTED_MSG not in str(v)
+    # No exception events with raw messages (SDK auto-record must be off).
+    for event in tools[0].events:
+        assert event.get("name") != "exception" or PLANTED_MSG not in str(
+            event.get("attributes")
+        )
+    assert not any(e.get("name") == "exception" for e in tools[0].events)
+
+
+def test_fake_tracer_would_leak_without_weave_flags():
+    """Guard the FakeTracer itself: defaults must match the real SDK."""
+    tracer = FakeTracer()
+    with pytest.raises(RuntimeError, match=PLANTED_MSG):
+        with tracer.start_as_current_span("probe"):
+            raise RuntimeError(PLANTED_MSG)
+    events = tracer.spans[0].events
+    assert events and events[0]["name"] == "exception"
+    assert PLANTED_MSG in events[0]["attributes"]["exception.message"]
 
 
 def test_receipt_secret_never_appears_in_span_attributes():
@@ -299,15 +479,13 @@ def test_receipt_secret_never_appears_in_span_attributes():
         approve=lambda plan: True,
         receipt_secret=SECRET,
         tracer=tracer,
-        record_args=True,  # even with opt-in arg recording
+        record_args=True,
     )
     tool.run('charge("u", 3)\n')
-    blob = _flatten_text(tracer.all_attr_values())
-    assert SECRET not in blob
-    assert "receipt_secret" not in blob
-    # Opt-in args summary is shape-only (no values).
-    charge_span = next(s for s in tracer.by_name("weave.tool") if s.attributes["weave.tool.name"] == "charge")
-    assert "args_summary" in str(charge_span.attributes) or "weave.tool.args_summary" in charge_span.attributes
+    _assert_no_planted_secrets(tracer)
+    charge_span = next(
+        s for s in tracer.by_name("weave.tool") if s.attributes["weave.tool.name"] == "charge"
+    )
     summary = charge_span.attributes.get("weave.tool.args_summary", "")
     assert "u" not in summary and "3" not in summary
     assert summary.startswith("args=")
@@ -315,7 +493,7 @@ def test_receipt_secret_never_appears_in_span_attributes():
 
 def test_record_args_default_omits_argument_attributes():
     tracer = FakeTracer()
-    tool = weave.WeaveTool([get_item], tracer=tracer)  # record_args=False default
+    tool = weave.WeaveTool([get_item], tracer=tracer)
     tool.run('print(get_item("secret-id-xyz"))\n')
     for span in tracer.by_name("weave.tool"):
         assert "weave.tool.args_summary" not in span.attributes
@@ -356,3 +534,81 @@ def test_tracing_only_does_not_issue_receipts_or_change_reads():
         c.name == "weave.tool" and c.attributes["weave.tool.name"] == "get_item"
         for c in run.children
     )
+
+
+# ---- real OpenTelemetry SDK regression (optional) --------------------------
+
+
+def _sdk_available() -> bool:
+    try:
+        import opentelemetry.sdk.trace  # noqa: F401
+        import opentelemetry.sdk.trace.export  # noqa: F401
+
+        return True
+    except ImportError:
+        return False
+
+
+@pytest.mark.skipif(not _sdk_available(), reason="opentelemetry-sdk not installed")
+def test_real_sdk_no_exception_message_leak_and_parent_linkage():
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    previous = trace.get_tracer_provider()
+    trace.set_tracer_provider(provider)
+    try:
+        tracer = trace.get_tracer("weave-test")
+        tool = weave.WeaveTool(
+            [get_a, get_b, boom],
+            approve=lambda plan: True,
+            tracer=tracer,
+        )
+
+        # Parallel-friendly reads first (hierarchy under weave.run).
+        out = tool.run('print(get_a("1")["id"])\nprint(get_b("2")["id"])\n')
+        assert "1" in out and "2" in out
+        spans = exporter.get_finished_spans()
+        by_name = {}
+        for s in spans:
+            by_name.setdefault(s.name, []).append(s)
+        assert "weave.run" in by_name
+        run = by_name["weave.run"][0]
+        tools = by_name.get("weave.tool", [])
+        assert len(tools) == 2
+        for t in tools:
+            assert t.context.trace_id == run.context.trace_id
+            assert t.parent is not None
+            assert t.parent.span_id == run.context.span_id
+
+        exporter.clear()
+
+        # Host exception must not appear in attributes or events.
+        err_out = tool.run("boom()\n")
+        assert err_out.startswith("error:")
+        assert PLANTED_MSG not in err_out
+        secret_blob = []
+        for s in exporter.get_finished_spans():
+            for key, value in (s.attributes or {}).items():
+                secret_blob.append(f"{key}={value}")
+            for event in s.events:
+                secret_blob.append(event.name)
+                for key, value in (event.attributes or {}).items():
+                    secret_blob.append(f"{key}={value}")
+        flat = "\n".join(secret_blob)
+        assert PLANTED_MSG not in flat
+        assert "exception.stacktrace" not in flat or PLANTED_MSG not in flat
+        # Explicit: no exception event carrying the planted message.
+        for s in exporter.get_finished_spans():
+            for event in s.events:
+                if event.name == "exception":
+                    msg = (event.attributes or {}).get("exception.message", "")
+                    assert PLANTED_MSG not in str(msg)
+                    stack = (event.attributes or {}).get("exception.stacktrace", "")
+                    assert PLANTED_MSG not in str(stack)
+    finally:
+        trace.set_tracer_provider(previous)

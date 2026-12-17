@@ -85,9 +85,21 @@ Matches Weave’s host-redaction model ([privacy](privacy.md)):
   `receipt_secret`, host exception **messages**, or tracebacks.
 - On error, spans record `exception.type` (e.g. `RuntimeError`) only — the same
   information scripts see without `debug=True`.
+- Weave starts every span with `record_exception=False` and
+  `set_status_on_exception=False` so the OpenTelemetry SDK cannot attach
+  `exception.message` / `exception.stacktrace` when a host exception is
+  re-raised after Weave records the type name.
 - `record_args=True` adds a **shape** summary (arity + keyword names), not
   argument values. Secrets and `receipt_secret` still never appear.
-- Planted-secret coverage: `tests/python/test_otel.py`.
+- Planted-secret coverage: `tests/python/test_otel.py` (FakeTracer mirrors SDK
+  defaults; a real-SDK test runs when `opentelemetry-sdk` is installed).
+
+## Span parentage across threads
+
+Host tools often run on Rust worker threads that do not inherit Python
+`contextvars`. Weave captures the `weave.run` context on the calling thread and
+passes it as `context=` when starting `weave.tool` spans, so every tool span
+shares `weave.run`'s `trace_id` and parent span id — including parallel reads.
 
 ## Testing without OpenTelemetry
 
