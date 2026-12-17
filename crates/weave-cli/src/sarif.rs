@@ -6,6 +6,8 @@ use std::path::{Component, Path};
 use serde_json::{json, Value};
 use weave::Diagnostic;
 
+use crate::fsutil::{self, RegularFileError};
+
 pub const RULE_CHECK_DIAGNOSTIC: &str = "weave/check/diagnostic";
 pub use weave::{
     RULE_GATE_ALLOW_TOOLS, RULE_GATE_DENY_EFFECT, RULE_GATE_DENY_TOOL, RULE_GATE_FORBID_WRITES,
@@ -197,11 +199,20 @@ pub fn write_sarif_file(path: &str, results: &[SarifResult]) -> Result<(), Strin
     let text = render(results)?;
     if let Some(parent) = Path::new(path).parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("{path}: parent directory: {err}"))?;
+            std::fs::create_dir_all(parent).map_err(|_| {
+                // Zero-echo: do not interpolate OS error text (may embed path bytes).
+                "--sarif-out parent directory is unwritable".to_string()
+            })?;
         }
     }
-    std::fs::write(path, text).map_err(|err| format!("{path}: {err}"))
+    match fsutil::write_regular_file(Path::new(path), text.as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(RegularFileError::Directory) => Err("--sarif-out path is a directory".into()),
+        Err(RegularFileError::NotRegular) => Err("--sarif-out path is not a regular file".into()),
+        Err(RegularFileError::Unreadable) => {
+            Err(format!("--sarif-out path is unwritable: {path}"))
+        }
+    }
 }
 
 #[cfg(test)]

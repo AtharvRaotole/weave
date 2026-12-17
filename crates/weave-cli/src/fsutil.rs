@@ -114,33 +114,56 @@ pub fn read_regular_file_bounded(
 
 /// Create/truncate `path` as a regular file and write `bytes`.
 ///
-/// On Unix, opens with `O_NONBLOCK` + create-mode `0600`, then `fstat`s the fd
-/// so an existing FIFO / device / symlink-to-FIFO cannot hang `open(2)` or
-/// receive the payload. After confirming a regular file, `fchmod`s the opened
-/// fd to `0600` so overwriting an existing `0644`/`0666` file still ends
-/// owner-only (OpenOptions `.mode(0o600)` only applies on create). Rejects
-/// directories and non-regular files fail closed.
+/// On Unix, opens with `O_WRONLY | O_CREAT | O_NONBLOCK` (**without** `O_TRUNC`),
+/// then `fstat`s the fd so an existing FIFO / device / symlink-to-FIFO cannot
+/// hang `open(2)` or receive a truncate/write side effect. After confirming a
+/// regular file, truncates via `set_len(0)`, then `write_all` + `flush`.
+/// Rejects directories and non-regular files fail closed.
+pub fn write_regular_file(path: &Path, bytes: &[u8]) -> Result<(), RegularFileError> {
+    write_regular_file_inner(path, bytes, /*private*/ false)
+}
+
+/// Like [`write_regular_file`], but creates with mode `0600` and `fchmod`s the
+/// opened fd to `0600` after the regular-file check so overwriting an existing
+/// `0644`/`0666` file still ends owner-only (OpenOptions `.mode(0o600)` only
+/// applies on create). Use for secret-bearing outputs (receipts, traces).
 pub fn write_regular_file_0600(path: &Path, bytes: &[u8]) -> Result<(), RegularFileError> {
+    write_regular_file_inner(path, bytes, /*private*/ true)
+}
+
+fn write_regular_file_inner(
+    path: &Path,
+    bytes: &[u8],
+    private: bool,
+) -> Result<(), RegularFileError> {
     #[cfg(unix)]
     {
-        write_regular_file_0600_unix(path, bytes)
+        write_regular_file_unix(path, bytes, private)
     }
     #[cfg(not(unix))]
     {
-        write_regular_file_0600_fallback(path, bytes)
+        let _ = private;
+        write_regular_file_fallback(path, bytes)
     }
 }
 
 #[cfg(unix)]
-fn write_regular_file_0600_unix(path: &Path, bytes: &[u8]) -> Result<(), RegularFileError> {
+fn write_regular_file_unix(
+    path: &Path,
+    bytes: &[u8],
+    private: bool,
+) -> Result<(), RegularFileError> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .custom_flags(o_nonblock())
+    // Do not set O_TRUNC before fstat: truncating a non-regular fd (when open
+    // succeeds, e.g. a FIFO with a reader) would be a side effect. Open
+    // O_WRONLY|O_CREAT|O_NONBLOCK, verify regular file, then set_len(0).
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).custom_flags(o_nonblock());
+    if private {
+        opts.mode(0o600);
+    }
+    let mut file = opts
         .open(path)
         .map_err(|_| RegularFileError::Unreadable)?;
     let meta = file
@@ -152,9 +175,13 @@ fn write_regular_file_0600_unix(path: &Path, bytes: &[u8]) -> Result<(), Regular
     if !meta.is_file() {
         return Err(RegularFileError::NotRegular);
     }
-    // `.mode(0o600)` only applies when creating; fchmod the opened fd so
-    // overwrites of world-readable files are tightened before any bytes land.
-    file.set_permissions(PermissionsExt::from_mode(0o600))
+    if private {
+        // `.mode(0o600)` only applies when creating; fchmod the opened fd so
+        // overwrites of world-readable files are tightened before any bytes land.
+        file.set_permissions(PermissionsExt::from_mode(0o600))
+            .map_err(|_| RegularFileError::Unreadable)?;
+    }
+    file.set_len(0)
         .map_err(|_| RegularFileError::Unreadable)?;
     file.write_all(bytes)
         .map_err(|_| RegularFileError::Unreadable)?;
@@ -163,12 +190,11 @@ fn write_regular_file_0600_unix(path: &Path, bytes: &[u8]) -> Result<(), Regular
 }
 
 #[cfg(not(unix))]
-fn write_regular_file_0600_fallback(path: &Path, bytes: &[u8]) -> Result<(), RegularFileError> {
-    // Best-effort: create/truncate then re-check metadata before writing.
+fn write_regular_file_fallback(path: &Path, bytes: &[u8]) -> Result<(), RegularFileError> {
+    // Best-effort: open without truncate, re-check metadata, then set_len + write.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
-        .truncate(true)
         .open(path)
         .map_err(|_| RegularFileError::Unreadable)?;
     let meta = file
@@ -180,6 +206,8 @@ fn write_regular_file_0600_fallback(path: &Path, bytes: &[u8]) -> Result<(), Reg
     if !meta.is_file() {
         return Err(RegularFileError::NotRegular);
     }
+    file.set_len(0)
+        .map_err(|_| RegularFileError::Unreadable)?;
     file.write_all(bytes)
         .map_err(|_| RegularFileError::Unreadable)?;
     file.flush().map_err(|_| RegularFileError::Unreadable)?;
@@ -345,6 +373,109 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), b"secret-receipt");
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn write_regular_file_creates_and_truncates() {
+        let path = temp_path("out.txt");
+        write_regular_file(&path, b"hello-world").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"hello-world");
+
+        // Overwrite a longer file: set_len(0) must drop stale trailing bytes.
+        write_regular_file(&path, b"short").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"short");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_rejects_fifo_device_dir_under_100ms() {
+        let path = temp_path("pipe.fifo");
+        mkfifo(&path);
+
+        let started = Instant::now();
+        let err = write_regular_file(&path, b"payload").unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "write FIFO hung: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(
+                err,
+                RegularFileError::NotRegular | RegularFileError::Unreadable
+            ),
+            "{err:?}"
+        );
+
+        let started = Instant::now();
+        let err = write_regular_file_0600(&path, b"secret").unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "write_0600 FIFO hung: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(
+                err,
+                RegularFileError::NotRegular | RegularFileError::Unreadable
+            ),
+            "{err:?}"
+        );
+        let _ = fs::remove_file(&path);
+
+        let started = Instant::now();
+        let err = write_regular_file(Path::new("/dev/null"), b"x").unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "write /dev/null hung: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(err, RegularFileError::NotRegular);
+
+        let dir = temp_path("dir-marker");
+        let parent = dir.parent().unwrap().to_path_buf();
+        let started = Instant::now();
+        let err = write_regular_file(&parent, b"x").unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "write dir hung: {:?}",
+            started.elapsed()
+        );
+        // O_WRONLY on a directory returns EISDIR → Unreadable (never hangs).
+        assert!(
+            matches!(
+                err,
+                RegularFileError::Directory | RegularFileError::Unreadable
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_rejects_symlink_to_fifo_under_100ms() {
+        let fifo = temp_path("target.fifo");
+        mkfifo(&fifo);
+        let link = fifo.with_file_name("link-to-fifo");
+        std::os::unix::fs::symlink(&fifo, &link).unwrap();
+
+        let started = Instant::now();
+        let err = write_regular_file(&link, b"payload").unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "symlink-to-FIFO write hung: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(
+                err,
+                RegularFileError::NotRegular | RegularFileError::Unreadable
+            ),
+            "{err:?}"
+        );
+        let _ = fs::remove_file(&link);
+        let _ = fs::remove_file(&fifo);
     }
 
     #[cfg(unix)]
