@@ -4,7 +4,9 @@ from weave._native import CancelToken, Engine, Run, Session, Speculation, declar
 from weave.agent_tool import WeaveTool
 from weave.errors import ToolError
 from weave.governance import (
+    AUDIT_CHAIN_GENESIS_HASH,
     ApprovalReceipt,
+    AuditChainResult,
     CedarPolicy,
     IndeterminateWriteError,
     MemoryWriteLedger,
@@ -14,10 +16,13 @@ from weave.governance import (
     RulePolicy,
     SqliteWriteLedger,
     args_hash,
+    compute_audit_entry_hash,
     evaluate_policy,
     idempotency_key,
     issue_receipt,
     plan_hash,
+    verify_audit_chain_lines,
+    verify_audit_log,
     verify_receipt,
 )
 from weave.otel import NoOpSpan, NoOpTracer, RunTracing, resolve_tracer
@@ -31,7 +36,9 @@ except PackageNotFoundError:  # running from a source tree without an install
     __version__ = "0.0.0"
 
 __all__ = [
+    "AUDIT_CHAIN_GENESIS_HASH",
     "ApprovalReceipt",
+    "AuditChainResult",
     "CancelToken",
     "CedarPolicy",
     "Engine",
@@ -53,11 +60,14 @@ __all__ = [
     "WorkerLimits",
     "__version__",
     "args_hash",
+    "compute_audit_entry_hash",
     "declare",
     "evaluate_policy",
     "idempotency_key",
     "issue_receipt",
     "plan_hash",
     "resolve_tracer",
+    "verify_audit_chain_lines",
+    "verify_audit_log",
     "verify_receipt",
 ]

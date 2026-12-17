@@ -175,6 +175,49 @@ Rust/Python (`Z` or `±HH:MM`, optional `.d+` fractional seconds; rejects
 whitespace, Unicode digits, and malformed offsets). Errors never echo
 `signature` or the secret.
 
+### Audit-chain verification
+
+Verify a `weave-mcp --audit-chain` JSONL log (or an in-memory line sequence)
+with byte-for-byte SHA-256 parity against Rust / Python. Zero runtime
+dependencies (`node:crypto`, `node:fs`). Failure reasons never echo raw line
+bytes or field values.
+
+```ts
+import {
+  AUDIT_CHAIN_GENESIS_HASH,
+  computeAuditEntryHash,
+  verifyAuditChainLines,
+  verifyAuditLog,
+} from "@weave-lang/sdk";
+
+const result = verifyAuditLog("/var/log/weave-audit.jsonl", {
+  // Optional pins (strict `sha256:` + 64 lowercase hex):
+  expectedHead: process.env.WEAVE_AUDIT_HEAD,
+  anchor: { seq: 1, hash: process.env.WEAVE_AUDIT_ANCHOR_HASH! },
+});
+
+if (!result.valid) {
+  console.error(result.failureLine, result.failureReason);
+} else {
+  console.log(result.chainHead, result.totalEvents, result.denied);
+}
+
+// Or verify already-split lines (e.g. tests / golden vectors):
+const lines = ["{...}\n", "{...}\n"];
+verifyAuditChainLines(lines, { expectedHead: AUDIT_CHAIN_GENESIS_HASH });
+
+const hash = computeAuditEntryHash({
+  ts: "2024-01-15T12:00:00Z",
+  decision: "allowed",
+  seq: 1,
+  prev_hash: AUDIT_CHAIN_GENESIS_HASH,
+});
+```
+
+`verifyAuditLog` rejects non-regular files safely on Unix (`O_RDONLY|O_NONBLOCK`
++ `fstat`) so FIFOs / devices cannot hang the caller, and caps each line at
+1 MiB.
+
 ### Errors
 
 All extend `WeaveError`. Auth tokens are redacted from messages.
