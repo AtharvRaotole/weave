@@ -193,9 +193,14 @@ used by `weave gate`, `weave-mcp`, Python `weave.governance`, and
 | `--policy-id` | Optional on sign; on verify, require an exact match |
 | `--allow-write TOOL` | Repeatable. Deduped + sorted into `allowed_writes` |
 | `--plan-hash sha256:HEX` | Alternative to `<plan.wv>` / `--plan` (exactly one required; fail closed otherwise) |
-| `--out PATH` | Write pretty JSON with mode `0600` on Unix; rejects FIFO/device/`--out` targets. Without `--out`, prints JSON to stdout |
+| `--out PATH` | Write pretty JSON with mode `0600` on Unix (create **and** overwrite via `fchmod` on the opened fd); rejects FIFO/device/`--out` targets. Without `--out`, prints JSON to stdout |
 | `--max-ttl-secs N` | Verify only (`>= 1`): require `expires_at` within `now + N` |
 | `--format text\|json` | Verify only (default `text`). Never includes `signature` |
+
+`weave receipt verify --plan-hash` checks the cryptographic signature, expiry,
+`policy_id`, and `max_ttl_secs` without evaluating `allowed_writes` (there is
+no live plan). Pass `--plan <plan.wv>` with `--tools-file` / `--tool`, or use
+`weave gate`, to enforce `allowed_writes` against the plan's write tools.
 
 Fail-closed file safety matches `--approval-receipt`: plan and receipt paths use
 Unix `O_NONBLOCK` + fd `fstat` regular-file checks (directories / FIFOs /

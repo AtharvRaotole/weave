@@ -2241,6 +2241,53 @@ fn receipt_sign_verify_gate_round_trip() {
     let mode = meta.permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "expected 0600, got {mode:o}");
 
+    // Overwriting an existing world-readable file must still end at 0600.
+    let loose = dir.join("loose.json");
+    fs::write(&loose, b"stale").unwrap();
+    let mut perms = fs::metadata(&loose).unwrap().permissions();
+    perms.set_mode(0o644);
+    fs::set_permissions(&loose, perms).unwrap();
+    assert_eq!(
+        fs::metadata(&loose).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+    let (code, _, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "sign",
+                script.to_str().unwrap(),
+                "--approved-by",
+                "alice",
+                "--secret-env",
+                ENV_VAR,
+                "--ttl-secs",
+                "300",
+                "--policy-id",
+                "prod-v1",
+                "--allow-write",
+                "close_ticket",
+                "--tool",
+                "name=close_ticket,effect=irreversible,arity=1",
+                "--out",
+                loose.to_str().unwrap(),
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        fs::metadata(&loose).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "overwrite of 0644 must fchmod to 0600"
+    );
+
     let receipt_body = fs::read_to_string(&receipt_path).unwrap();
     let receipt_json: serde_json::Value = serde_json::from_str(&receipt_body).unwrap();
     let signature = receipt_json["signature"].as_str().unwrap().to_string();

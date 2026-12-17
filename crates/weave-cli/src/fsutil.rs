@@ -71,9 +71,12 @@ fn open_regular_file_fallback(path: &Path) -> Result<File, RegularFileError> {
 
 /// Create/truncate `path` as a regular file and write `bytes`.
 ///
-/// On Unix, opens with `O_NONBLOCK` + mode `0600`, then `fstat`s the fd so an
-/// existing FIFO / device / symlink-to-FIFO cannot hang `open(2)` or receive
-/// the payload. Rejects directories and non-regular files fail closed.
+/// On Unix, opens with `O_NONBLOCK` + create-mode `0600`, then `fstat`s the fd
+/// so an existing FIFO / device / symlink-to-FIFO cannot hang `open(2)` or
+/// receive the payload. After confirming a regular file, `fchmod`s the opened
+/// fd to `0600` so overwriting an existing `0644`/`0666` file still ends
+/// owner-only (OpenOptions `.mode(0o600)` only applies on create). Rejects
+/// directories and non-regular files fail closed.
 pub fn write_regular_file_0600(path: &Path, bytes: &[u8]) -> Result<(), RegularFileError> {
     #[cfg(unix)]
     {
@@ -87,7 +90,7 @@ pub fn write_regular_file_0600(path: &Path, bytes: &[u8]) -> Result<(), RegularF
 
 #[cfg(unix)]
 fn write_regular_file_0600_unix(path: &Path, bytes: &[u8]) -> Result<(), RegularFileError> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -106,6 +109,10 @@ fn write_regular_file_0600_unix(path: &Path, bytes: &[u8]) -> Result<(), Regular
     if !meta.is_file() {
         return Err(RegularFileError::NotRegular);
     }
+    // `.mode(0o600)` only applies when creating; fchmod the opened fd so
+    // overwrites of world-readable files are tightened before any bytes land.
+    file.set_permissions(PermissionsExt::from_mode(0o600))
+        .map_err(|_| RegularFileError::Unreadable)?;
     file.write_all(bytes)
         .map_err(|_| RegularFileError::Unreadable)?;
     file.flush().map_err(|_| RegularFileError::Unreadable)?;
@@ -259,6 +266,28 @@ mod tests {
             open_regular_file(&parent).unwrap_err(),
             RegularFileError::Directory
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_0600_tightens_mode_on_overwrite() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = temp_path("overwrite.txt");
+        fs::write(&path, b"stale").unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o644);
+        fs::set_permissions(&path, perms).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+
+        write_regular_file_0600(&path, b"secret-receipt").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "overwrite must fchmod to 0600 before writing"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"secret-receipt");
+        let _ = fs::remove_file(&path);
     }
 
     #[cfg(unix)]
