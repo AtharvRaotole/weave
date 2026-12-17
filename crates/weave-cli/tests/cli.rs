@@ -1453,6 +1453,78 @@ fn gate_approval_receipt_allows_and_rejects_fail_closed() {
     assert!(stderr.contains("directory"), "{stderr}");
     assert!(!stderr.contains(&signature));
 
+    // FIFO as receipt path must exit 1 immediately (not hang on open(2)).
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        use std::process::Stdio;
+        use std::time::Duration;
+
+        let fifo = dir.join("receipt.fifo");
+        let status = Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success(), "mkfifo failed");
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-receipt",
+                fifo.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn weave");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let (code, stderr) = loop {
+            match child.try_wait().expect("try_wait") {
+                Some(status) => {
+                    let mut err_buf = Vec::new();
+                    if let Some(mut err) = child.stderr.take() {
+                        let _ = err.read_to_end(&mut err_buf);
+                    }
+                    if let Some(mut out) = child.stdout.take() {
+                        let mut sink = Vec::new();
+                        let _ = out.read_to_end(&mut sink);
+                    }
+                    break (
+                        status.code().unwrap_or(1),
+                        String::from_utf8_lossy(&err_buf).into_owned(),
+                    );
+                }
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = fs::remove_file(&fifo);
+                    panic!("weave gate hung on FIFO approval-receipt for >2s");
+                }
+            }
+        };
+        assert_eq!(code, 1, "FIFO should fail closed: {stderr}");
+        assert!(
+            stderr.contains("not a regular file"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains(&signature));
+        assert!(!stderr.contains(SECRET));
+        let _ = fs::remove_file(&fifo);
+    }
+
     // Unreadable file → exit 1.
     let locked = dir.join("locked.json");
     fs::write(&locked, r#"{"plan_hash":"x"}"#).unwrap();

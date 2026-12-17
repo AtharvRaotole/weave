@@ -476,7 +476,18 @@ function civilFromDays(z: number): { y: number; m: number; d: number } {
   return { y, m, d };
 }
 
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 function requireString(obj: Record<string, unknown>, key: string): string {
+  // Own properties only — inherited prototype fields are rejected as missing.
+  if (!hasOwn(obj, key)) {
+    throw new ApprovalReceiptError(
+      "MALFORMED",
+      "invalid approval_receipt: missing or wrong-typed field",
+    );
+  }
   const v = obj[key];
   if (typeof v !== "string") {
     throw new ApprovalReceiptError(
@@ -488,7 +499,7 @@ function requireString(obj: Record<string, unknown>, key: string): string {
 }
 
 function optionalString(obj: Record<string, unknown>, key: string): string | null {
-  if (!(key in obj) || obj[key] === null || obj[key] === undefined) return null;
+  if (!hasOwn(obj, key) || obj[key] === null || obj[key] === undefined) return null;
   const v = obj[key];
   if (typeof v !== "string") {
     throw new ApprovalReceiptError(
@@ -500,7 +511,7 @@ function optionalString(obj: Record<string, unknown>, key: string): string | nul
 }
 
 function parseAllowedWrites(obj: Record<string, unknown>): string[] {
-  if (!("allowed_writes" in obj) || obj["allowed_writes"] === null || obj["allowed_writes"] === undefined) {
+  if (!hasOwn(obj, "allowed_writes") || obj["allowed_writes"] === null || obj["allowed_writes"] === undefined) {
     return [];
   }
   const v = obj["allowed_writes"];

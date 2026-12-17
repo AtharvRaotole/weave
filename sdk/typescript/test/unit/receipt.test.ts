@@ -373,6 +373,27 @@ describe("ApprovalReceipt canonical / mint / verify", () => {
     assert.throws(() => parseApprovalReceipt(withProto), ApprovalReceiptError);
   });
 
+  it("rejects fields that exist only on the prototype chain", () => {
+    const proto = {
+      plan_hash: GOLDEN_PLAN_HASH,
+      approved_at: "2024-01-15T12:00:00Z",
+      approver: "alice",
+      policy_id: "payments-v1",
+      allowed_writes: ["send_email"],
+      signature: GOLDEN_SIGNATURE,
+    };
+    const inherited = Object.create(proto) as Record<string, unknown>;
+    // Own empty object — all receipt fields are inherited only.
+    assert.throws(() => parseApprovalReceipt(inherited), ApprovalReceiptError);
+    assert.equal(
+      verifyApprovalReceipt(inherited, {
+        expectedPlanHash: GOLDEN_PLAN_HASH,
+        secret: GOLDEN_SECRET,
+      }),
+      false,
+    );
+  });
+
   it("rejects invalid calendar days in expires_at (no month rollover)", () => {
     assert.equal(parseRfc3339Secs("2027-02-29T00:00:00Z"), null); // non-leap
     assert.equal(parseRfc3339Secs("2099-04-31T00:00:00Z"), null);

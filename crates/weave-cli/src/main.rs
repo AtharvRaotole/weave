@@ -519,17 +519,24 @@ fn load_approval_secret(var: &str) -> Result<Vec<u8>, String> {
 fn load_approval_receipt(path: &str) -> Result<gate::ApprovalReceipt, String> {
     use std::io::Read;
 
-    let file = fs::File::open(path).map_err(|_| "approval receipt file is unreadable".to_string())?;
-    let meta = file
-        .metadata()
-        .map_err(|_| "approval receipt file is unreadable".to_string())?;
-    // Reject directories, FIFOs, devices, sockets — only regular files.
+    // Pre-open metadata check: opening a FIFO blocks in open(2) waiting for a
+    // writer, so we must reject non-regular files before File::open.
+    let meta = fs::metadata(path).map_err(|_| "approval receipt file is unreadable".to_string())?;
     if !meta.is_file() {
         return Err(if meta.is_dir() {
             "approval receipt path is a directory".into()
         } else {
             "approval receipt path is not a regular file".into()
         });
+    }
+
+    let file = fs::File::open(path).map_err(|_| "approval receipt file is unreadable".to_string())?;
+    // Defense-in-depth: re-check after open (path could have been swapped).
+    let opened = file
+        .metadata()
+        .map_err(|_| "approval receipt file is unreadable".to_string())?;
+    if !opened.is_file() {
+        return Err("approval receipt path is not a regular file".into());
     }
     // Bound the read so special/huge files cannot hang `weave gate`.
     let mut limited = file.take(MAX_RECEIPT_BYTES + 1);
