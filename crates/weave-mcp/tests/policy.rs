@@ -472,3 +472,196 @@ fn policy_enforced_over_http() {
 
     let _ = server.shutdown_and_join();
 }
+
+fn upstream_config(policy_json: &str) -> ServerConfig {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_mcp_server.py");
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".into());
+    ServerConfig::from_json(
+        &json!({"upstreams": [{
+            "name": "notes",
+            "command": python,
+            "args": [script],
+            "prefix": "n_"
+        }]}).to_string(),
+    )
+    .unwrap()
+    .with_policy(parse_policy(policy_json).unwrap())
+}
+
+fn upstream_count(config: &ServerConfig, tool: &str) -> i64 {
+    let result = call(config, "n_call_count", json!({"name": tool}));
+    // Upstream success envelopes often omit `isError` (null), which is fine.
+    assert_ne!(result["isError"], true, "{}", text_of(&result));
+    text_of(&result).trim().parse().unwrap()
+}
+
+fn assert_direct_denied(result: &Json, needle: &str) {
+    assert_eq!(result["isError"], true, "{}", text_of(result));
+    assert_eq!(result["structuredContent"]["allowed"], false, "{result}");
+    assert!(
+        result["structuredContent"]["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap().contains(needle)),
+        "{result}"
+    );
+}
+
+#[test]
+fn direct_upstream_tools_call_honors_server_policy_with_zero_invocations() {
+    // deny_effects: irreversible charge must not reach upstream.
+    let deny_effects = upstream_config(r#"{ "deny_effects": ["irreversible"] }"#);
+    let denied = call(&deny_effects, "n_charge", json!({"amount": 10}));
+    assert_direct_denied(&denied, "denied effect");
+    assert_eq!(upstream_count(&deny_effects, "charge"), 0);
+
+    // deny_tools by exposed name.
+    let deny_tools = upstream_config(r#"{ "deny_tools": ["n_charge"] }"#);
+    let denied = call(&deny_tools, "n_charge", json!({"amount": 10}));
+    assert_direct_denied(&denied, "is denied");
+    assert_eq!(upstream_count(&deny_tools, "charge"), 0);
+
+    // forbid_writes blocks irreversible close.
+    let forbid = upstream_config(r#"{ "forbid_writes": true }"#);
+    let denied = call(&forbid, "n_close", json!({"id": "T-1"}));
+    assert_direct_denied(&denied, "may_write");
+    assert_eq!(upstream_count(&forbid, "close"), 0);
+
+    // allow_tools: empty allow-list denies every tool (including counters).
+    let allow_none = upstream_config(r#"{ "allow_tools": [] }"#);
+    let denied = call(&allow_none, "n_read_note", json!({"key": "a"}));
+    assert_direct_denied(&denied, "allow-list");
+    let denied_counter = call(&allow_none, "n_call_count", json!({"name": "read_note"}));
+    assert_direct_denied(&denied_counter, "allow-list");
+
+    // allow_tools with an allow-list: denied tools never reach upstream.
+    let allow_list = upstream_config(r#"{ "allow_tools": ["n_read_note", "n_call_count"] }"#);
+    let denied = call(&allow_list, "n_charge", json!({"amount": 10}));
+    assert_direct_denied(&denied, "allow-list");
+    assert_eq!(upstream_count(&allow_list, "charge"), 0);
+
+    // Allowed direct read still succeeds when policy permits it.
+    let allow_reads = upstream_config(
+        r#"{ "deny_effects": ["irreversible"], "allow_tools": ["n_read_note", "n_call_count"] }"#,
+    );
+    let ok = call(&allow_reads, "n_read_note", json!({"key": "a"}));
+    assert_ne!(ok["isError"], true, "{}", text_of(&ok));
+    assert_eq!(text_of(&ok), "alpha");
+    assert!(upstream_count(&allow_reads, "read_note") >= 1);
+}
+
+#[test]
+fn direct_scripted_tools_call_honors_server_policy() {
+    let config = ServerConfig::from_json(
+        r#"{"tools":[{"name":"charge","effect":"irreversible","arity":1,"behavior":"const","result":{"t":"str","v":"charged"},"delay_ms":20000}]}"#,
+    )
+    .unwrap()
+    .with_policy(parse_policy(r#"{ "deny_tools": ["charge"] }"#).unwrap());
+    let started = std::time::Instant::now();
+    let denied = call(&config, "charge", json!({"args": [1]}));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_direct_denied(&denied, "is denied");
+}
+
+#[test]
+fn direct_upstream_policy_enforced_over_stdio_and_http() {
+    let dir = temp_dir();
+    let policy_path = dir.join("policy.json");
+    fs::write(&policy_path, r#"{ "deny_effects": ["irreversible"] }"#).unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_mcp_server.py");
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".into());
+    let config_path = dir.join("config.json");
+    fs::write(
+        &config_path,
+        json!({"upstreams":[{"name":"notes","command":python,"args":[script],"prefix":"n_"}]}).to_string(),
+    )
+    .unwrap();
+
+    // stdio binary: denied direct charge, then count stays 0.
+    let replies = {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_weave-mcp"))
+            .args([
+                "--config",
+                config_path.to_str().unwrap(),
+                "--policy",
+                policy_path.to_str().unwrap(),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let requests = [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"n_charge","arguments":{"amount":5}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"n_call_count","arguments":{"name":"charge"}}}),
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"n_read_note","arguments":{"key":"a"}}}),
+        ];
+        let mut replies: Vec<Json> = Vec::new();
+        for request in requests {
+            writeln!(stdin, "{request}").unwrap();
+            stdin.flush().unwrap();
+            let mut line = String::new();
+            stdout.read_line(&mut line).unwrap();
+            replies.push(serde_json::from_str(&line).unwrap());
+        }
+        drop(stdin);
+        let mut stderr = String::new();
+        let _ = child.stderr.take().unwrap().read_to_string(&mut stderr);
+        assert!(child.wait().unwrap().success(), "{stderr}");
+        replies
+    };
+    assert_eq!(replies[1]["result"]["isError"], true);
+    assert_eq!(replies[1]["result"]["structuredContent"]["allowed"], false);
+    assert_eq!(replies[2]["result"]["content"][0]["text"], "0");
+    assert_ne!(replies[3]["result"]["isError"], true);
+    assert_eq!(replies[3]["result"]["content"][0]["text"], "alpha");
+
+    // HTTP: same deny + zero upstream invocations.
+    let config = upstream_config(r#"{ "forbid_writes": true }"#);
+    let server = weave_mcp::http::serve(
+        config,
+        HttpOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            bearer_token: None,
+            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            allow_unauthenticated_non_loopback: false,
+            allowed_origins: Vec::new(),
+            request_timeout: REQUEST_DEADLINE,
+        },
+    )
+    .unwrap();
+    let base = format!("http://{}", server.addr());
+    std::thread::sleep(Duration::from_millis(20));
+    let denied = http_post(
+        &base,
+        &json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"n_close","arguments":{"id":"T-9"}}
+        }),
+    );
+    assert_eq!(denied["result"]["isError"], true);
+    assert_eq!(denied["result"]["structuredContent"]["allowed"], false);
+    let count = http_post(
+        &base,
+        &json!({
+            "jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"n_call_count","arguments":{"name":"close"}}
+        }),
+    );
+    assert_eq!(count["result"]["content"][0]["text"], "0");
+    let read = http_post(
+        &base,
+        &json!({
+            "jsonrpc":"2.0","id":3,"method":"tools/call",
+            "params":{"name":"n_read_note","arguments":{"key":"a"}}
+        }),
+    );
+    assert_ne!(read["result"]["isError"], true);
+    assert_eq!(read["result"]["content"][0]["text"], "alpha");
+    let _ = server.shutdown_and_join();
+    let _ = fs::remove_dir_all(dir);
+}

@@ -33,11 +33,12 @@ pub use returns::schema_from_shape;
 pub use plan::{ArgSource, Plan, PlannedArg, PlannedCall, PlannedFootprint};
 pub use plan_hash::{plan_hash, plan_hash_json, plan_v1_json};
 pub use policy::{
-    evaluate as evaluate_policy, evaluate_all as evaluate_policies, load_policy_file,
-    parse_policy, parse_policy_value, render_human as render_policy_human,
-    render_json as render_policy_json, result_json as policy_result_json, GateResult, Policy,
-    Violation, RULE_GATE_ALLOW_TOOLS, RULE_GATE_DENY_EFFECT, RULE_GATE_DENY_TOOL,
-    RULE_GATE_FORBID_WRITES, RULE_GATE_MAX_CALLS, RULE_GATE_MAX_FAN_OUT, RULE_GATE_MAX_STAGES,
+    evaluate as evaluate_policy, evaluate_all as evaluate_policies,
+    evaluate_direct_call, load_policy_file, parse_policy, parse_policy_value,
+    render_human as render_policy_human, render_json as render_policy_json,
+    result_json as policy_result_json, single_call_plan, GateResult, Policy, Violation,
+    RULE_GATE_ALLOW_TOOLS, RULE_GATE_DENY_EFFECT, RULE_GATE_DENY_TOOL, RULE_GATE_FORBID_WRITES,
+    RULE_GATE_MAX_CALLS, RULE_GATE_MAX_FAN_OUT, RULE_GATE_MAX_STAGES,
 };
 pub use params::{ArgProblem, ArgRef, Param, Params};
 pub use parse::echo_last_expression;

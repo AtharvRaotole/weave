@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 use serde_json::{json, Value as Json};
 use weave::{
-    evaluate_policies, parse_policy_value, policy_result_json, Effect, Engine, GateResult, Policy,
-    ToolSpec, Value,
+    evaluate_direct_call, evaluate_policies, parse_policy_value, policy_result_json, Effect,
+    Engine, GateResult, Policy, ToolSpec, Value,
 };
 
 pub mod framing;
@@ -258,7 +258,7 @@ fn tools_list(config: &ServerConfig) -> Json {
         }),
         json!({
             "name": "weave_run",
-            "description": "Run a Weave script. A final expression on its own line is printed automatically. Assign private results to variables to keep them out of stdout. Pure and read calls run in parallel; irreversible calls wait until the script is complete. Omit tools to use the server config (scripted tools and upstream MCP tools). When the server was started with --policy, the script is statically gated first; a denial returns isError with structured violations and executes zero tool calls.",
+            "description": "Run a Weave script. A final expression on its own line is printed automatically. Assign private results to variables to keep them out of stdout. Pure and read calls run in parallel; irreversible calls wait until the script is complete. Omit tools to use the server config (scripted tools and upstream MCP tools). When the server was started with --policy, the script is statically gated first (and direct tools/call on upstream/scripted tools is gated the same way); a denial returns isError with structured violations and executes zero tool calls.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -474,13 +474,24 @@ fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) ->
         "weave_check" => weave_check(&args, config),
         "weave_replay" => weave_replay(&args, config),
         other => match config.tools.iter().find(|tool| tool.name == other) {
-            Some(tool) => call_configured(tool, &args),
+            Some(tool) => {
+                // Server --policy gates direct scripted tools/call the same as weave_run.
+                if let Err(denied) = enforce_direct_call_policy(config, &tool.name, tool.effect) {
+                    return Ok(denied);
+                }
+                call_configured(tool, &args)
+            }
             None => match config
                 .upstreams
                 .iter()
                 .find_map(|u| u.tools.iter().find(|t| t.name == other).map(|t| (u, t)))
             {
                 Some((upstream, tool)) => {
+                    // Fail closed: never forward a denied direct upstream call.
+                    if let Err(denied) = enforce_direct_call_policy(config, &tool.name, tool.effect)
+                    {
+                        return Ok(denied);
+                    }
                     // Same inputSchema checks scripts get, when check_args is on.
                     if let Some(params) = &tool.arg_check {
                         let kwargs = plain_json_object_kwargs(&args).map_err(|err| (-32602, err))?;
@@ -503,6 +514,26 @@ fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) ->
     match text {
         Ok(body) => Ok(tool_ok(&body)),
         Err(message) => Ok(tool_err(&message)),
+    }
+}
+
+/// Apply server `--policy` to a direct MCP `tools/call` before any invocation.
+fn enforce_direct_call_policy(
+    config: &ServerConfig,
+    tool_name: &str,
+    effect: Effect,
+) -> Result<(), Json> {
+    let Some(policy) = &config.policy else {
+        return Ok(());
+    };
+    match evaluate_direct_call(tool_name, effect, policy) {
+        Ok(gated) if gated.allowed => Ok(()),
+        Ok(gated) => {
+            let body = policy_result_json(&gated);
+            let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
+            Err(tool_err_structured(&text, body))
+        }
+        Err(err) => Err(tool_err(&err)),
     }
 }
 

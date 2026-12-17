@@ -7,8 +7,9 @@
 
 use serde::Deserialize;
 
+use crate::effect::Effect;
+use crate::plan::{Plan, PlannedCall, PlannedFootprint};
 use crate::plan_hash::{plan_hash, plan_v1_json};
-use crate::Plan;
 
 /// SARIF / structured rule ids for gate violations.
 pub const RULE_GATE_FORBID_WRITES: &str = "weave/gate/forbid-writes";
@@ -222,6 +223,61 @@ pub fn evaluate(plan: &Plan, policy: &Policy) -> Result<GateResult, String> {
     })
 }
 
+/// Build the static plan for a single direct MCP `tools/call` (one invocation).
+///
+/// Used so server `--policy` applies the same `forbid_writes` / `deny_effects` /
+/// `deny_tools` / `allow_tools` / `max_calls` / `max_fan_out` / `max_stages`
+/// rules to proxied upstream (and scripted) tools as to `weave_run` scripts.
+pub fn single_call_plan(tool_name: &str, effect: Effect) -> Plan {
+    let may_write = effect >= Effect::Reversible;
+    Plan {
+        calls: vec![PlannedCall {
+            id: 0,
+            line: 1,
+            col: 0,
+            tool: tool_name.to_string(),
+            effect: effect.as_str(),
+            min_count: 1,
+            max_count: Some(1),
+            args: Vec::new(),
+            data_from: Vec::new(),
+            control_from: Vec::new(),
+            reads: PlannedFootprint::Names { names: Vec::new() },
+            writes: if may_write {
+                Some(PlannedFootprint::All)
+            } else {
+                None
+            },
+            stage: Some(1),
+        }],
+        min_calls: 1,
+        max_calls: Some(1),
+        stages: Some(1),
+        max_effect: effect.as_str(),
+        may_write,
+    }
+}
+
+/// Evaluate a direct MCP `tools/call` against a policy (same rules as a plan).
+pub fn evaluate_direct_call(
+    tool_name: &str,
+    effect: Effect,
+    policy: &Policy,
+) -> Result<GateResult, String> {
+    evaluate(&single_call_plan(tool_name, effect), policy)
+}
+
+impl Policy {
+    /// Fail-closed check for a direct MCP tool invocation.
+    pub fn evaluate_direct_call(
+        &self,
+        tool_name: &str,
+        effect: Effect,
+    ) -> Result<GateResult, String> {
+        evaluate_direct_call(tool_name, effect, self)
+    }
+}
+
 /// Evaluate zero or more policies; an empty list is treated as an empty policy
 /// (always allowed). Violations from every policy are merged; `allowed` is true
 /// only when every policy allows. Used so an inline MCP policy cannot weaken a
@@ -334,5 +390,45 @@ mod tests {
             .violations
             .iter()
             .any(|v| v.message.contains("allow-list")));
+    }
+
+    #[test]
+    fn direct_call_honors_forbid_deny_allow_and_zero_bounds() {
+        let policy = parse_policy(r#"{ "forbid_writes": true }"#).unwrap();
+        assert!(!evaluate_direct_call("close", Effect::Irreversible, &policy)
+            .unwrap()
+            .allowed);
+        assert!(evaluate_direct_call("weather", Effect::Read, &policy)
+            .unwrap()
+            .allowed);
+
+        let deny_effect = parse_policy(r#"{ "deny_effects": ["irreversible"] }"#).unwrap();
+        assert!(!deny_effect
+            .evaluate_direct_call("charge", Effect::Irreversible)
+            .unwrap()
+            .allowed);
+
+        let deny_tool = parse_policy(r#"{ "deny_tools": ["charge"] }"#).unwrap();
+        assert!(!evaluate_direct_call("charge", Effect::Irreversible, &deny_tool)
+            .unwrap()
+            .allowed);
+
+        let allow = parse_policy(r#"{ "allow_tools": ["weather"] }"#).unwrap();
+        assert!(!evaluate_direct_call("charge", Effect::Read, &allow)
+            .unwrap()
+            .allowed);
+        assert!(evaluate_direct_call("weather", Effect::Read, &allow)
+            .unwrap()
+            .allowed);
+
+        for field in ["max_calls", "max_fan_out", "max_stages"] {
+            let policy = parse_policy(&format!(r#"{{ "{field}": 0 }}"#)).unwrap();
+            assert!(
+                !evaluate_direct_call("weather", Effect::Read, &policy)
+                    .unwrap()
+                    .allowed,
+                "{field}"
+            );
+        }
     }
 }

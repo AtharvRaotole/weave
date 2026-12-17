@@ -79,10 +79,19 @@ unreadable, malformed, unknown-key, or invalid-effect policies make
 `weave-mcp` exit non-zero immediately — it never serves without the requested
 policy.
 
-When a server policy is active, `weave_run` statically plans the script and
-evaluates it **before any tool call**. A denial returns `isError: true` with
-`structuredContent` `{ allowed, plan_hash, violations, plan }` and executes
-**zero** upstream/scripted tool invocations.
+When a server policy is active, it is enforced on **both**:
+
+1. **`weave_run`** — the script is statically planned and evaluated **before any
+   tool call**.
+2. **Direct `tools/call` forwarding** — each exposed upstream or scripted tool
+   is checked (via a one-call plan / `Policy::evaluate_direct_call`) **before**
+   the call is forwarded or executed. `forbid_writes`, `deny_effects`,
+   `deny_tools`, `allow_tools`, and zero bounds (`max_calls` / `max_fan_out` /
+   `max_stages`: `0`) all apply.
+
+A denial returns `isError: true` with `structuredContent`
+`{ allowed, plan_hash, violations, plan }` and executes **zero**
+upstream/scripted tool invocations.
 
 `weave_gate` evaluates without running:
 
@@ -94,10 +103,12 @@ evaluates it **before any tool call**. A denial returns `isError: true` with
 
 If the server has `--policy`, `weave_gate` uses it by default. An inline
 `policy` is evaluated **in addition**; it can only add restrictions and cannot
-weaken or bypass the server policy. The result is JSON text plus
-`structuredContent` with `allowed`, `plan_hash` (Python `plan_hash` parity),
-`violations`, and `plan` (plan.v1). The shared Rust evaluator lives in
-`weave::governance` so `weave-cli` and `weave-mcp` cannot drift.
+weaken or bypass the server policy. With neither a server `--policy` nor an
+inline `policy`, `weave_gate` evaluates an empty policy (always allowed aside
+from check/plan errors). The result is JSON text plus `structuredContent` with
+`allowed`, `plan_hash` (Python `plan_hash` parity), `violations`, and `plan`
+(plan.v1). The shared Rust evaluator lives in `weave::governance` so
+`weave-cli` and `weave-mcp` cannot drift.
 
 ## curl
 
