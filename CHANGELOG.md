@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- Opt-in per-client-IP HTTP rate limiting for `weave-mcp --http` (no new
+  crate deps):
+  - `--rate-limit-rps N` (`1..=100000`) and optional `--rate-limit-burst M`
+    (`1..=1000000`, defaults to `N`); burst without rps fails closed.
+    Requires `--http`. Invalid/non-numeric values fail closed with
+    control-char-safe errors.
+  - Bounded token bucket keyed on TCP peer `IpAddr` + `Instant` (never
+    `X-Forwarded-For`); table capped at 4096 with stale/LRU eviction.
+  - Applied before bearer auth except `GET /healthz` / `GET /readyz`
+    (Kubernetes probes never `429`). Exceeded → `429` + `Retry-After` +
+    `Cache-Control: no-store` + `{"error":"rate limit exceeded"}`.
+  - Prometheus `weave_mcp_http_rate_limited_total` when `--metrics` is on.
+  - Docs: [mcp-http.md](docs/mcp-http.md), [deployment.md](docs/deployment.md).
+
 - `weave-cli` output-path I/O hardening for `--trace-out` / `--sarif-out` (no
   new runtime deps):
   - Shared `fsutil::write_regular_file` (+ existing `write_regular_file_0600`)

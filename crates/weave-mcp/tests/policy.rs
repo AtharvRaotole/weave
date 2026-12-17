@@ -419,6 +419,8 @@ fn policy_enforced_over_http() {
             request_timeout: REQUEST_DEADLINE,
             metrics_enabled: false,
             shutdown_grace_secs: weave_mcp::http::DEFAULT_SHUTDOWN_GRACE_SECS,
+        rate_limit_rps: None,
+        rate_limit_burst: None,
         },
     )
     .unwrap();
@@ -628,6 +630,8 @@ fn direct_upstream_policy_enforced_over_stdio_and_http() {
             request_timeout: REQUEST_DEADLINE,
             metrics_enabled: false,
             shutdown_grace_secs: weave_mcp::http::DEFAULT_SHUTDOWN_GRACE_SECS,
+        rate_limit_rps: None,
+        rate_limit_burst: None,
         },
     )
     .unwrap();
