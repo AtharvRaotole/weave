@@ -299,7 +299,13 @@ fn read_json_string(bytes: &[u8], i: usize) -> Result<(String, usize), AuditAnch
                     if j + 4 >= bytes.len() {
                         return Err(AuditAnchorError::MalformedJson);
                     }
-                    let hex = std::str::from_utf8(&bytes[j + 1..j + 5])
+                    // Strict ASCII hex only — reject `+`, whitespace, `_`, etc.
+                    // that `from_str_radix` / language `int(..., 16)` may accept.
+                    let hex_bytes = &bytes[j + 1..j + 5];
+                    if !hex_bytes.iter().all(|b| b.is_ascii_hexdigit()) {
+                        return Err(AuditAnchorError::MalformedJson);
+                    }
+                    let hex = std::str::from_utf8(hex_bytes)
                         .map_err(|_| AuditAnchorError::MalformedJson)?;
                     let code = u16::from_str_radix(hex, 16)
                         .map_err(|_| AuditAnchorError::MalformedJson)?;

@@ -2176,8 +2176,16 @@ def _anchor_read_json_string(data: bytes, i: int) -> tuple[str, int]:
             elif esc == 0x75:  # u
                 if j + 4 >= n:
                     _anchor_fail("malformed anchor JSON")
+                hex_bytes = data[j + 1 : j + 5]
+                # Strict ASCII hex only — reject ``+``, whitespace, ``_``, etc.
+                # that Python ``int(..., 16)`` would otherwise accept.
+                if not all(
+                    (0x30 <= b <= 0x39) or (0x41 <= b <= 0x46) or (0x61 <= b <= 0x66)
+                    for b in hex_bytes
+                ):
+                    _anchor_fail("malformed anchor JSON")
                 try:
-                    hex_part = data[j + 1 : j + 5].decode("ascii")
+                    hex_part = hex_bytes.decode("ascii")
                     code = int(hex_part, 16)
                 except (UnicodeDecodeError, ValueError):
                     _anchor_fail("malformed anchor JSON")

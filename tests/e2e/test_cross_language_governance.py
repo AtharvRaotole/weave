@@ -760,3 +760,31 @@ def test_cross_language_governance_roundtrip():
         assert py_rw.valid is False
         ts_rw = _ts_verify_audit(rewritten, checkpoint_path=ckpt_only)
         assert ts_rw["valid"] is False
+
+        # Restart refusal: truncated log + existing head/checkpoint must fail
+        # weave-mcp startup without clobbering the head anchor file.
+        head_before = head_anchor_path.read_bytes()
+        shutil.copyfile(truncated, audit_path)
+        restart = subprocess.run(
+            [
+                str(WEAVE_MCP_BIN),
+                "--http",
+                f"127.0.0.1:{_free_port()}",
+                "--policy",
+                str(policy_live),
+                "--audit-log",
+                str(audit_path),
+                "--audit-chain",
+                "--audit-head-anchor",
+                str(head_anchor_path),
+                "--audit-checkpoint",
+                str(checkpoint_path),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert restart.returncode != 0, restart.stdout + restart.stderr
+        assert "refusing" in (restart.stderr or "").lower(), restart.stderr
+        assert head_anchor_path.read_bytes() == head_before, "head anchor was clobbered"

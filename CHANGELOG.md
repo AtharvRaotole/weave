@@ -7,17 +7,21 @@
   - `weave-mcp --audit-head-anchor PATH` atomically rewrites tip
     `{"seq":N,"hash":"sha256:…"}`; `--audit-checkpoint PATH` (+ optional
     `--audit-checkpoint-every N`) appends mid-chain JSONL pins (requires
-    `--audit-chain`).
+    `--audit-chain`). Startup verifies any existing head/checkpoint under the
+    exclusive audit-log lock and **refuses to overwrite** on truncation /
+    rewrite-from-genesis / empty-log mismatch. Anchor updates run inside that
+    same lock so concurrent writers keep checkpoint `seq` monotonic.
   - `weave audit --head-anchor PATH` / `--checkpoint PATH` verify those files
     (hardened regular-file reads; strict `u64` tokens; BOM / unknown /
     duplicate-key / oversize fail closed; zero-echo errors).
   - Python `weave.governance` and TypeScript `@weave-lang/sdk` gain matching
     `head_anchor_path` / `checkpoint_path` (and in-memory) options on
     `verify_audit_log` / `verifyAuditLog`, plus shared parse helpers.
+    `\uXXXX` escapes require exactly 4 ASCII hex digits in all three languages.
   - Shared golden fixture
     [`tests/fixtures/audit_anchor_vectors.json`](tests/fixtures/audit_anchor_vectors.json);
     E2E extends live MCP roundtrip with real anchor files and truncation /
-    rewrite-from-genesis rejection across all three verifiers.
+    rewrite-from-genesis / restart-refusal rejection across all three verifiers.
 
 - CI cross-language governance end-to-end job (`e2e-cross-language` in
   `.github/workflows/ci.yml`) plus

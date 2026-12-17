@@ -233,6 +233,35 @@
           "hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
         }
       ]
+    },
+    {
+      "id": "head-unicode-escape-plus",
+      "kind": "head",
+      "valid": false,
+      "text": "{\"seq\":1,\"hash\":\"\\u+071\"}",
+      "expect": {
+        "reason_substrings": ["malformed"]
+      },
+      "must_not_echo": ["+071"]
+    },
+    {
+      "id": "head-unicode-escape-space",
+      "kind": "head",
+      "valid": false,
+      "text": "{\"seq\":1,\"hash\":\"\\u 071\"}",
+      "expect": {
+        "reason_substrings": ["malformed"]
+      }
+    },
+    {
+      "id": "head-unicode-escape-underscore",
+      "kind": "head",
+      "valid": false,
+      "text": "{\"seq\":1,\"hash\":\"\\u0_71\"}",
+      "expect": {
+        "reason_substrings": ["malformed"]
+      },
+      "must_not_echo": ["0_71"]
     }
   ],
   "verify_cases": [
