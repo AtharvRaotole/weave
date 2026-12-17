@@ -6,8 +6,11 @@
 //! require a regular file — never trusting the path's pre-open metadata alone.
 
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
+
+/// Default size cap for JSON config files (`--policy`, `--tools-file`, receipts).
+pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Why [`open_regular_file`] rejected a path. Callers map these to UX messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +18,26 @@ pub enum RegularFileError {
     Unreadable,
     Directory,
     NotRegular,
+}
+
+/// Why [`read_regular_file_bounded`] rejected a path or its contents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundedReadError {
+    Unreadable,
+    Directory,
+    NotRegular,
+    /// File exceeded `max_bytes` (exclusive of any trailing unread content).
+    TooLarge,
+}
+
+impl From<RegularFileError> for BoundedReadError {
+    fn from(err: RegularFileError) -> Self {
+        match err {
+            RegularFileError::Unreadable => BoundedReadError::Unreadable,
+            RegularFileError::Directory => BoundedReadError::Directory,
+            RegularFileError::NotRegular => BoundedReadError::NotRegular,
+        }
+    }
 }
 
 /// Open `path` for reading and verify the opened file descriptor is a regular
@@ -67,6 +90,26 @@ fn open_regular_file_fallback(path: &Path) -> Result<File, RegularFileError> {
         return Err(RegularFileError::NotRegular);
     }
     Ok(file)
+}
+
+/// Open `path` as a regular file (`O_NONBLOCK` + fd `fstat` on Unix) and read
+/// at most `max_bytes` into memory. Fail closed on directories, FIFOs, devices,
+/// unreadable paths, and files larger than `max_bytes` (detects overflow by
+/// attempting to read one extra byte). Never hangs on a named pipe.
+pub fn read_regular_file_bounded(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Vec<u8>, BoundedReadError> {
+    let file = open_regular_file(path)?;
+    let mut limited = file.take(max_bytes.saturating_add(1));
+    let mut bytes = Vec::new();
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|_| BoundedReadError::Unreadable)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(BoundedReadError::TooLarge);
+    }
+    Ok(bytes)
 }
 
 /// Create/truncate `path` as a regular file and write `bytes`.
@@ -256,6 +299,20 @@ mod tests {
         let mut buf = String::new();
         std::io::Read::read_to_string(&mut file, &mut buf).unwrap();
         assert_eq!(buf, "hello");
+    }
+
+    #[test]
+    fn read_bounded_ok_and_too_large() {
+        let path = temp_path("bounded.txt");
+        fs::write(&path, b"abcdef").unwrap();
+        assert_eq!(
+            read_regular_file_bounded(&path, 6).unwrap(),
+            b"abcdef"
+        );
+        assert_eq!(
+            read_regular_file_bounded(&path, 5).unwrap_err(),
+            BoundedReadError::TooLarge
+        );
     }
 
     #[test]

@@ -1,10 +1,12 @@
 //! Tool declarations from `--tool` flags and `--tools-file` manifests.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::path::Path;
 
 use serde_json::Value as Json;
 use weave::{Effect, Engine, Footprint, ToolSpec, Value};
+
+use crate::fsutil::{self, BoundedReadError, MAX_CONFIG_BYTES};
 
 #[derive(Clone, Debug)]
 pub struct ToolFlag {
@@ -73,8 +75,25 @@ fn validate_behavior(name: &str, behavior: &str, has_result: bool) -> Result<(),
 }
 
 /// Load tools from a JSON array or `{ "tools": [...] }` object.
+///
+/// Uses the same fail-closed regular-file reader as `--policy` (max 1 MiB) so a
+/// FIFO / `/dev/zero` / directory cannot hang or OOM the CLI.
 pub fn load_tools_file(path: &str) -> Result<Vec<ToolFlag>, String> {
-    let text = fs::read_to_string(path).map_err(|err| format!("{path}: {err}"))?;
+    let bytes = fsutil::read_regular_file_bounded(Path::new(path), MAX_CONFIG_BYTES).map_err(
+        |err| match err {
+            BoundedReadError::Directory => format!("{path}: tools-file path is a directory"),
+            BoundedReadError::NotRegular => {
+                format!("{path}: tools-file path is not a regular file")
+            }
+            BoundedReadError::Unreadable => format!("{path}: tools-file is unreadable"),
+            BoundedReadError::TooLarge => format!("{path}: tools-file exceeds 1 MiB limit"),
+        },
+    )?;
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return Err(format!("{path}: tools-file must not begin with a UTF-8 BOM"));
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| format!("{path}: tools-file is not valid UTF-8"))?;
     parse_tools_json(&text).map_err(|err| format!("{path}: {err}"))
 }
 

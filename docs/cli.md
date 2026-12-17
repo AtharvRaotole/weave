@@ -27,9 +27,14 @@ cargo build -p weave-cli --release
 | `weave audit LOG_PATH` | Validate + summarize a weave-mcp JSONL audit log |
 | `weave receipt sign …` | Mint a canonical HMAC-SHA256 `ApprovalReceipt` |
 | `weave receipt verify …` | Verify an `ApprovalReceipt` (exit 2 on check failure) |
+| `weave policy check PATH` | Validate `policy.json` and print `policy_digest` (+ declared `policy_id`) |
+| `weave policy digest PATH` | Print only the content `policy_digest` (`sha256:…`) |
 
 `FILE` may be `-` to read the Weave script from **stdin** (hard-capped at
-**4 MiB** so hostile input cannot OOM the process).
+**4 MiB** so hostile input cannot OOM the process). Script, `--policy`,
+`--tools-file`, plan, receipt, and trace paths use Unix `O_NONBLOCK` + fd
+`fstat` regular-file checks (JSON configs capped at **1 MiB**) so FIFOs,
+devices, and directories fail closed without hanging.
 
 ### Tool catalog
 
@@ -112,6 +117,44 @@ required fields include `calls`, `min_calls`, `max_calls`, `stages`,
 `max_effect`, and `may_write`. Bounds may be JSON `null` when a loop bound is
 only known at run time.
 
+## `policy` — validate and fingerprint `policy.json`
+
+```bash
+weave policy check <policy.json | --policy PATH> [--format text|json] \
+  [--expected-digest sha256:HEX]
+weave policy digest <policy.json | --policy PATH>
+```
+
+Fail-closed validation of the same `deny_unknown_fields` policy document used by
+`weave gate --policy` and `weave-mcp --policy`. On success, prints a content
+**`policy_digest`** of `sha256:` + SHA-256 of the **exact UTF-8 file bytes**
+(via `weave::sha256_hex_prefixed`). Pin that digest with `--expected-digest` in
+CI so the policy file cannot drift unnoticed.
+
+The optional declared **`policy_id`** field inside `policy.json` is a separate
+stable string. That is what `weave receipt sign --policy-id` / `weave gate`
+receipt binding verify against — **not** the SHA-256 file digest. Do not pass
+`policy_digest` to `--policy-id`.
+
+| Flag | Notes |
+| --- | --- |
+| `--format text\|json` | Default `text`. `--json` is shorthand for `--format json` |
+| `--expected-digest` | Strict `sha256:` + 64 lowercase hex. Mismatch / malformed exits **1** (JSON format still emits `{ "valid": false, … }`) |
+| positional / `--policy` | Exactly one policy path (regular file, max **1 MiB**) |
+
+Rejects (exit **1**, **zero-echo** — never interpolate field names, values, tool
+names, or paths): missing path, directory, FIFO / device, UTF-8 BOM, invalid
+UTF-8, malformed JSON, unknown fields, empty / whitespace tool names, duplicate
+tool or effect entries, and oversized files. Text stderr escapes control/ANSI
+bytes; declared `policy_id` in success output is also escaped.
+
+`--format text` reports `valid`, `policy_digest`, optional declared `policy_id`,
+and summary counts (`forbid_writes`, `deny_effects`, `deny_tools`, `allow_tools`,
+`require_approval_for_effects`, `max_calls`, `max_fan_out`, `max_stages`).
+`--format json` emits `{ "valid", "policy_digest", "summary" }` (plus
+`policy_id` when declared) on success or `{ "valid": false, "error", "errors" }`
+on failure.
+
 ## `gate` — pre-execution policy
 
 ```bash
@@ -120,11 +163,13 @@ weave gate FILE --policy policy.json [--tools-file PATH] [--tool ...] [--json] \
   [--receipt-max-ttl-secs SECS]
 ```
 
-Policy JSON (`deny_unknown_fields` — typos fail loudly):
+Policy JSON (`deny_unknown_fields` — typos fail loudly). `--policy` uses the same
+hardened reader and extras validation as `weave policy check` (empty/duplicate
+tool entries and duplicate effect entries fail closed):
 
 | Field | Semantics |
 | --- | --- |
-| `policy_id` | Optional stable id (empty/whitespace rejected). When set, verified receipts must carry the same `policy_id` |
+| `policy_id` | Optional stable id for receipt binding (empty/whitespace rejected). When set, verified receipts must carry the same `policy_id` — this is **not** the file `policy_digest` |
 | `forbid_writes` | Deny when `plan.may_write` |
 | `deny_effects` | Deny listed effects; every entry must be exactly `pure`/`read`/`reversible`/`irreversible` (typos / wrong case → exit 1) |
 | `require_approval_for_effects` | Require a verified HMAC `ApprovalReceipt` when the plan includes any listed effect (same strict effect names as `deny_effects`). Supply `--approval-receipt` + `--approval-secret-env`, or use `weave-mcp` / `@weave-lang/sdk` |
@@ -291,9 +336,9 @@ truncation and rollbacks against an external checkpoint.
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Success: check/plan/run ok; `gate` allowed; `diff` identical; `audit` clean |
+| `0` | Success: check/plan/run ok; `gate` allowed; `diff` identical; `audit` clean; `policy check` valid |
 | `2` | `gate` denied (check passed); `diff` diverged; `audit --fail-on-denied` with denied events |
-| `1` | Usage, IO, invalid policy/tools JSON, script check/plan error, malformed trace/audit line |
+| `1` | Usage, IO, invalid policy/tools JSON, script check/plan error, malformed trace/audit line, `policy check` mismatch |
 
 With `--format sarif`:
 

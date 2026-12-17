@@ -1,12 +1,13 @@
-//! `weave check|plan|gate|run|replay|trace|diff|audit|receipt` for scripts whose
-//! tools are echo or const. Host functions with real bodies are registered from
-//! Python. This binary is a standalone Rust pre-execution governance CLI (no
-//! Python or Node runtime required).
+//! `weave check|plan|gate|run|replay|trace|diff|audit|receipt|policy` for scripts
+//! whose tools are echo or const. Host functions with real bodies are registered
+//! from Python. This binary is a standalone Rust pre-execution governance CLI
+//! (no Python or Node runtime required).
 
 mod audit;
 mod diff;
 mod fsutil;
 mod gate;
+mod policy;
 mod receipt;
 mod sarif;
 mod source;
@@ -35,7 +36,9 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
         Outcome::Err(err) => {
-            eprintln!("weave: {err}");
+            // Escape C0/C1/DEL/ANSI so hostile policy paths / declared ids cannot
+            // inject CSI sequences into the terminal (same helper as audit/receipt).
+            eprintln!("weave: {}", audit::escape_cli_error(&err));
             ExitCode::from(1)
         }
     }
@@ -88,6 +91,7 @@ fn run(args: impl Iterator<Item = String>) -> Outcome {
         "diff" => cmd_diff(rest),
         "audit" => cmd_audit(rest),
         "receipt" => cmd_receipt(rest),
+        "policy" => cmd_policy(rest),
         other => Outcome::Err(format!("unknown command `{other}`\n{HELP}")),
     }
 }
@@ -116,15 +120,21 @@ weave receipt verify <receipt.json>
             (--plan <plan.wv | -> | --plan-hash sha256:HEX)
             --secret-env VAR [--policy-id ID] [--max-ttl-secs N]
             [--tools-file PATH] [--tool ...] [--format text|json]
+weave policy check <policy.json | --policy PATH>
+            [--format text|json] [--expected-digest sha256:HEX]
+weave policy digest <policy.json | --policy PATH>
 
 FILE may be `-` to read the Weave script from stdin (max 4 MiB).
+Script / policy / tools-file / plan / receipt / trace paths use O_NONBLOCK +
+fd fstat regular-file checks (max 1 MiB for JSON configs; 4 MiB for scripts
+and traces) so FIFOs, devices, and directories fail closed without hanging.
 --tools-file is a JSON array or { \"tools\": [...] } with name, effect, and
 optional arity, reads, writes, behavior, result.
 --tool fields: name, effect (pure|read|reversible|irreversible), arity,
 behavior (echo|const), result (a string, required for const),
 reads and writes (footprint templates separated by `;`, e.g. writes=ticket:{0}).
 echo returns its single positional argument.
---format selects stdout encoding for check/gate (default text). --json is
+--format selects stdout encoding for check/gate/policy (default text). --json is
 shorthand for --format json. --sarif-out writes SARIF 2.1.0 to a file while
 leaving stdout in the selected format.
 --approval-receipt PATH supplies an HMAC ApprovalReceipt JSON file for
@@ -145,10 +155,16 @@ ApprovalReceipt files (same payload as weave-mcp / Python / TypeScript). The
 HMAC secret is read only from --secret-env (never as a CLI flag). Secrets and
 signatures are never echoed on error or verify-failure paths. verify exits 2
 when the receipt parses but checks fail; exit 1 for usage/IO/malformed JSON.
+weave policy check|digest validates policy.json (deny_unknown_fields) and
+prints policy_digest (sha256 of the exact UTF-8 file bytes) for CI drift
+pinning via --expected-digest. Declared policy_id inside the JSON (if any) is
+reported separately and is what weave receipt sign --policy-id binds — not the
+file digest. Errors never echo file contents, field names, or values; text
+stderr escapes control/ANSI bytes.
 
 Exit codes: 0 success / identical / policy allowed / audit clean / receipt
-valid; 2 policy denied, traces diverged, audit --fail-on-denied, or receipt
-verify failed; 1 usage, IO, parse, or check error.
+valid / policy check valid; 2 policy denied, traces diverged, audit
+--fail-on-denied, or receipt verify failed; 1 usage, IO, parse, or check error.
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -411,8 +427,7 @@ fn cmd_replay(args: &[String]) -> Result<String, String> {
     let flags = parse_flags(args, true)?;
     let source = source::read_script(&flags.file)?;
     let trace_path = flags.trace.as_deref().unwrap();
-    let trace_text = fs::read_to_string(trace_path).map_err(|err| format!("{trace_path}: {err}"))?;
-    let trace = Trace::from_json(&trace_text).map_err(|err| err.to_string())?;
+    let trace = diff::load_trace(trace_path)?;
     let result = engine_from(&flags.tools)
         .replay(&source, &trace)
         .map_err(|err| err.to_string())?;
@@ -442,12 +457,8 @@ fn cmd_gate(args: &[String]) -> Outcome {
         Some(path) => path,
         None => return Outcome::Err("--policy is required".into()),
     };
-    let policy_text = match fs::read_to_string(policy_path) {
-        Ok(text) => text,
-        Err(err) => return Outcome::Err(format!("{policy_path}: {err}")),
-    };
-    let policy = match gate::parse_policy(&policy_text) {
-        Ok(policy) => policy,
+    let loaded = match policy::load_and_validate_policy(Path::new(policy_path)) {
+        Ok(loaded) => loaded,
         Err(err) => return Outcome::Err(err),
     };
     let approval = match load_gate_approval(&flags) {
@@ -483,7 +494,7 @@ fn cmd_gate(args: &[String]) -> Outcome {
         receipt: approval.receipt.as_ref(),
         max_ttl_secs: flags.receipt_max_ttl_secs,
     };
-    let result = match gate::evaluate_with_approval(&plan, &policy, &approval_input) {
+    let result = match gate::evaluate_with_approval(&plan, &loaded.policy, &approval_input) {
         Ok(result) => result,
         Err(err) => return Outcome::Err(err),
     };
@@ -526,8 +537,6 @@ struct LoadedApproval {
     secret: Option<Vec<u8>>,
     receipt: Option<gate::ApprovalReceipt>,
 }
-
-const MAX_RECEIPT_BYTES: u64 = 1024 * 1024;
 
 /// Load optional `--approval-receipt` + `--approval-secret-env`.
 /// Fail closed without echoing receipt contents or the secret value.
@@ -573,30 +582,26 @@ fn load_approval_secret(var: &str) -> Result<Vec<u8>, String> {
 }
 
 fn load_approval_receipt(path: &str) -> Result<gate::ApprovalReceipt, String> {
-    use std::io::Read;
-
     // Open with O_NONBLOCK on Unix and fstat the fd so a FIFO/symlink TOCTOU
-    // swap cannot hang open(2). See `fsutil::open_regular_file`.
-    let file = fsutil::open_regular_file(Path::new(path)).map_err(|err| match err {
-        fsutil::RegularFileError::Directory => {
+    // swap cannot hang open(2). See `fsutil::read_regular_file_bounded`.
+    let bytes = fsutil::read_regular_file_bounded(
+        Path::new(path),
+        fsutil::MAX_CONFIG_BYTES,
+    )
+    .map_err(|err| match err {
+        fsutil::BoundedReadError::Directory => {
             "approval receipt path is a directory".to_string()
         }
-        fsutil::RegularFileError::NotRegular => {
+        fsutil::BoundedReadError::NotRegular => {
             "approval receipt path is not a regular file".to_string()
         }
-        fsutil::RegularFileError::Unreadable => {
+        fsutil::BoundedReadError::Unreadable => {
             "approval receipt file is unreadable".to_string()
         }
+        fsutil::BoundedReadError::TooLarge => {
+            "approval receipt file exceeds 1 MiB limit".to_string()
+        }
     })?;
-    // Bound the read so special/huge files cannot hang `weave gate`.
-    let mut limited = file.take(MAX_RECEIPT_BYTES + 1);
-    let mut bytes = Vec::new();
-    limited
-        .read_to_end(&mut bytes)
-        .map_err(|_| "approval receipt file is unreadable".to_string())?;
-    if bytes.len() as u64 > MAX_RECEIPT_BYTES {
-        return Err("approval receipt file exceeds 1 MiB limit".into());
-    }
     let value: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| "approval receipt is not valid JSON".to_string())?;
     // from_value messages are structural only (never echo signature / fields).
@@ -654,6 +659,14 @@ fn cmd_receipt(args: &[String]) -> Outcome {
         receipt::ReceiptOutcome::Ok(text) => Outcome::Ok(text),
         receipt::ReceiptOutcome::Denied(text) => Outcome::Denied(text),
         receipt::ReceiptOutcome::Err(err) => Outcome::Err(err),
+    }
+}
+
+fn cmd_policy(args: &[String]) -> Outcome {
+    match policy::run(args) {
+        policy::PolicyOutcome::Ok(text) => Outcome::Ok(text),
+        policy::PolicyOutcome::Fail(text) => Outcome::Fail(text),
+        policy::PolicyOutcome::Err(err) => Outcome::Err(err),
     }
 }
 
@@ -799,8 +812,7 @@ fn cmd_trace(args: &[String]) -> Result<String, String> {
     if args.len() != 1 {
         return Err("trace takes one path".into());
     }
-    let text = fs::read_to_string(path).map_err(|err| format!("{path}: {err}"))?;
-    let trace = Trace::from_json(&text).map_err(|err| err.to_string())?;
+    let trace = diff::load_trace(path)?;
     Ok(render_trace(&trace))
 }
 
