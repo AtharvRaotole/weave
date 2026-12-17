@@ -22,13 +22,54 @@
     <pre>weave demo
 weave demo --source &gt; my_weave_demo.py
 python my_weave_demo.py</pre>
-    <p>The Rust CLI also supports the following commands with echo and const tools.</p>
-    <pre>weave check FILE [--tool name=weather,effect=read,arity=1]
-weave run FILE [--tool name=weather,effect=read,behavior=echo] [--trace-out trace.json]
-weave replay FILE --trace trace.json [--tool ...]
-weave trace trace.json</pre>
+
+    <p>The Rust <code>weave-cli</code> binary is a standalone pre-execution governance CLI (no Python or Node runtime required). Build with <code>cargo build -p weave-cli --release</code>.</p>
+
+    <h2>Commands</h2>
+    <pre>weave check FILE [--tools-file PATH] [--tool name=...,effect=read,arity=1]
+             [--format text|json|sarif] [--json] [--sarif-out PATH]
+weave plan FILE [--tools-file PATH] [--tool ...] [--json]
+weave gate FILE --policy POLICY.json [--tools-file PATH] [--tool ...]
+            [--format text|json|sarif] [--json] [--sarif-out PATH]
+weave run FILE [--tools-file PATH] [--tool name=...,effect=read,behavior=echo] [--trace-out PATH]
+weave replay FILE --trace PATH [--tools-file PATH] [--tool ...]
+weave trace PATH
+weave diff TRACE_A TRACE_B [--json]</pre>
+
+    <p><code>FILE</code> may be <code>-</code> to read the Weave script from stdin (hard-capped at 4&nbsp;MiB). <code>--tools-file</code> accepts a JSON array or <code>{ "tools": [...] }</code> with <code>name</code>, <code>effect</code>, and optional <code>arity</code>, <code>reads</code>, <code>writes</code>, <code>behavior</code>, <code>result</code>.</p>
     <p><code>behavior=echo</code> returns the single positional argument. <code>behavior=const</code> returns the <code>result</code> string. Effects are <code>pure</code>, <code>read</code>, <code>reversible</code>, and <code>irreversible</code>.</p>
-    <p><code>trace</code> prints one row per recorded call: sequence, line, tool, effect, arguments, result, and error.</p>
+    <p><code>trace</code> prints one row per recorded call: sequence, line, tool, effect, arguments, result, and error. <code>diff</code> compares two Weave <code>Trace</code> JSON files.</p>
+
+    <h2>Output formats</h2>
+    <p><code>weave check</code> and <code>weave gate</code> accept <code>--format text|json|sarif</code>. <code>--json</code> is shorthand for <code>--format json</code>. Conflicting flags such as <code>--json --format sarif</code> exit 1. <code>--sarif-out PATH</code> writes SARIF 2.1.0 to a file while keeping the selected stdout format.</p>
+    <p>SARIF documents use schema <code>https://json.schemastore.org/sarif-2.1.0.json</code>, version <code>2.1.0</code>, and stable rule IDs such as <code>weave/check/diagnostic</code> and <code>weave/gate/forbid-writes</code>. Artifact URIs are normalized relative paths with RFC&nbsp;3986 percent-encoded segments, or <code>stdin</code> when reading <code>-</code>. Line/column regions are included when diagnostics provide them.</p>
+
+    <h2>Policy gate</h2>
+    <pre>weave gate FILE --policy policy.json [--tools-file PATH] [--tool ...] [--format sarif]</pre>
+    <p>Policy fields: <code>forbid_writes</code>, <code>deny_effects</code>, <code>deny_tools</code>, <code>allow_tools</code>, <code>max_calls</code>, <code>max_fan_out</code>, <code>max_stages</code>. Unknown policy keys and misspelled effects fail closed (exit 1). Unbounded loops fail closed when <code>max_calls</code> / <code>max_fan_out</code> / <code>max_stages</code> are set.</p>
+
+    <h2>Exit codes</h2>
+    <ul>
+      <li><code>0</code> — success / identical / policy allowed (SARIF with empty <code>results</code>)</li>
+      <li><code>2</code> — <code>gate</code> denied or <code>diff</code> diverged (SARIF still emitted on stdout for upload)</li>
+      <li><code>1</code> — usage, IO, invalid policy/tools, or check/plan error (<code>check --format sarif</code> still emits SARIF on stdout when diagnostics fail)</li>
+    </ul>
+
+    <h2>Reusable GitHub Action</h2>
+    <p>Root <code>action.yml</code> is a composite action for PR/CI policy gating. Pass inputs via <code>env:</code> (quoted); pin third-party actions by full commit SHA.</p>
+    <pre>- uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+# Pin to a full 40-character commit SHA (do not use a mutable tag):
+- uses: AtharvRaotole/weave@04092ead157acf5f44fd3a94cbf3ca017c23b37b
+  with:
+    files: scripts/*.weave
+    command: gate
+    policy: policies/ci.json
+    tools-file: tools/catalog.json
+    sarif-file: weave.sarif
+- uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
+  with:
+    sarif_file: weave.sarif</pre>
+    <p>Outputs: <code>passed</code>, <code>sarif-file</code>, <code>violations-count</code>. See <a href="cli.md">cli.md</a> for the full reference.</p>
   </main>
 </body>
 </html>
