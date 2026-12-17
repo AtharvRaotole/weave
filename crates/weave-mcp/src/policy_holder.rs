@@ -420,4 +420,45 @@ mod tests {
         assert!(p.starts_with("sha256:0123456789ab"));
         assert!(p.contains('…'));
     }
+
+    #[test]
+    fn audit_fail_closed_aborts_swap_on_audit_write_failure() {
+        use crate::AuditLog;
+
+        let dir = tmp_dir("audit-fail-closed");
+        let policy_path = dir.join("policy.json");
+        write_policy(&policy_path, r#"{ "max_calls": 1 }"#);
+        let (policy, digest) = load_server_policy_with_digest(&policy_path).unwrap();
+        let holder = PolicyHolder::from_file(policy_path.clone(), policy, digest.clone());
+
+        let audit_path = dir.join("audit.jsonl");
+        let log = AuditLog::open_with_chain(&audit_path, true).unwrap();
+        // Inode-swap the audit file so the next durable write fails closed.
+        let replacement = dir.join("audit-replacement.jsonl");
+        fs::write(&replacement, "").unwrap();
+        fs::rename(&replacement, &audit_path).unwrap();
+
+        // Valid new policy on disk — would swap without audit-fail-closed.
+        write_policy(&policy_path, r#"{ "max_calls": 99 }"#);
+        let err = apply_policy_reload(
+            &holder,
+            Some(&log),
+            true,
+            None,
+            Transport::Stdio,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("audit") || err.contains("fail-closed"),
+            "{err}"
+        );
+        assert_eq!(
+            holder.digest(),
+            digest,
+            "previous policy must stay active under --audit-fail-closed"
+        );
+        assert_eq!(holder.snapshot().max_calls, Some(1));
+
+        let _ = fs::remove_dir_all(dir);
+    }
 }

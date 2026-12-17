@@ -1267,6 +1267,9 @@ fn read_line_limited(
             {
                 return Err(ReadError::Timeout);
             }
+            // SIGHUP (and other signals) can surface as EINTR on worker reads;
+            // retry so an in-flight request body is never dropped.
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(err) => return Err(ReadError::Io(err.to_string())),
         };
         if available.is_empty() {
@@ -1312,6 +1315,9 @@ fn read_exact_deadline(
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock || err.kind() == std::io::ErrorKind::TimedOut => {
                 return Err(ReadError::Timeout);
             }
+            // SIGHUP (and other signals) can surface as EINTR on worker reads;
+            // retry so an in-flight request body is never dropped.
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(err) => return Err(ReadError::Io(err.to_string())),
         }
     }

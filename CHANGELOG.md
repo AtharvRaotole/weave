@@ -14,6 +14,10 @@
     `event: "policy_reload"` with `outcome` + digests (chain-safe). Under
     `--audit-fail-closed`, a failed audit write aborts the swap so the chain
     never silently drifts from the live policy.
+  - `weave audit` allowlists `outcome` / `previous_policy_digest` /
+    `policy_digest` so `--verify-chain` accepts reload lines (Python/TS
+    verifiers already tolerate the extra fields). HTTP body reads retry on
+    `EINTR` so `SIGHUP` cannot drop an in-flight request.
   - Docs: [mcp-http.md](docs/mcp-http.md), [deployment.md](docs/deployment.md),
     `crates/weave-mcp/README.md`.
 

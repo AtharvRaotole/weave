@@ -359,7 +359,41 @@ fn sighup_reloads_policy_fail_closed_with_metrics_and_audit_chain() {
     let entries = verify_chain_file(&audit_path).expect("audit chain must verify");
     assert!(entries >= 2, "expected reload audit lines, got {entries}");
 
+    // Real CLI verifier must accept policy_reload fields (allowlist interop).
+    let bin = weave_bin();
+    assert!(
+        bin.is_file(),
+        "expected weave CLI at {} (run cargo test --workspace)",
+        bin.display()
+    );
+    let out = Command::new(&bin)
+        .args([
+            "audit",
+            audit_path.to_str().unwrap(),
+            "--verify-chain",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "weave audit --verify-chain failed:\nstderr={}\nstdout={}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let parsed: Json = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed["chain_verified"], true, "{parsed}");
+    assert!(
+        parsed["total_events"].as_u64().unwrap_or(0) >= 2,
+        "{parsed}"
+    );
+
     let _ = fs::remove_dir_all(dir);
+}
+
+fn weave_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_weave-mcp")).with_file_name("weave")
 }
 
 #[test]
