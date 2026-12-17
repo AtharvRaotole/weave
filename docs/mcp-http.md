@@ -116,12 +116,15 @@ empty `VAR` exits non-zero at startup.
 
 When the policy lists `require_approval_for_effects`, `weave_run` / `weave_gate`
 accept an optional `approval_receipt` argument. Receipts match Python
-`weave.governance.ApprovalReceipt` (canonical sorted-key JSON signing payload,
-lowercase hex HMAC, optional `expires_at`, `deny_unknown_fields`). Verification
-is constant-time and fail-closed (missing/empty secret, invalid hex, wrong
+`weave.governance.ApprovalReceipt`, Rust `weave::receipt::ApprovalReceipt`, and
+TypeScript `@weave-lang/sdk` `mintApprovalReceipt` /
+`verifyApprovalReceipt` (canonical sorted-key JSON signing payload, lowercase hex
+HMAC, optional `expires_at`, `deny_unknown_fields`). Verification is
+constant-time and fail-closed (missing/empty secret, invalid hex, wrong
 signature, plan-hash mismatch, expired `expires_at <= now`). `expires_at` accepts
 RFC 3339 with `Z` or numeric offsets (e.g. `+05:30`); offsets are converted to
-UTC. Invalid offsets fail closed.
+UTC. Invalid offsets fail closed. The same receipts work with
+`weave gate --approval-receipt` (see [cli.md](cli.md)).
 
 Receipts are **stateless and reusable** for the same `plan_hash` until
 `expires_at`. Operators should set a short `expires_at` so a stolen or replayed

@@ -1034,3 +1034,567 @@ fn check_sarif_uri_encodes_special_filenames() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gate_approval_receipt_allows_and_rejects_fail_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    use weave::ApprovalReceipt;
+
+    const SECRET: &str = "PLANTED-CLI-HMAC-SECRET-do-not-leak-33";
+    const ENV_VAR: &str = "WEAVE_CLI_TEST_APPROVAL_SECRET";
+
+    let dir = temp_dir();
+    let script = dir.join("w.weave");
+    let policy = dir.join("policy.json");
+    let hard = dir.join("hard.json");
+    fs::write(&script, "close(\"T-1\")\n").unwrap();
+    fs::write(
+        &policy,
+        r#"{ "require_approval_for_effects": ["irreversible"] }"#,
+    )
+    .unwrap();
+    fs::write(
+        &hard,
+        r#"{ "require_approval_for_effects": ["irreversible"], "forbid_writes": true }"#,
+    )
+    .unwrap();
+
+    // Missing receipt → policy denied (exit 2), no secret needed.
+    let (code, stdout, stderr) = weave(&[
+        "gate",
+        script.to_str().unwrap(),
+        "--policy",
+        policy.to_str().unwrap(),
+        "--json",
+        "--tool",
+        "name=close,effect=irreversible,arity=1",
+    ]);
+    assert_eq!(code, 2, "{stderr}");
+    let body: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(body["allowed"], false);
+    let plan_hash = body["plan_hash"].as_str().unwrap().to_string();
+    assert_eq!(plan_hash.len(), 64);
+
+    let mut receipt = ApprovalReceipt {
+        plan_hash: plan_hash.clone(),
+        approved_at: "2024-06-01T00:00:00Z".into(),
+        approver: Some("alice".into()),
+        policy_id: Some("payments-v1".into()),
+        allowed_writes: vec!["close".into()],
+        signature: None,
+        expires_at: Some("2099-01-01T00:00:00Z".into()),
+    };
+    receipt.sign(SECRET.as_bytes()).unwrap();
+    let signature = receipt.signature.clone().unwrap();
+    let receipt_path = dir.join("receipt.json");
+    fs::write(
+        &receipt_path,
+        serde_json::json!({
+            "plan_hash": receipt.plan_hash,
+            "approved_at": receipt.approved_at,
+            "approver": receipt.approver,
+            "policy_id": receipt.policy_id,
+            "allowed_writes": receipt.allowed_writes,
+            "signature": signature,
+            "expires_at": receipt.expires_at,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Receipt without --approval-secret-env → exit 1.
+    let (code, stdout, stderr) = weave(&[
+        "gate",
+        script.to_str().unwrap(),
+        "--policy",
+        policy.to_str().unwrap(),
+        "--approval-receipt",
+        receipt_path.to_str().unwrap(),
+        "--tool",
+        "name=close,effect=irreversible,arity=1",
+    ]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(!stdout.contains(&signature));
+    assert!(!stderr.contains(&signature));
+    assert!(!stderr.contains(SECRET));
+
+    // --approval-secret-env without --approval-receipt → exit 1.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("--approval-secret-env requires --approval-receipt"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(SECRET));
+    assert!(!stderr.contains(&signature));
+
+    // Unset secret env → exit 1.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-receipt",
+                receipt_path.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env_remove(ENV_VAR)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stderr.contains("unset") || stderr.contains(ENV_VAR), "{stderr}");
+    assert!(!stderr.contains(&signature));
+    assert!(!stderr.contains(SECRET));
+
+    // Empty secret → exit 1.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-receipt",
+                receipt_path.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, "")
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stderr.contains("empty"), "{stderr}");
+    assert!(!stderr.contains(&signature));
+
+    // Valid receipt → exit 0 + approved_by in JSON (never signature).
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-receipt",
+                receipt_path.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--json",
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 0, "{stderr}");
+    let body: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(body["allowed"], true);
+    assert_eq!(body["approved_by"], "alice");
+    assert!(!stdout.contains(&signature));
+    assert!(!stdout.contains(SECRET));
+    assert!(!stderr.contains(&signature));
+
+    // Tampered signature → denied (exit 2); outputs never include signature.
+    let mut bad = receipt.clone();
+    bad.signature = Some("ab".repeat(32));
+    let bad_path = dir.join("bad.json");
+    fs::write(
+        &bad_path,
+        serde_json::json!({
+            "plan_hash": bad.plan_hash,
+            "approved_at": bad.approved_at,
+            "approver": bad.approver,
+            "policy_id": bad.policy_id,
+            "allowed_writes": bad.allowed_writes,
+            "signature": bad.signature,
+            "expires_at": bad.expires_at,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let bad_sig = bad.signature.clone().unwrap();
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-receipt",
+                bad_path.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--json",
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 2, "{stderr}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stdout).unwrap()["allowed"],
+        false
+    );
+    assert!(!stdout.contains(&bad_sig));
+    assert!(!stdout.contains(&signature));
+    assert!(!stderr.contains(&bad_sig));
+
+    // Expired receipt → denied.
+    let mut expired = receipt.clone();
+    expired.expires_at = Some("2020-01-01T00:00:00Z".into());
+    expired.sign(SECRET.as_bytes()).unwrap();
+    let expired_sig = expired.signature.clone().unwrap();
+    let expired_path = dir.join("expired.json");
+    fs::write(
+        &expired_path,
+        serde_json::json!({
+            "plan_hash": expired.plan_hash,
+            "approved_at": expired.approved_at,
+            "approver": expired.approver,
+            "policy_id": expired.policy_id,
+            "allowed_writes": expired.allowed_writes,
+            "signature": expired_sig,
+            "expires_at": expired.expires_at,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-receipt",
+                expired_path.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--format",
+                "sarif",
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 2, "{stderr}");
+    assert!(!stdout.contains(&expired_sig));
+    assert!(!stdout.contains(SECRET));
+    assert!(!stderr.contains(&expired_sig));
+    let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert!(doc["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["ruleId"] == "weave/gate/require-approval"));
+
+    // Wrong plan_hash → denied.
+    let mut wrong = receipt.clone();
+    wrong.plan_hash = "0".repeat(64);
+    wrong.sign(SECRET.as_bytes()).unwrap();
+    let wrong_sig = wrong.signature.clone().unwrap();
+    let wrong_path = dir.join("wrong.json");
+    fs::write(
+        &wrong_path,
+        serde_json::json!({
+            "plan_hash": wrong.plan_hash,
+            "approved_at": wrong.approved_at,
+            "approver": wrong.approver,
+            "policy_id": wrong.policy_id,
+            "allowed_writes": wrong.allowed_writes,
+            "signature": wrong_sig,
+            "expires_at": wrong.expires_at,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-receipt",
+                wrong_path.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--json",
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 2, "{stderr}");
+    assert!(!stdout.contains(&wrong_sig));
+    assert!(!stderr.contains(&wrong_sig));
+
+    // Hard denial with valid receipt still denied (exit 2).
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                hard.to_str().unwrap(),
+                "--approval-receipt",
+                receipt_path.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--json",
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 2, "{stderr}");
+    let body: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(body["allowed"], false);
+    assert!(!stdout.contains(&signature));
+    assert!(!stderr.contains(&signature));
+
+    // Directory as receipt path → exit 1, no echo.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-receipt",
+                dir.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stderr.contains("directory"), "{stderr}");
+    assert!(!stderr.contains(&signature));
+
+    // FIFO as receipt path must exit 1 immediately (not hang on open(2)).
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        use std::process::Stdio;
+        use std::time::Duration;
+
+        let fifo = dir.join("receipt.fifo");
+        let status = Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success(), "mkfifo failed");
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-receipt",
+                fifo.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn weave");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let (code, stderr) = loop {
+            match child.try_wait().expect("try_wait") {
+                Some(status) => {
+                    let mut err_buf = Vec::new();
+                    if let Some(mut err) = child.stderr.take() {
+                        let _ = err.read_to_end(&mut err_buf);
+                    }
+                    if let Some(mut out) = child.stdout.take() {
+                        let mut sink = Vec::new();
+                        let _ = out.read_to_end(&mut sink);
+                    }
+                    break (
+                        status.code().unwrap_or(1),
+                        String::from_utf8_lossy(&err_buf).into_owned(),
+                    );
+                }
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = fs::remove_file(&fifo);
+                    panic!("weave gate hung on FIFO approval-receipt for >2s");
+                }
+            }
+        };
+        assert_eq!(code, 1, "FIFO should fail closed: {stderr}");
+        assert!(
+            stderr.contains("not a regular file"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains(&signature));
+        assert!(!stderr.contains(SECRET));
+        let _ = fs::remove_file(&fifo);
+    }
+
+    // Unreadable file → exit 1.
+    let locked = dir.join("locked.json");
+    fs::write(&locked, r#"{"plan_hash":"x"}"#).unwrap();
+    let mut perms = fs::metadata(&locked).unwrap().permissions();
+    perms.set_mode(0o000);
+    fs::set_permissions(&locked, perms).unwrap();
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-receipt",
+                locked.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o644));
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("unreadable") || stderr.contains("not valid JSON"),
+        "{stderr}"
+    );
+
+    // Malformed JSON string (double-encoded) → exit 1, no signature echo.
+    let planted = format!(
+        r#"{{"plan_hash":"{}","approved_at":"2024-01-15T12:00:00Z","signature":"{}"}}"#,
+        "a".repeat(64),
+        signature
+    );
+    let malformed = dir.join("malformed.json");
+    fs::write(&malformed, serde_json::json!(planted).to_string()).unwrap();
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-receipt",
+                malformed.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(!stderr.contains(&signature), "leaked signature in: {stderr}");
+    assert!(!stdout.contains(&signature));
+
+    let _ = fs::remove_dir_all(&dir);
+}

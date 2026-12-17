@@ -452,3 +452,135 @@ describe("WeaveClient tools", () => {
     assert.match(result.text, /boom/);
   });
 });
+
+describe("WeaveClient concurrent receipt signature scrubbing", () => {
+  it("keeps per-call receipt signatures isolated across overlapping gate/run", async () => {
+    const SIG_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const SIG_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    let initDone = false;
+    const fetch: FetchLike = async (_input, init = {}) => {
+      const body = typeof init.body === "string" ? init.body : "";
+      let rpc: JsonRpcRequest | null = null;
+      try {
+        rpc = body ? (JSON.parse(body) as JsonRpcRequest) : null;
+      } catch {
+        rpc = null;
+      }
+
+      if (rpc?.method === "initialize") {
+        return new Response(
+          JSON.stringify(
+            rpcOk(rpc.id ?? 1, {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: { name: "weave", version: "0" },
+            }),
+          ),
+          {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "Mcp-Session-Id": "wmcp-concurrent-1",
+            },
+          },
+        );
+      }
+      if (rpc?.method === "notifications/initialized") {
+        initDone = true;
+        return new Response("", { status: 202 });
+      }
+
+      assert.equal(initDone, true);
+      assert.equal(rpc?.method, "tools/call");
+      const params = (rpc?.params ?? {}) as {
+        name?: string;
+        arguments?: { approval_receipt?: { signature?: string } };
+      };
+      const sig = params.arguments?.approval_receipt?.signature;
+
+      if (sig === SIG_A) {
+        // Fast success for call A.
+        return new Response(
+          JSON.stringify(
+            rpcOk(rpc!.id ?? 2, {
+              content: [{ type: "text", text: JSON.stringify({
+                allowed: true,
+                plan_hash: "a".repeat(64),
+                violations: [],
+                plan: {},
+                approved_by: "alice",
+              }) }],
+              isError: false,
+              structuredContent: {
+                allowed: true,
+                plan_hash: "a".repeat(64),
+                violations: [],
+                plan: {},
+                approved_by: "alice",
+              },
+            }),
+          ),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (sig === SIG_B) {
+        // Slow failure for call B — RPC error echoes B's signature.
+        await new Promise((r) => setTimeout(r, 40));
+        return new Response(
+          JSON.stringify(
+            rpcErr(rpc!.id ?? 3, -32000, `denied: signature ${SIG_B} invalid`, {
+              detail: `planted ${SIG_B}`,
+            }),
+          ),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      throw new Error(`unexpected tools/call signature=${sig}`);
+    };
+
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      fetch,
+      autoInitialize: true,
+    });
+
+    const receiptA = {
+      plan_hash: "a".repeat(64),
+      approved_at: "2024-01-15T12:00:00Z",
+      signature: SIG_A,
+    };
+    const receiptB = {
+      plan_hash: "b".repeat(64),
+      approved_at: "2024-01-15T12:00:00Z",
+      signature: SIG_B,
+    };
+
+    // Overlap: start both; A finishes quickly while B is still in flight.
+    const promiseA = client.gate({ script: "print(1)\n", approvalReceipt: receiptA });
+    const promiseB = client.gate({ script: "print(2)\n", approvalReceipt: receiptB });
+
+    const a = await promiseA;
+    assert.equal(a.allowed, true);
+
+    let bErr: unknown;
+    try {
+      await promiseB;
+      assert.fail("expected promiseB to reject");
+    } catch (err) {
+      bErr = err;
+    }
+
+    assert.ok(bErr instanceof WeaveProtocolError);
+    assertTokenAbsent(bErr, SIG_B);
+    assert.equal(
+      JSON.stringify(bErr.rpcData ?? null).includes(SIG_B),
+      false,
+      "rpcData leaked SIG_B",
+    );
+    // A's signature must not be required for B's scrubbing — and B must still be redacted.
+    assert.equal(bErr.message.includes(SIG_A), false);
+  });
+});

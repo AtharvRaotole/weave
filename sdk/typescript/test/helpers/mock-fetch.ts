@@ -85,8 +85,11 @@ export function rpcErr(
   id: number | string | null,
   code: number,
   message: string,
+  data?: unknown,
 ): Record<string, unknown> {
-  return { jsonrpc: "2.0", id, error: { code, message } };
+  const error: Record<string, unknown> = { code, message };
+  if (data !== undefined) error["data"] = data;
+  return { jsonrpc: "2.0", id, error };
 }
 
 export function toolOk(text: string, structured?: unknown): Record<string, unknown> {

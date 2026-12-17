@@ -43,6 +43,21 @@ export {
 } from "./policy.js";
 
 export {
+  ApprovalReceiptError,
+  parseApprovalReceipt,
+  approvalReceiptSigningPayload,
+  approvalReceiptToWire,
+  mintApprovalReceipt,
+  verifyApprovalReceipt,
+  canonicalJson,
+  constantTimeEqualString,
+  parseRfc3339Secs,
+  type ApprovalReceipt,
+  type MintApprovalReceiptOptions,
+  type VerifyApprovalReceiptOptions,
+} from "./receipt.js";
+
+export {
   MCP_PROTOCOL_VERSION,
   isJsonRpcFailure,
   type ClientInfo,

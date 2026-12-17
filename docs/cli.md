@@ -92,6 +92,7 @@ include:
 - `weave/gate/max-calls`
 - `weave/gate/max-fan-out`
 - `weave/gate/max-stages`
+- `weave/gate/require-approval`
 
 Each result uses `level: "error"`, `message.text`, and
 `locations[0].physicalLocation.artifactLocation.uri` (a normalized relative
@@ -111,7 +112,8 @@ only known at run time.
 ## `gate` — pre-execution policy
 
 ```bash
-weave gate FILE --policy policy.json [--tools-file PATH] [--tool ...] [--json]
+weave gate FILE --policy policy.json [--tools-file PATH] [--tool ...] [--json] \
+  [--approval-receipt receipt.json] [--approval-secret-env VAR]
 ```
 
 Policy JSON (`deny_unknown_fields` — typos fail loudly):
@@ -120,16 +122,35 @@ Policy JSON (`deny_unknown_fields` — typos fail loudly):
 | --- | --- |
 | `forbid_writes` | Deny when `plan.may_write` |
 | `deny_effects` | Deny listed effects; every entry must be exactly `pure`/`read`/`reversible`/`irreversible` (typos / wrong case → exit 1) |
-| `require_approval_for_effects` | Require a verified HMAC `ApprovalReceipt` when the plan includes any listed effect (same strict effect names as `deny_effects`). Used by `weave-mcp`; CLI `gate` reports the requirement as a violation unless a receipt is supplied via the MCP path |
+| `require_approval_for_effects` | Require a verified HMAC `ApprovalReceipt` when the plan includes any listed effect (same strict effect names as `deny_effects`). Supply `--approval-receipt` + `--approval-secret-env`, or use `weave-mcp` / `@weave-lang/sdk` |
 | `deny_tools` | Deny listed tool names (use prefixed MCP names when gating upstream tools) |
 | `allow_tools` | If present, every planned tool must be listed (use prefixed MCP names when gating upstream tools) |
 | `max_calls` | Deny when `plan.max_calls` exceeds the limit; **fail closed** if `max_calls` is unbounded (`null`) |
 | `max_fan_out` | Deny when any `call.max_count` exceeds the limit; **fail closed** if any `max_count` is unbounded |
 | `max_stages` | Deny when `plan.stages` exceeds the limit; **fail closed** if stage depth is unbounded |
 
-`--json` prints `{ "allowed", "plan_hash", "violations", "plan" }` where
+### Approval receipts (`--approval-receipt`)
+
+`--approval-receipt PATH` loads a JSON `ApprovalReceipt` (max 1 MiB; regular
+files only — directories, FIFOs, and devices are rejected). Unreadable files,
+oversized files, and invalid JSON fail closed with exit 1 and **never** echo
+receipt contents or the HMAC signature. `--approval-receipt` and
+`--approval-secret-env VAR` must be passed together; `VAR` must name a
+non-empty environment variable holding the HMAC-SHA256 secret (either flag
+alone, or unset/empty secret → exit 1).
+
+Verification reuses `weave::receipt` (same canonical payload and constant-time
+compare as `weave-mcp` and Python `weave.governance.ApprovalReceipt`). A valid,
+non-expired receipt matching the live `plan_hash` satisfies
+`require_approval_for_effects` only — it never bypasses hard denials
+(`forbid_writes`, `deny_effects`, `deny_tools`, `allow_tools`, `max_calls`,
+`max_fan_out`, `max_stages`).
+
+`--json` prints `{ "allowed", "plan_hash", "violations", "plan" }` (and
+`approved_by` when a verified receipt satisfied the approval requirement) where
 `plan_hash` matches Python `weave.governance.plan_hash` (canonical sorted-key
-JSON + SHA-256).
+JSON + SHA-256). Text, JSON, and SARIF output never include the receipt
+`signature` or the secret.
 
 ## `diff` — trace comparison
 

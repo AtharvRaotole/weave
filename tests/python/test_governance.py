@@ -281,6 +281,41 @@ def test_approval_receipt_hmac_and_tamper_rejection():
     assert verify_receipt(fresh, digest, secret)
 
 
+def test_cross_language_golden_hmac_vector():
+    """Exact inputs + secret must match Rust receipt.rs and TypeScript SDK."""
+    import hashlib
+    import hmac
+
+    secret = "cross-lang-golden-secret-v1"
+    expected_sig = "cedb2535023fb8db0f8bf50b5d50b789ef7f2584f77a3d07951117e13e1fcc9f"
+    receipt = ApprovalReceipt(
+        plan_hash="a" * 64,
+        approved_at="2024-01-15T12:00:00Z",
+        approver="alice",
+        policy_id="payments-v1",
+        allowed_writes=("send_email",),
+        signature=None,
+        expires_at=None,
+    )
+    payload = receipt.signing_payload()
+    assert (
+        payload
+        == b'{"allowed_writes":["send_email"],"approved_at":"2024-01-15T12:00:00Z","approver":"alice","plan_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","policy_id":"payments-v1"}'
+    )
+    signature = hmac.new(secret.encode(), payload, hashlib.sha256).hexdigest()
+    assert signature == expected_sig
+    signed = ApprovalReceipt(
+        plan_hash=receipt.plan_hash,
+        approved_at=receipt.approved_at,
+        approver=receipt.approver,
+        policy_id=receipt.policy_id,
+        allowed_writes=receipt.allowed_writes,
+        signature=signature,
+        expires_at=None,
+    )
+    assert verify_receipt(signed, receipt.plan_hash, secret)
+
+
 def test_unsigned_receipt_verifies_by_hash_only():
     plan = _plan_for('close_ticket("T-1")\n')
     receipt = issue_receipt(plan, approver="bot")

@@ -300,7 +300,11 @@ fn parse_rfc3339_secs(s: &str) -> Option<i64> {
     if t.next().is_some() {
         return None;
     }
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if !(1..=12).contains(&month) {
+        return None;
+    }
+    let dim = days_in_month(year, month);
+    if day < 1 || day > dim {
         return None;
     }
     if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || !(0..=60).contains(&second) {
@@ -310,6 +314,25 @@ fn parse_rfc3339_secs(s: &str) -> Option<i64> {
     let local =
         days_from_civil(year, month, day)? * 86_400 + hour * 3600 + minute * 60 + second;
     Some(local - offset_secs)
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
 }
 
 /// Split `YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)` into `(datetime_without_offset, offset_secs)`.
@@ -427,6 +450,19 @@ mod tests {
             payload,
             r#"{"allowed_writes":["send_email"],"approved_at":"2024-01-15T12:00:00Z","approver":"alice","plan_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","policy_id":"payments-v1"}"#
         );
+    }
+
+    /// Shared cross-language golden vector (Rust + Python + TypeScript SDK).
+    /// Inputs and secret must produce this exact lowercase hex HMAC-SHA256.
+    #[test]
+    fn cross_language_golden_hmac_vector() {
+        const SECRET: &[u8] = b"cross-lang-golden-secret-v1";
+        const EXPECTED_SIG: &str =
+            "cedb2535023fb8db0f8bf50b5d50b789ef7f2584f77a3d07951117e13e1fcc9f";
+        let mut receipt = sample_receipt(None);
+        receipt.sign(SECRET).unwrap();
+        assert_eq!(receipt.signature.as_deref(), Some(EXPECTED_SIG));
+        verify_receipt(&receipt, &receipt.plan_hash, Some(SECRET)).unwrap();
     }
 
     #[test]
@@ -579,6 +615,13 @@ mod tests {
         assert!(parse_rfc3339_secs("2024-01-15T12:00:00-99:99").is_none());
         assert!(parse_rfc3339_secs("not-a-timestamp").is_none());
         assert!(parse_rfc3339_secs("2024-01-15T12:00:00").is_none());
+
+        // Invalid calendar days must fail closed (no month rollover).
+        assert!(parse_rfc3339_secs("2027-02-29T00:00:00Z").is_none());
+        assert!(parse_rfc3339_secs("2099-04-31T00:00:00Z").is_none());
+        assert!(parse_rfc3339_secs("2099-06-31T00:00:00Z").is_none());
+        assert!(parse_rfc3339_secs("2024-02-29T00:00:00Z").is_some()); // leap year
+        assert!(parse_rfc3339_secs("2000-02-29T00:00:00Z").is_some());
 
         // Offset-aware expiry still works against a Z "now".
         let mut receipt = sample_receipt(None);
