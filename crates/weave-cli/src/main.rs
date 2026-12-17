@@ -103,7 +103,7 @@ weave replay FILE --trace PATH [--tools-file PATH] [--tool ...]
 weave trace PATH
 weave diff TRACE_A TRACE_B [--json]
 weave audit LOG_PATH [--format text|json] [--filter-decision allowed|denied|error]
-            [--fail-on-denied]
+            [--fail-on-denied] [--verify-chain]
 
 FILE may be `-` to read the Weave script from stdin (max 4 MiB).
 --tools-file is a JSON array or { \"tools\": [...] } with name, effect, and
@@ -124,7 +124,8 @@ rejects receipts that omit expires_at or expire farther than now+SECS; requires
 weave audit validates a weave-mcp JSONL --audit-log (regular files only; max
 1 MiB per line). Malformed lines fail closed with the 1-based line number and
 never echo raw contents. --fail-on-denied exits 2 when the matching set has
-any denied event.
+any denied event. --verify-chain checks the full SHA-256 hash chain from
+`weave-mcp --audit-chain` across every line (independent of --filter-decision).
 
 Exit codes: 0 success / identical / policy allowed / audit clean; 2 policy
 denied, traces diverged, or audit --fail-on-denied; 1 usage, IO, parse, or
@@ -635,6 +636,7 @@ fn cmd_audit(args: &[String]) -> Outcome {
     let mut saw_format = false;
     let mut filter: Option<audit::DecisionFilter> = None;
     let mut fail_on_denied = false;
+    let mut verify_chain = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -673,6 +675,10 @@ fn cmd_audit(args: &[String]) -> Outcome {
                 fail_on_denied = true;
                 i += 1;
             }
+            "--verify-chain" => {
+                verify_chain = true;
+                i += 1;
+            }
             "--json" => {
                 // Shorthand for --format json (same convention as check/gate).
                 if saw_format && format != audit::AuditFormat::Json {
@@ -696,7 +702,12 @@ fn cmd_audit(args: &[String]) -> Outcome {
         return Outcome::Err("audit needs a LOG_PATH".into());
     };
 
-    let summary = match audit::summarize_audit_log(Path::new(&path), filter) {
+    let summary = if verify_chain {
+        audit::summarize_audit_log_with_chain(Path::new(&path), filter, true)
+    } else {
+        audit::summarize_audit_log(Path::new(&path), filter)
+    };
+    let summary = match summary {
         Ok(s) => s,
         Err(err) => return Outcome::Err(err),
     };

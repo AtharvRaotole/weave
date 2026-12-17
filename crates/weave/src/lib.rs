@@ -56,11 +56,13 @@ pub use speculate::{PredictedCall, Predictor, SpecCache, SpecStats};
 pub use tools::{Footprint, IsolatedJob, ToolFn, ToolSpec};
 pub use trace::{Trace, TraceEvent};
 pub use value::Value;
-/// Shared fail-closed policy / plan_hash / receipt helpers (also re-exported at crate root).
-pub mod governance {
-    pub use crate::plan_hash::*;
-    pub use crate::policy::*;
-    pub use crate::receipt::*;
-}
+/// Shared fail-closed policy / plan_hash / receipt / audit-chain helpers
+/// (also re-exported at crate root where applicable).
+pub mod governance;
+
+pub use governance::{
+    compute_audit_entry_hash, compute_audit_entry_hash_value, is_audit_chain_hash, next_audit_seq,
+    verify_audit_chain_entry, verify_audit_chain_value, AuditChainError, AUDIT_CHAIN_GENESIS_HASH,
+};
 #[cfg(weave_vt)]
 pub use rt::vclock;

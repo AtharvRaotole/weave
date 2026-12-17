@@ -194,7 +194,7 @@ exit 1.
   - after a successful `run()`, a second `gate()` / `run()` with the same
     receipt is denied.
 
-### `--audit-log` and `--audit-fail-closed`
+### `--audit-log`, `--audit-fail-closed`, and `--audit-chain`
 
 `--audit-log PATH` opens `PATH` in append mode (`create(true).append(true)`). A
 directory or unwritable path exits non-zero at startup. Each `weave_run`,
@@ -213,6 +213,7 @@ directory or unwritable path exits non-zero at startup. Each `weave_run`,
 | `approved_by` | Approver from a verified receipt (never the signature) |
 | `violations` | String array when denied |
 | `duration_ms` | Wall-clock duration |
+| `seq` / `prev_hash` / `entry_hash` | Present only with `--audit-chain` |
 
 Privacy: the audit log never records raw bearer tokens, HMAC secrets, receipt
 signatures, script bodies, or tool arguments. Write errors never echo secrets.
@@ -222,6 +223,15 @@ When set, the authorization / intent audit record is written and flushed
 **before** any upstream tool invocation; a write/flush failure aborts the
 request with an error and **zero** upstream calls. Without the flag, write
 errors are logged to stderr and execution continues (historical behavior).
+
+`--audit-chain` requires `--audit-log`. Every emitted line includes a
+tamper-evident SHA-256 hash chain (`seq` starting at 1, `prev_hash`,
+`entry_hash` over canonical JSON excluding `entry_hash`). Existing non-empty
+logs are fully verified at startup (fail closed on tamper, truncation, or
+gaps). Chain updates use exclusive `File::lock`, a Unix `(st_dev, st_ino)`
+swap guard, and `flush` + `sync_data`; in-memory chain state advances only
+after a durable write. Verify offline with `weave audit LOG --verify-chain`.
+Without `--audit-chain`, the historical audit record format is unchanged.
 
 `weave_gate` evaluates without running:
 

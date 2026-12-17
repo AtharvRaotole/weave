@@ -26,6 +26,7 @@ docker run --rm --read-only \
   --policy /config/policy.json \
   --audit-log /data/audit.jsonl \
   --audit-fail-closed \
+  --audit-chain \
   --receipt-ledger /data/receipts.jsonl \
   --receipt-max-ttl-secs 3600 \
   --metrics \
@@ -124,6 +125,7 @@ spec:
             - --audit-log
             - /data/audit.jsonl
             - --audit-fail-closed
+            - --audit-chain
             - --receipt-ledger
             - /data/receipts.jsonl
             - --receipt-max-ttl-secs
@@ -213,7 +215,10 @@ Notes:
   putting the bearer token on process `argv`.
 - The sample PVC is `ReadWriteOnce` with `replicas: 1`. Multi-replica
   deployments need a `ReadWriteMany` volume (or per-replica PVCs) for shared
-  `--audit-log` / `--receipt-ledger` paths.
+  `--audit-log` / `--receipt-ledger` paths. With `--audit-chain`, processes
+  sharing one audit file catch up under `File::lock` before each append;
+  still anchor `chain_head` from `weave audit --verify-chain` externally to
+  detect silent tail truncation.
 
 ## Prometheus scrape
 
@@ -251,6 +256,9 @@ label values or metric text.
       non-loopback bind; never commit the token
 - [ ] `--policy` fail-closed at startup; treat missing/invalid policy as deploy failure
 - [ ] `--audit-log` on a durable volume **and** `--audit-fail-closed`
+      (optional `--audit-chain`; verify with `weave audit --verify-chain`,
+      and anchor the latest `chain_head` externally so tail truncation is
+      detectable — in-log edits/deletes/reorders are caught by the chain alone)
 - [ ] `--approval-secret-env WEAVE_APPROVAL_SECRET` (HMAC); never pass the secret on argv
 - [ ] `--receipt-max-ttl-secs` sized to your approval workflow
 - [ ] `--receipt-ledger` on a durable volume (single-use digests; inode-swap fail-closed)
