@@ -17,6 +17,7 @@ pub struct Metrics {
     approval_accepted: AtomicU64,
     approval_rejected: AtomicU64,
     approval_replayed: AtomicU64,
+    approval_error: AtomicU64,
     audit_write_errors: AtomicU64,
     inflight_requests: AtomicUsize,
 }
@@ -65,12 +66,14 @@ impl PolicyDecisionMetric {
     }
 }
 
-/// Approval receipt outcome (`accepted` / `rejected` / `replayed`).
+/// Approval receipt outcome (`accepted` / `rejected` / `replayed` / `error`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalOutcome {
     Accepted,
     Rejected,
     Replayed,
+    /// Ledger integrity or I/O failure (not a clean replay denial).
+    Error,
 }
 
 impl ApprovalOutcome {
@@ -79,6 +82,7 @@ impl ApprovalOutcome {
             Self::Accepted => "accepted",
             Self::Rejected => "rejected",
             Self::Replayed => "replayed",
+            Self::Error => "error",
         }
     }
 }
@@ -109,6 +113,7 @@ impl Metrics {
             ApprovalOutcome::Accepted => self.approval_accepted.fetch_add(1, Ordering::Relaxed),
             ApprovalOutcome::Rejected => self.approval_rejected.fetch_add(1, Ordering::Relaxed),
             ApprovalOutcome::Replayed => self.approval_replayed.fetch_add(1, Ordering::Relaxed),
+            ApprovalOutcome::Error => self.approval_error.fetch_add(1, Ordering::Relaxed),
         };
     }
 
@@ -167,7 +172,7 @@ impl Metrics {
         }
 
         out.push_str(
-            "# HELP weave_mcp_approvals_total Approval receipt outcomes (accepted/rejected/replayed).\n",
+            "# HELP weave_mcp_approvals_total Approval receipt outcomes (accepted/rejected/replayed/error).\n",
         );
         out.push_str("# TYPE weave_mcp_approvals_total counter\n");
         for (label, value) in [
@@ -182,6 +187,10 @@ impl Metrics {
             (
                 ApprovalOutcome::Replayed.label(),
                 self.approval_replayed.load(Ordering::Relaxed),
+            ),
+            (
+                ApprovalOutcome::Error.label(),
+                self.approval_error.load(Ordering::Relaxed),
             ),
         ] {
             out.push_str(&format!(
@@ -218,6 +227,7 @@ mod tests {
         m.record_http_status(503);
         m.record_policy_decision(PolicyDecisionMetric::Allowed);
         m.record_approval(ApprovalOutcome::Replayed);
+        m.record_approval(ApprovalOutcome::Error);
         m.record_audit_write_error();
         m.inflight_inc();
         let text = m.render();
@@ -228,6 +238,7 @@ mod tests {
         assert!(text.contains("weave_mcp_http_requests_total{status=\"5xx\"} 1"));
         assert!(text.contains("weave_mcp_policy_decisions_total{decision=\"allowed\"} 1"));
         assert!(text.contains("weave_mcp_approvals_total{outcome=\"replayed\"} 1"));
+        assert!(text.contains("weave_mcp_approvals_total{outcome=\"error\"} 1"));
         assert!(text.contains("weave_mcp_audit_write_errors_total 1"));
         assert!(text.contains("weave_mcp_inflight_requests 1"));
         assert!(!text.contains("signature"));

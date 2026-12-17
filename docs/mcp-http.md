@@ -60,7 +60,15 @@ Security defaults:
   `401` with `WWW-Authenticate: Bearer`.
 - `--metrics` requires `--http` (stdio has no HTTP endpoint); fail-closed exit 1.
 - `SIGTERM` / `SIGINT` drain in-flight requests up to `--shutdown-grace-secs`
-  (default `10`, must be `>= 1`) then exit `0`.
+  (default `10`, must be `1..=86400`, requires `--http`) then exit `0`.
+  Non-numeric / `0` / `>86400` values fail closed at startup.
+- **`--probe URL`**: one-shot HTTP/1.1 `GET` for Kubernetes exec probes (no
+  `curl`/`wget`). Accepts `http://host:port/path` only (IPv6 as
+  `http://[::1]:8080/readyz`). Optional `--auth-token-env VAR` sends
+  `Authorization: Bearer` (token never logged or printed). Exit `0` iff the
+  status line is `200`; otherwise exit `1`. Incompatible with server flags
+  (`--http`, `--config`, `--policy`, `--audit-log`, `--metrics`,
+  `--receipt-ledger`, …).
 - **Origin (DNS rebinding):** if a browser sends `Origin`, it must be a loopback
   origin (`http(s)://localhost`, `127.0.0.1`, `[::1]`, any port) or an exact
   `--allowed-origin`. Other Origins → `403`. Requests without `Origin` (curl,
@@ -232,6 +240,26 @@ from check/plan errors). The result is JSON text plus `structuredContent` with
 `allowed`, `plan_hash` (Python `plan_hash` parity), `violations`, optional
 `approved_by`, and `plan` (plan.v1). The shared Rust evaluator lives in
 `weave::governance` so `weave-cli` and `weave-mcp` cannot drift.
+
+## Kubernetes exec probes (`--probe`)
+
+Slim/distroless images often lack `curl`. Use the built-in probe binary mode
+(same process image, no extra packages; bearer token stays in the environment):
+
+```bash
+weave-mcp --probe http://127.0.0.1:8080/healthz --auth-token-env WEAVE_MCP_TOKEN
+weave-mcp --probe http://127.0.0.1:8080/readyz --auth-token-env WEAVE_MCP_TOKEN
+# IPv6 loopback:
+weave-mcp --probe 'http://[::1]:8080/readyz' --auth-token-env WEAVE_MCP_TOKEN
+```
+
+Exit `0` only when the response status line is HTTP `200`. Non-`http://` URLs,
+missing host/port, CR/LF injection, and incompatible server flags fail closed
+with exit `1`. See [deployment.md](deployment.md) for the sample manifest.
+
+Prometheus `weave_mcp_approvals_total` outcomes: `accepted`, `rejected`,
+`replayed` (clean single-use denial), and `error` (ledger integrity / I/O
+failure such as an inode swap).
 
 ## curl
 

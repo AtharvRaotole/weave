@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- Ops probe + polish for `weave-mcp` (no new crate deps):
+  - Built-in `weave-mcp --probe <URL>` (optional `--auth-token-env VAR`) for
+    Kubernetes exec liveness/readiness without `curl`/`wget` and without
+    bearer tokens on `argv`. Exit `0` iff HTTP `200`; fail closed on bad URLs
+    / incompatible server flags.
+  - `--shutdown-grace-secs` capped to `1..=86400`, requires `--http`, uses
+    `Instant::checked_add` (no overflow panic).
+  - `weave_mcp_approvals_total` gains `outcome="error"` for ledger integrity /
+    I/O failures (inode swap, write errors); clean single-use denials stay
+    `outcome="replayed"`.
+  - Sample K8s manifest in [docs/deployment.md](docs/deployment.md) uses
+    `--probe`, `replicas: 1` with `ReadWriteOnce` PVC, and documents RWX for
+    multi-replica. `.dockerignore` excludes `.env*` / key material.
+
 - Enterprise production ops pack for `weave-mcp --http` (no new crate deps):
   - Opt-in Prometheus `GET /metrics` (`--metrics`, requires `--http`):
     low-cardinality counters/gauges, same constant-time Bearer auth as `/mcp`

@@ -2,6 +2,8 @@
 # Build: docker build -t weave-mcp .
 # Run:   docker run --read-only --user 65532:65532 -p 8080:8080 weave-mcp \
 #          --http 0.0.0.0:8080 --auth-token-env WEAVE_MCP_TOKEN --metrics
+# Probes: weave-mcp --probe http://127.0.0.1:8080/healthz --auth-token-env WEAVE_MCP_TOKEN
+#         (built-in; no curl/wget required on this slim image)
 
 FROM rust:1.99.1-bookworm AS builder
 
