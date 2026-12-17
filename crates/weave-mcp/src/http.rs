@@ -8,6 +8,14 @@
 //! - `GET /readyz` — readiness probe (`200` ready / `503` draining)
 //! - `GET /metrics` — Prometheus text (opt-in via `--metrics`)
 //!
+//! Optional per-peer-IP token-bucket rate limiting (`--rate-limit-rps` /
+//! `--rate-limit-burst`) applies to every path **except** `GET /healthz` and
+//! `GET /readyz` (query string ignored). The check runs **immediately after
+//! the request line** — before headers or body — and before bearer auth, so
+//! unauthenticated / already-limited floods get `429` without tying up a
+//! worker on a declared 1 MiB body. Client IP comes from the TCP peer address
+//! only (never `X-Forwarded-For`).
+//!
 //! Security defaults are fail-closed: non-loopback binds require a bearer
 //! token unless `--allow-unauthenticated-non-loopback` is set. Browser
 //! `Origin` headers are validated against loopback hosts and
@@ -15,7 +23,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
@@ -24,9 +32,15 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value as Json};
 
 use crate::metrics::Metrics;
+use crate::ratelimit::{RateLimitDecision, RateLimiter};
 use crate::{
     handle_with_meta, request_id_key, RequestControl, RequestMeta, ServerConfig, Transport,
 };
+
+/// Maximum sustained requests/sec per client IP (`--rate-limit-rps`).
+pub const MAX_RATE_LIMIT_RPS: u32 = 100_000;
+/// Maximum token-bucket burst per client IP (`--rate-limit-burst`).
+pub const MAX_RATE_LIMIT_BURST: u32 = 1_000_000;
 
 /// Default HTTP body budget (1 MiB).
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -61,6 +75,11 @@ pub struct HttpOptions {
     pub metrics_enabled: bool,
     /// Seconds to wait for in-flight requests after SIGTERM/SIGINT (`1..=86400`).
     pub shutdown_grace_secs: u64,
+    /// Sustained requests per second per client IP (`1..=100_000`). `None` = off.
+    pub rate_limit_rps: Option<u32>,
+    /// Token-bucket burst capacity per client IP (`1..=1_000_000`).
+    /// When `rate_limit_rps` is set and this is `None`, burst defaults to rps.
+    pub rate_limit_burst: Option<u32>,
 }
 
 impl HttpOptions {
@@ -75,6 +94,23 @@ impl HttpOptions {
             return Err(format!(
                 "--shutdown-grace-secs must be between 1 and {MAX_SHUTDOWN_GRACE_SECS}"
             ));
+        }
+        if self.rate_limit_burst.is_some() && self.rate_limit_rps.is_none() {
+            return Err("--rate-limit-burst requires --rate-limit-rps".into());
+        }
+        if let Some(rps) = self.rate_limit_rps {
+            if !(1..=MAX_RATE_LIMIT_RPS).contains(&rps) {
+                return Err(format!(
+                    "--rate-limit-rps must be between 1 and {MAX_RATE_LIMIT_RPS}"
+                ));
+            }
+        }
+        if let Some(burst) = self.rate_limit_burst {
+            if !(1..=MAX_RATE_LIMIT_BURST).contains(&burst) {
+                return Err(format!(
+                    "--rate-limit-burst must be between 1 and {MAX_RATE_LIMIT_BURST}"
+                ));
+            }
         }
         if !is_loopback(&self.bind)
             && self.bearer_token.is_none()
@@ -93,6 +129,13 @@ impl HttpOptions {
             }
         }
         Ok(())
+    }
+
+    /// Effective `(rps, burst)` when rate limiting is enabled.
+    pub fn rate_limit_config(&self) -> Option<(u32, u32)> {
+        let rps = self.rate_limit_rps?;
+        let burst = self.rate_limit_burst.unwrap_or(rps);
+        Some((rps, burst))
     }
 }
 
@@ -166,6 +209,9 @@ pub fn serve(config: ServerConfig, opts: HttpOptions) -> Result<HttpServer, Stri
         .map_err(|err| format!("listener: {err}"))?;
     let addr = listener.local_addr().map_err(|err| err.to_string())?;
     let shutdown = Arc::new(AtomicBool::new(false));
+    let rate_limiter = opts.rate_limit_config().map(|(rps, burst)| {
+        Mutex::new(RateLimiter::new(rps, burst))
+    });
     let state = Arc::new(State {
         config,
         opts,
@@ -174,6 +220,7 @@ pub fn serve(config: ServerConfig, opts: HttpOptions) -> Result<HttpServer, Stri
         session_seq: AtomicU64::new(1),
         active_connections: AtomicUsize::new(0),
         shutdown: shutdown.clone(),
+        rate_limiter,
     });
     let state_accept = state.clone();
     let join = thread::spawn(move || accept_loop(listener, state_accept));
@@ -193,6 +240,7 @@ struct State {
     session_seq: AtomicU64,
     active_connections: AtomicUsize,
     shutdown: Arc<AtomicBool>,
+    rate_limiter: Option<Mutex<RateLimiter>>,
 }
 
 fn wait_for_drain(state: &State, grace: Duration) {
@@ -276,7 +324,7 @@ fn accept_loop(listener: TcpListener, state: Arc<State>) -> Result<(), String> {
             }
         }
         match listener.accept() {
-            Ok((mut stream, _)) => {
+            Ok((mut stream, peer)) => {
                 let previous = state.active_connections.fetch_add(1, Ordering::SeqCst);
                 if previous >= MAX_CONCURRENT_CONNECTIONS {
                     state.active_connections.fetch_sub(1, Ordering::SeqCst);
@@ -292,6 +340,7 @@ fn accept_loop(listener: TcpListener, state: Arc<State>) -> Result<(), String> {
                     continue;
                 }
                 let state = state.clone();
+                let peer_ip = peer.ip();
                 thread::spawn(move || {
                     let _guard = ConnectionGuard {
                         counter: &state.active_connections,
@@ -301,7 +350,7 @@ fn accept_loop(listener: TcpListener, state: Arc<State>) -> Result<(), String> {
                         m.inflight_inc();
                     }
                     let _inflight = InflightGuard { metrics };
-                    if let Err(err) = handle_connection(stream, &state) {
+                    if let Err(err) = handle_connection(stream, &state, peer_ip) {
                         eprintln!("weave-mcp http: {err}");
                     }
                 });
@@ -343,84 +392,142 @@ impl State {
     }
 }
 
-fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), String> {
-    stream
-        .set_write_timeout(Some(Duration::from_secs(30)))
-        .map_err(|err| err.to_string())?;
-    let metrics = state.metrics();
-    let deadline = Deadline::new(state.opts.request_timeout);
-    let request = match read_http_request(&mut stream, state.opts.max_body_bytes, &deadline) {
-        Ok(req) => req,
-        Err(ReadError::PayloadTooLarge) => {
-            // Do not drain the body: reply and close immediately.
-            return write_raw(
-                &mut stream,
-                metrics,
-                413,
-                "Payload Too Large",
-                "application/json",
-                br#"{"error":"payload too large"}"#,
-                &[],
-            );
-        }
-        Err(ReadError::UriTooLong) => {
-            return write_raw(
-                &mut stream,
-                metrics,
-                414,
-                "URI Too Long",
-                "application/json",
-                br#"{"error":"request line too long"}"#,
-                &[],
-            );
-        }
-        Err(ReadError::HeaderTooLarge) => {
-            return write_raw(
-                &mut stream,
-                metrics,
-                431,
-                "Request Header Fields Too Large",
-                "application/json",
-                br#"{"error":"header fields too large"}"#,
-                &[],
-            );
-        }
-        Err(ReadError::NotImplemented(msg)) => {
+fn map_read_error(
+    stream: &mut TcpStream,
+    metrics: Option<&Metrics>,
+    err: ReadError,
+) -> Result<(), String> {
+    match err {
+        ReadError::PayloadTooLarge => write_raw(
+            stream,
+            metrics,
+            413,
+            "Payload Too Large",
+            "application/json",
+            br#"{"error":"payload too large"}"#,
+            &[],
+        ),
+        ReadError::UriTooLong => write_raw(
+            stream,
+            metrics,
+            414,
+            "URI Too Long",
+            "application/json",
+            br#"{"error":"request line too long"}"#,
+            &[],
+        ),
+        ReadError::HeaderTooLarge => write_raw(
+            stream,
+            metrics,
+            431,
+            "Request Header Fields Too Large",
+            "application/json",
+            br#"{"error":"header fields too large"}"#,
+            &[],
+        ),
+        ReadError::NotImplemented(msg) => {
             let body = json!({"error": msg}).to_string();
-            return write_raw(
-                &mut stream,
+            write_raw(
+                stream,
                 metrics,
                 501,
                 "Not Implemented",
                 "application/json",
                 body.as_bytes(),
                 &[],
-            );
+            )
         }
-        Err(ReadError::BadRequest(msg)) => {
+        ReadError::BadRequest(msg) => {
             let body = json!({"error": msg}).to_string();
-            return write_raw(
-                &mut stream,
+            write_raw(
+                stream,
                 metrics,
                 400,
                 "Bad Request",
                 "application/json",
                 body.as_bytes(),
                 &[],
-            );
+            )
         }
-        Err(ReadError::Timeout) => {
-            return write_raw(
-                &mut stream,
-                metrics,
-                408,
-                "Request Timeout",
-                "application/json",
-                br#"{"error":"request timed out"}"#,
-                &[],
-            );
+        ReadError::Timeout => write_raw(
+            stream,
+            metrics,
+            408,
+            "Request Timeout",
+            "application/json",
+            br#"{"error":"request timed out"}"#,
+            &[],
+        ),
+        ReadError::Io(err) => Err(err),
+        ReadError::RateLimited { retry_after_secs } => write_rate_limited(
+            stream,
+            metrics,
+            retry_after_secs,
+        ),
+    }
+}
+
+fn write_rate_limited(
+    stream: &mut TcpStream,
+    metrics: Option<&Metrics>,
+    retry_after_secs: u64,
+) -> Result<(), String> {
+    if let Some(m) = metrics {
+        m.record_rate_limited();
+    }
+    write_raw(
+        stream,
+        metrics,
+        429,
+        "Too Many Requests",
+        "application/json",
+        br#"{"error":"rate limit exceeded"}"#,
+        &[
+            ("Retry-After", retry_after_secs.to_string()),
+            ("Cache-Control", "no-store".into()),
+        ],
+    )
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    state: &Arc<State>,
+    peer_ip: IpAddr,
+) -> Result<(), String> {
+    stream
+        .set_write_timeout(Some(Duration::from_secs(30)))
+        .map_err(|err| err.to_string())?;
+    let metrics = state.metrics();
+    let deadline = Deadline::new(state.opts.request_timeout);
+
+    // Rate-limit immediately after the request line (before headers/body) so a
+    // denied IP cannot pin a worker on a huge Content-Length. Probe paths stay
+    // exempt. Poisoned mutex recovers rather than panicking the accept worker.
+    let rate_check = |method: &str, path: &str| -> Result<(), u64> {
+        if probe_path_exempt(method, path) {
+            return Ok(());
         }
-        Err(ReadError::Io(err)) => return Err(err),
+        let Some(limiter) = &state.rate_limiter else {
+            return Ok(());
+        };
+        let decision = limiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .check(peer_ip);
+        match decision {
+            RateLimitDecision::Allow => Ok(()),
+            RateLimitDecision::Deny { retry_after_secs } => Err(retry_after_secs),
+        }
+    };
+
+    let request = match read_http_request(
+        &mut stream,
+        state.opts.max_body_bytes,
+        &deadline,
+        rate_check,
+    ) {
+        Ok(req) => req,
+        Err(err) => return map_read_error(&mut stream, metrics, err),
     };
 
     if let Some(token) = &state.opts.bearer_token {
@@ -960,6 +1067,13 @@ fn is_loopback(addr: &SocketAddr) -> bool {
     }
 }
 
+/// `GET /healthz` and `GET /readyz` are never rate-limited so kubelet probes
+/// stay healthy during `/mcp` traffic spikes. `path` is already stripped of
+/// any query string by the request-line parser.
+fn probe_path_exempt(method: &str, path: &str) -> bool {
+    matches!((method, path), ("GET", "/healthz") | ("GET", "/readyz"))
+}
+
 /// Constant-time equality for bearer tokens (length mismatch still compared
 /// against the expected token to avoid short-circuit leaks on content).
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -1017,13 +1131,19 @@ enum ReadError {
     BadRequest(String),
     Timeout,
     Io(String),
+    /// Rate limited after the request line; headers/body were not read.
+    RateLimited { retry_after_secs: u64 },
 }
 
-fn read_http_request(
+fn read_http_request<F>(
     stream: &mut TcpStream,
     max_body: usize,
     deadline: &Deadline,
-) -> Result<HttpRequest, ReadError> {
+    rate_check: F,
+) -> Result<HttpRequest, ReadError>
+where
+    F: FnOnce(&str, &str) -> Result<(), u64>,
+{
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| ReadError::Io(e.to_string()))?);
     let request_line = read_line_limited(&mut reader, stream, deadline, MAX_LINE_BYTES, true)?;
     if request_line.is_empty() {
@@ -1043,6 +1163,11 @@ fn read_http_request(
         .next()
         .unwrap_or(target.as_str())
         .to_string();
+
+    // Fail closed on rate limit before touching headers or the body.
+    if let Err(retry_after_secs) = rate_check(&method, &path) {
+        return Err(ReadError::RateLimited { retry_after_secs });
+    }
 
     let mut headers = Vec::new();
     let mut header_bytes = 0usize;
@@ -1289,10 +1414,9 @@ mod tests {
         assert!(!constant_time_eq(b"secret", b"secret!"));
     }
 
-    #[test]
-    fn non_loopback_without_token_is_rejected() {
-        let opts = HttpOptions {
-            bind: "0.0.0.0:8080".parse().unwrap(),
+    fn base_opts() -> HttpOptions {
+        HttpOptions {
+            bind: "127.0.0.1:0".parse().unwrap(),
             bearer_token: None,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             allow_unauthenticated_non_loopback: false,
@@ -1300,6 +1424,16 @@ mod tests {
             request_timeout: REQUEST_DEADLINE,
             metrics_enabled: false,
             shutdown_grace_secs: DEFAULT_SHUTDOWN_GRACE_SECS,
+            rate_limit_rps: None,
+            rate_limit_burst: None,
+        }
+    }
+
+    #[test]
+    fn non_loopback_without_token_is_rejected() {
+        let opts = HttpOptions {
+            bind: "0.0.0.0:8080".parse().unwrap(),
+            ..base_opts()
         };
         let err = opts.validate().unwrap_err();
         assert!(err.contains("bearer token"), "{err}");
@@ -1312,30 +1446,14 @@ mod tests {
 
     #[test]
     fn loopback_without_token_is_allowed() {
-        let opts = HttpOptions {
-            bind: "127.0.0.1:0".parse().unwrap(),
-            bearer_token: None,
-            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-            allow_unauthenticated_non_loopback: false,
-            allowed_origins: Vec::new(),
-            request_timeout: REQUEST_DEADLINE,
-            metrics_enabled: false,
-            shutdown_grace_secs: DEFAULT_SHUTDOWN_GRACE_SECS,
-        };
-        assert!(opts.validate().is_ok());
+        assert!(base_opts().validate().is_ok());
     }
 
     #[test]
     fn shutdown_grace_secs_must_be_in_range() {
         let base = HttpOptions {
-            bind: "127.0.0.1:0".parse().unwrap(),
-            bearer_token: None,
-            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-            allow_unauthenticated_non_loopback: false,
-            allowed_origins: Vec::new(),
-            request_timeout: REQUEST_DEADLINE,
-            metrics_enabled: false,
             shutdown_grace_secs: 0,
+            ..base_opts()
         };
         assert!(base.validate().unwrap_err().contains("shutdown-grace-secs"));
         let too_large = HttpOptions {
@@ -1348,6 +1466,66 @@ mod tests {
             ..base
         };
         assert!(ok.validate().is_ok());
+    }
+
+    #[test]
+    fn rate_limit_burst_requires_rps() {
+        let opts = HttpOptions {
+            rate_limit_burst: Some(10),
+            rate_limit_rps: None,
+            ..base_opts()
+        };
+        let err = opts.validate().unwrap_err();
+        assert!(err.contains("--rate-limit-burst requires --rate-limit-rps"), "{err}");
+    }
+
+    #[test]
+    fn rate_limit_bounds_reject_zero_and_overflow() {
+        let zero_rps = HttpOptions {
+            rate_limit_rps: Some(0),
+            ..base_opts()
+        };
+        assert!(zero_rps.validate().unwrap_err().contains("rate-limit-rps"));
+        let big_rps = HttpOptions {
+            rate_limit_rps: Some(MAX_RATE_LIMIT_RPS + 1),
+            ..base_opts()
+        };
+        assert!(big_rps.validate().unwrap_err().contains("rate-limit-rps"));
+        let zero_burst = HttpOptions {
+            rate_limit_rps: Some(10),
+            rate_limit_burst: Some(0),
+            ..base_opts()
+        };
+        assert!(zero_burst.validate().unwrap_err().contains("rate-limit-burst"));
+        let big_burst = HttpOptions {
+            rate_limit_rps: Some(10),
+            rate_limit_burst: Some(MAX_RATE_LIMIT_BURST + 1),
+            ..base_opts()
+        };
+        assert!(big_burst.validate().unwrap_err().contains("rate-limit-burst"));
+        let ok = HttpOptions {
+            rate_limit_rps: Some(10),
+            rate_limit_burst: Some(20),
+            ..base_opts()
+        };
+        assert!(ok.validate().is_ok());
+        assert_eq!(ok.rate_limit_config(), Some((10, 20)));
+        let default_burst = HttpOptions {
+            rate_limit_rps: Some(7),
+            rate_limit_burst: None,
+            ..base_opts()
+        };
+        assert!(default_burst.validate().is_ok());
+        assert_eq!(default_burst.rate_limit_config(), Some((7, 7)));
+    }
+
+    #[test]
+    fn probe_paths_are_rate_limit_exempt() {
+        assert!(probe_path_exempt("GET", "/healthz"));
+        assert!(probe_path_exempt("GET", "/readyz"));
+        assert!(!probe_path_exempt("POST", "/healthz"));
+        assert!(!probe_path_exempt("GET", "/mcp"));
+        assert!(!probe_path_exempt("GET", "/metrics"));
     }
 
     #[test]

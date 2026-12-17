@@ -34,6 +34,10 @@ cargo run -p weave-mcp -- --http 127.0.0.1:8080 \
 
 # Optional body budget (default 1 MiB)
 cargo run -p weave-mcp -- --http 127.0.0.1:8080 --max-body-bytes 1048576
+
+# Opt-in per-client-IP rate limit (token bucket; peer IP only)
+cargo run -p weave-mcp -- --http 127.0.0.1:8080 \
+  --rate-limit-rps 20 --rate-limit-burst 40 --metrics
 ```
 
 Endpoints:
@@ -62,6 +66,20 @@ Security defaults:
 - `SIGTERM` / `SIGINT` drain in-flight requests up to `--shutdown-grace-secs`
   (default `10`, must be `1..=86400`, requires `--http`) then exit `0`.
   Non-numeric / `0` / `>86400` values fail closed at startup.
+- **`--rate-limit-rps N`** (opt-in, requires `--http`): per-client-IP token
+  bucket at sustained `N` req/s (`1..=100000`). **`--rate-limit-burst M`**
+  sets burst capacity (`1..=1000000`; defaults to `N`). Burst without rps
+  fails closed at startup. Keys on the TCP peer `IpAddr` only (never
+  `X-Forwarded-For`; IPv6 is keyed by `/64`). Rate limiting runs **immediately
+  after the request line** (before headers/body) and before bearer auth on
+  every path except `GET /healthz` and `GET /readyz` (query string ignored), so
+  probe traffic never gets `429` while already-limited floods cannot pin a
+  worker on a declared large body. Exceeded → `429 Too Many Requests` with
+  `Retry-After` (≥ 1), `Cache-Control: no-store`, and
+  `{"error":"rate limit exceeded"}` (no client IP echo). Counter
+  `weave_mcp_http_rate_limited_total` increments on each `429` when
+  `--metrics` is enabled. The IP table is capped (4096); actively denying
+  buckets are never evicted (fail closed for new keys when saturated).
 - **`--probe URL`**: one-shot HTTP/1.1 `GET` for Kubernetes exec probes (no
   `curl`/`wget`). Accepts `http://host:port/path` only (IPv6 as
   `http://[::1]:8080/readyz`). Optional `--auth-token-env VAR` sends
@@ -271,7 +289,8 @@ with exit `1`. See [deployment.md](deployment.md) for the sample manifest.
 
 Prometheus `weave_mcp_approvals_total` outcomes: `accepted`, `rejected`,
 `replayed` (clean single-use denial), and `error` (ledger integrity / I/O
-failure such as an inode swap).
+failure such as an inode swap). Opt-in rate limiting also exports
+`weave_mcp_http_rate_limited_total` (count of HTTP `429` responses).
 
 ## curl
 

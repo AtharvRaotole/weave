@@ -20,6 +20,8 @@ fn opts(token: Option<&str>) -> HttpOptions {
         request_timeout: weave_mcp::http::REQUEST_DEADLINE,
         metrics_enabled: false,
         shutdown_grace_secs: weave_mcp::http::DEFAULT_SHUTDOWN_GRACE_SECS,
+    rate_limit_rps: None,
+    rate_limit_burst: None,
     }
 }
 

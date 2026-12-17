@@ -19,6 +19,7 @@ pub struct Metrics {
     approval_replayed: AtomicU64,
     approval_error: AtomicU64,
     audit_write_errors: AtomicU64,
+    http_rate_limited: AtomicU64,
     inflight_requests: AtomicUsize,
 }
 
@@ -121,6 +122,11 @@ impl Metrics {
         self.audit_write_errors.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Incremented once per HTTP `429 Too Many Requests` rate-limit response.
+    pub fn record_rate_limited(&self) {
+        self.http_rate_limited.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn inflight_inc(&self) {
         self.inflight_requests.fetch_add(1, Ordering::SeqCst);
     }
@@ -205,6 +211,15 @@ impl Metrics {
             self.audit_write_errors.load(Ordering::Relaxed)
         ));
 
+        out.push_str(
+            "# HELP weave_mcp_http_rate_limited_total HTTP 429 responses from per-IP rate limiting.\n",
+        );
+        out.push_str("# TYPE weave_mcp_http_rate_limited_total counter\n");
+        out.push_str(&format!(
+            "weave_mcp_http_rate_limited_total {}\n",
+            self.http_rate_limited.load(Ordering::Relaxed)
+        ));
+
         out.push_str("# HELP weave_mcp_inflight_requests In-flight HTTP requests currently being handled.\n");
         out.push_str("# TYPE weave_mcp_inflight_requests gauge\n");
         out.push_str(&format!(
@@ -229,6 +244,7 @@ mod tests {
         m.record_approval(ApprovalOutcome::Replayed);
         m.record_approval(ApprovalOutcome::Error);
         m.record_audit_write_error();
+        m.record_rate_limited();
         m.inflight_inc();
         let text = m.render();
         assert!(text.contains("# HELP weave_mcp_http_requests_total"));
@@ -240,6 +256,9 @@ mod tests {
         assert!(text.contains("weave_mcp_approvals_total{outcome=\"replayed\"} 1"));
         assert!(text.contains("weave_mcp_approvals_total{outcome=\"error\"} 1"));
         assert!(text.contains("weave_mcp_audit_write_errors_total 1"));
+        assert!(text.contains("# HELP weave_mcp_http_rate_limited_total"));
+        assert!(text.contains("# TYPE weave_mcp_http_rate_limited_total counter"));
+        assert!(text.contains("weave_mcp_http_rate_limited_total 1"));
         assert!(text.contains("weave_mcp_inflight_requests 1"));
         assert!(!text.contains("signature"));
         assert!(!text.contains("secret"));

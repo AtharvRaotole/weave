@@ -144,6 +144,10 @@ fn config_from_args() -> Result<Mode, String> {
     let mut metrics_enabled = false;
     let mut shutdown_grace_secs = weave_mcp::http::DEFAULT_SHUTDOWN_GRACE_SECS;
     let mut shutdown_grace_set = false;
+    let mut rate_limit_rps = None::<u32>;
+    let mut rate_limit_burst = None::<u32>;
+    let mut rate_limit_rps_set = false;
+    let mut rate_limit_burst_set = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--config" => {
@@ -233,6 +237,36 @@ fn config_from_args() -> Result<Mode, String> {
                 shutdown_grace_secs = secs;
                 shutdown_grace_set = true;
             }
+            "--rate-limit-rps" => {
+                let raw = args
+                    .next()
+                    .ok_or("--rate-limit-rps needs a positive integer")?;
+                let safe = weave_mcp::escape_cli_error(&raw);
+                let n: u32 = raw
+                    .parse()
+                    .map_err(|_| format!("bad --rate-limit-rps `{safe}`"))?;
+                let max = weave_mcp::http::MAX_RATE_LIMIT_RPS;
+                if !(1..=max).contains(&n) {
+                    return Err(format!("--rate-limit-rps must be between 1 and {max}"));
+                }
+                rate_limit_rps = Some(n);
+                rate_limit_rps_set = true;
+            }
+            "--rate-limit-burst" => {
+                let raw = args
+                    .next()
+                    .ok_or("--rate-limit-burst needs a positive integer")?;
+                let safe = weave_mcp::escape_cli_error(&raw);
+                let n: u32 = raw
+                    .parse()
+                    .map_err(|_| format!("bad --rate-limit-burst `{safe}`"))?;
+                let max = weave_mcp::http::MAX_RATE_LIMIT_BURST;
+                if !(1..=max).contains(&n) {
+                    return Err(format!("--rate-limit-burst must be between 1 and {max}"));
+                }
+                rate_limit_burst = Some(n);
+                rate_limit_burst_set = true;
+            }
             "-V" | "--version" => {
                 println!("weave-mcp {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
@@ -259,6 +293,8 @@ fn config_from_args() -> Result<Mode, String> {
             ("--audit-chain", audit_chain),
             ("--receipt-max-ttl-secs", receipt_max_ttl_secs.is_some()),
             ("--shutdown-grace-secs", shutdown_grace_set),
+            ("--rate-limit-rps", rate_limit_rps_set),
+            ("--rate-limit-burst", rate_limit_burst_set),
             ("--max-body-bytes", max_body_bytes != weave_mcp::http::DEFAULT_MAX_BODY_BYTES),
             ("--allowed-origin", !allowed_origins.is_empty()),
             (
@@ -292,6 +328,15 @@ fn config_from_args() -> Result<Mode, String> {
     }
     if shutdown_grace_set && http_bind.is_none() {
         return Err("--shutdown-grace-secs requires --http".into());
+    }
+    if rate_limit_rps_set && http_bind.is_none() {
+        return Err("--rate-limit-rps requires --http".into());
+    }
+    if rate_limit_burst_set && http_bind.is_none() {
+        return Err("--rate-limit-burst requires --http".into());
+    }
+    if rate_limit_burst_set && !rate_limit_rps_set {
+        return Err("--rate-limit-burst requires --rate-limit-rps".into());
     }
 
     let mut config = match path {
@@ -364,6 +409,8 @@ fn config_from_args() -> Result<Mode, String> {
                     request_timeout: weave_mcp::http::REQUEST_DEADLINE,
                     metrics_enabled,
                     shutdown_grace_secs,
+                    rate_limit_rps,
+                    rate_limit_burst,
                 },
             })
         }
@@ -429,6 +476,7 @@ fn print_help() {
          \x20         [--max-body-bytes N] [--allowed-origin ORIGIN]...\n\
          \x20         [--allow-unauthenticated-non-loopback]\n\
          \x20         [--metrics] [--shutdown-grace-secs SECS]\n\
+         \x20         [--rate-limit-rps N] [--rate-limit-burst M]\n\
          \x20         [--probe URL] [--version]\n\
          \n\
          Default transport: stdio MCP.\n\
@@ -465,6 +513,16 @@ fn print_help() {
                        Wait up to SECS (1..=86400, default 10) for in-flight HTTP\n\
                        requests after SIGTERM/SIGINT before exiting 0. Requires\n\
                        --http.\n\
+         --rate-limit-rps N\n\
+                       Opt-in per-client-IP token bucket: sustained N requests/sec\n\
+                       (1..=100000). Keys on TCP peer IP (never X-Forwarded-For).\n\
+                       Applies before bearer auth to /mcp (and other non-probe\n\
+                       paths); GET /healthz and GET /readyz are never limited.\n\
+                       Exceeded → 429 + Retry-After + {{\"error\":\"rate limit exceeded\"}}.\n\
+                       Requires --http.\n\
+         --rate-limit-burst M\n\
+                       Burst capacity per IP (1..=1000000). Defaults to N when\n\
+                       --rate-limit-rps is set. Requires --rate-limit-rps.\n\
          --probe URL   One-shot HTTP/1.1 GET against URL (http://host:port/path).\n\
                        Exit 0 iff status is 200. Optional --auth-token-env VAR\n\
                        sends Authorization: Bearer (token never logged). Incompatible\n\

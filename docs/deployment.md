@@ -247,6 +247,7 @@ Exposed series (low cardinality only):
 | `weave_mcp_policy_decisions_total` | counter | `decision="allowed\|denied\|error"` |
 | `weave_mcp_approvals_total` | counter | `outcome="accepted\|rejected\|replayed\|error"` |
 | `weave_mcp_audit_write_errors_total` | counter | — |
+| `weave_mcp_http_rate_limited_total` | counter | — |
 | `weave_mcp_inflight_requests` | gauge | — |
 
 No tool names, args, session IDs, approver PII, secrets, or signatures appear in
@@ -266,6 +267,8 @@ label values or metric text.
 - [ ] `--receipt-max-ttl-secs` sized to your approval workflow
 - [ ] `--receipt-ledger` on a durable volume (single-use digests; inode-swap fail-closed)
 - [ ] `--metrics` only when scraped over authenticated paths
+- [ ] Optional `--rate-limit-rps` / `--rate-limit-burst` sized to your clients
+      (`/healthz` + `/readyz` stay exempt; peer IP only)
 - [ ] Non-root UID `65532`, `readOnlyRootFilesystem: true`, dropped capabilities
 - [ ] `/healthz` liveness + `/readyz` readiness; `terminationGracePeriodSeconds` > `--shutdown-grace-secs`
 
