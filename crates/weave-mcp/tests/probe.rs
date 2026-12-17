@@ -214,3 +214,75 @@ fn probe_does_not_write_token_anywhere() {
     assert!(!stderr.contains(secret), "stderr leaked token: {stderr}");
     server.shutdown_and_join().unwrap();
 }
+
+#[test]
+fn probe_rejects_crlf_in_bearer_token_env() {
+    let server = weave_mcp::http::serve(ServerConfig::default(), http_opts(Some(BEARER))).unwrap();
+    let healthz = format!("http://{}/healthz", server.addr());
+    std::thread::sleep(Duration::from_millis(30));
+    let evil = "good-token\r\nX-Injected: evil";
+    let (code, stdout, stderr) = run_bin(
+        &["--probe", &healthz, "--auth-token-env", TOKEN_ENV],
+        &[(TOKEN_ENV, Some(evil))],
+    );
+    assert_eq!(code, 1, "stdout={stdout} stderr={stderr}");
+    assert!(
+        stderr.contains("control") || stderr.contains("forbidden") || stderr.contains("token"),
+        "{stderr}"
+    );
+    assert!(!stdout.contains("good-token") && !stderr.contains("good-token"));
+    assert!(!stdout.contains("Injected") && !stderr.contains("Injected"));
+    assert!(!stdout.contains(evil) && !stderr.contains(evil));
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn probe_rejects_space_in_url_path() {
+    let (code, _, stderr) = run_bin(
+        &["--probe", "http://127.0.0.1:8080/healthz HTTP/1.1"],
+        &[],
+    );
+    assert_eq!(code, 1);
+    assert!(
+        stderr.contains("forbidden") || stderr.contains("probe"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn probe_slow_drip_honors_overall_deadline() {
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+        let _ = stream.read(&mut buf);
+        for &b in b"HTTP/1.1 200 OK\r\n" {
+            if stream.write_all(&[b]).is_err() {
+                return;
+            }
+            let _ = stream.flush();
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+
+    let url = format!("http://{addr}/healthz");
+    let started = Instant::now();
+    let (code, stdout, stderr) = run_bin(&["--probe", &url], &[]);
+    let elapsed = started.elapsed();
+    assert_eq!(code, 1, "stdout={stdout} stderr={stderr}");
+    assert!(
+        stderr.contains("timed out") || stderr.contains("timeout") || stderr.contains("probe"),
+        "{stderr}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(8),
+        "slow-drip stalled too long: {elapsed:?}"
+    );
+    let _ = handle.join();
+}

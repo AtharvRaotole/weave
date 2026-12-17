@@ -31,7 +31,9 @@ pub mod upstream;
 pub use audit::{AuditDecision, AuditEvent, AuditLog, RequestMeta, Transport};
 pub use ledger::ReceiptLedger;
 pub use metrics::{ApprovalOutcome, Metrics, PolicyDecisionMetric};
-pub use probe::{parse_probe_url, run_probe, ProbeTarget, PROBE_TIMEOUT};
+pub use probe::{
+    parse_probe_url, run_probe, validate_probe_bearer_token, ProbeTarget, PROBE_TIMEOUT,
+};
 pub use schema::{plan_json_from_tool_text, plan_output_schema, validate_plan_json, PLAN_SCHEMA_URI};
 pub use upstream::{Upstream, UpstreamConfig};
 
