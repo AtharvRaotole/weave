@@ -45,8 +45,8 @@ pub use policy::{
     RULE_GATE_REQUIRE_APPROVAL,
 };
 pub use receipt::{
-    constant_time_eq as receipt_constant_time_eq, verify_receipt, verify_receipt_at,
-    ApprovalReceipt, ReceiptError,
+    check_receipt_max_ttl, constant_time_eq as receipt_constant_time_eq, receipt_now_utc,
+    receipt_signature_digest, verify_receipt, verify_receipt_at, ApprovalReceipt, ReceiptError,
 };
 pub use params::{ArgProblem, ArgRef, Param, Params};
 pub use parse::echo_last_expression;

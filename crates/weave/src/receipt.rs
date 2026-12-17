@@ -46,6 +46,14 @@ pub enum ReceiptError {
     BadSignature,
     PlanHashMismatch,
     Expired,
+    /// `--receipt-max-ttl-secs` is set but the receipt omits `expires_at`.
+    MissingExpiresAt,
+    /// Receipt `expires_at` is farther ahead than `now + max_ttl_secs`.
+    TtlTooLong,
+    /// Active policy `policy_id` does not match the receipt's `policy_id`.
+    PolicyIdMismatch,
+    /// Plan write tool is absent from a non-empty receipt `allowed_writes`.
+    WriteNotAllowed(String),
     Malformed(String),
 }
 
@@ -61,6 +69,18 @@ impl std::fmt::Display for ReceiptError {
                 write!(f, "approval receipt plan_hash does not match the live plan")
             }
             Self::Expired => write!(f, "approval receipt has expired"),
+            Self::MissingExpiresAt => {
+                write!(f, "approval receipt must include expires_at within the configured max TTL")
+            }
+            Self::TtlTooLong => {
+                write!(f, "approval receipt expires_at exceeds the configured max TTL")
+            }
+            Self::PolicyIdMismatch => {
+                write!(f, "approval receipt policy_id does not match the active policy")
+            }
+            Self::WriteNotAllowed(tool) => {
+                write!(f, "tool `{tool}` is not in the receipt allowed_writes")
+            }
             Self::Malformed(msg) => write!(f, "malformed approval receipt: {msg}"),
         }
     }
@@ -211,6 +231,51 @@ pub fn verify_receipt_at(
     }
 
     Ok(())
+}
+
+/// When `max_ttl_secs` is configured, require `expires_at` and reject receipts
+/// whose expiry is farther than `now + max_ttl_secs` (fail closed).
+pub fn check_receipt_max_ttl(
+    receipt: &ApprovalReceipt,
+    max_ttl_secs: u64,
+    now: &str,
+) -> Result<(), ReceiptError> {
+    let Some(expires_at) = &receipt.expires_at else {
+        return Err(ReceiptError::MissingExpiresAt);
+    };
+    let Some(exp) = parse_rfc3339_secs(expires_at) else {
+        // Unparseable expiry is already fail-closed via Expired in verify; keep
+        // structural messaging here without echoing the raw timestamp.
+        return Err(ReceiptError::Expired);
+    };
+    let Some(now_secs) = parse_rfc3339_secs(now) else {
+        return Err(ReceiptError::Expired);
+    };
+    let max_allowed = now_secs.saturating_add(max_ttl_secs as i64);
+    if exp > max_allowed {
+        return Err(ReceiptError::TtlTooLong);
+    }
+    Ok(())
+}
+
+/// Lowercase hex SHA-256 of a receipt signature (for single-use ledgers).
+///
+/// Never store the raw HMAC signature; only this digest is safe to persist.
+pub fn receipt_signature_digest(signature: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(signature.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+/// Current UTC time as RFC 3339 with a trailing `Z` (second resolution).
+pub fn receipt_now_utc() -> String {
+    now_utc()
 }
 
 fn hmac_sha256_hex(secret: &[u8], payload: &[u8]) -> Result<String, String> {
@@ -549,12 +614,46 @@ mod tests {
             ReceiptError::BadSignature,
             ReceiptError::PlanHashMismatch,
             ReceiptError::Expired,
+            ReceiptError::MissingExpiresAt,
+            ReceiptError::TtlTooLong,
+            ReceiptError::PolicyIdMismatch,
+            ReceiptError::WriteNotAllowed("close".into()),
             ReceiptError::Malformed("bad field".into()),
         ] {
             let text = err.to_string();
             assert!(!text.contains(secret), "{text}");
             assert!(!text.contains(&sig), "{text}");
         }
+    }
+
+    #[test]
+    fn max_ttl_requires_expires_at_and_rejects_too_long() {
+        let mut receipt = sample_receipt(None);
+        receipt.sign(b"secret").unwrap();
+        let now = "2024-01-15T12:00:00Z";
+        assert_eq!(
+            check_receipt_max_ttl(&receipt, 3600, now),
+            Err(ReceiptError::MissingExpiresAt)
+        );
+
+        receipt.expires_at = Some("2024-01-15T14:00:00Z".into()); // 2h ahead
+        receipt.sign(b"secret").unwrap();
+        assert_eq!(
+            check_receipt_max_ttl(&receipt, 3600, now),
+            Err(ReceiptError::TtlTooLong)
+        );
+
+        receipt.expires_at = Some("2024-01-15T12:30:00Z".into()); // 30m ahead
+        receipt.sign(b"secret").unwrap();
+        assert!(check_receipt_max_ttl(&receipt, 3600, now).is_ok());
+    }
+
+    #[test]
+    fn signature_digest_is_stable_lowercase_hex() {
+        let digest = receipt_signature_digest("ab".repeat(32).as_str());
+        assert_eq!(digest.len(), 64);
+        assert!(digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert_eq!(digest, receipt_signature_digest("ab".repeat(32).as_str()));
     }
 
     #[test]

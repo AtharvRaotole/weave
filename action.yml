@@ -38,6 +38,24 @@ inputs:
       weave-cli from this action repository with cargo.
     required: false
     default: ""
+  approval-receipt:
+    description: >-
+      Optional path to an HMAC ApprovalReceipt JSON file (gate mode only).
+      Must be paired with approval-secret-env. Receipt contents are never logged.
+    required: false
+    default: ""
+  approval-secret-env:
+    description: >-
+      Name of the environment variable holding the HMAC secret (not the secret
+      value). Required when approval-receipt is set. Never logged.
+    required: false
+    default: ""
+  receipt-max-ttl-secs:
+    description: >-
+      Optional positive max receipt TTL in seconds (gate mode). Requires
+      approval-receipt. Rejects receipts that omit expires_at or exceed now+TTL.
+    required: false
+    default: ""
 
 outputs:
   passed:
@@ -78,6 +96,9 @@ runs:
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
         INPUT_FAIL_ON_VIOLATION: ${{ inputs.fail-on-violation }}
         INPUT_WEAVE_BIN: ${{ inputs.weave-bin }}
+        INPUT_APPROVAL_RECEIPT: ${{ inputs.approval-receipt }}
+        INPUT_APPROVAL_SECRET_ENV: ${{ inputs.approval-secret-env }}
+        INPUT_RECEIPT_MAX_TTL_SECS: ${{ inputs.receipt-max-ttl-secs }}
         BUILT_WEAVE_BIN: ${{ steps.build.outputs.bin }}
       run: |
         set -euo pipefail

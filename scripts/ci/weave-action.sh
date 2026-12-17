@@ -26,6 +26,42 @@ if [[ "$command" == "gate" && -z "${INPUT_POLICY:-}" ]]; then
   exit 1
 fi
 
+approval_receipt="${INPUT_APPROVAL_RECEIPT:-}"
+approval_secret_env="${INPUT_APPROVAL_SECRET_ENV:-}"
+receipt_max_ttl_secs="${INPUT_RECEIPT_MAX_TTL_SECS:-}"
+
+# Fail closed: approval-receipt and approval-secret-env must be paired.
+# Never echo receipt contents or secret values.
+if [[ -n "$approval_receipt" || -n "$approval_secret_env" ]]; then
+  if [[ "$command" != "gate" ]]; then
+    echo "approval-receipt / approval-secret-env are only supported when command is gate" >&2
+    exit 1
+  fi
+  if [[ -z "$approval_receipt" ]]; then
+    echo "approval-secret-env requires approval-receipt (pass both or neither)" >&2
+    exit 1
+  fi
+  if [[ -z "$approval_secret_env" ]]; then
+    echo "approval-receipt requires approval-secret-env naming a non-empty secret" >&2
+    exit 1
+  fi
+fi
+
+if [[ -n "$receipt_max_ttl_secs" ]]; then
+  if [[ "$command" != "gate" ]]; then
+    echo "receipt-max-ttl-secs is only supported when command is gate" >&2
+    exit 1
+  fi
+  if [[ -z "$approval_receipt" ]]; then
+    echo "receipt-max-ttl-secs requires approval-receipt" >&2
+    exit 1
+  fi
+  if ! [[ "$receipt_max_ttl_secs" =~ ^[1-9][0-9]*$ ]]; then
+    echo "receipt-max-ttl-secs must be a positive integer (>= 1)" >&2
+    exit 1
+  fi
+fi
+
 if [[ -z "${INPUT_FILES:-}" ]]; then
   echo "files input is required" >&2
   exit 1
@@ -82,6 +118,15 @@ for file in "${files[@]}"; do
   args=("$command" "$file" --format sarif)
   if [[ "$command" == "gate" ]]; then
     args+=(--policy "$INPUT_POLICY")
+    if [[ -n "$approval_receipt" ]]; then
+      args+=(--approval-receipt "$approval_receipt")
+    fi
+    if [[ -n "$approval_secret_env" ]]; then
+      args+=(--approval-secret-env "$approval_secret_env")
+    fi
+    if [[ -n "$receipt_max_ttl_secs" ]]; then
+      args+=(--receipt-max-ttl-secs "$receipt_max_ttl_secs")
+    fi
   fi
   if [[ -n "${INPUT_TOOLS_FILE:-}" ]]; then
     args+=(--tools-file "$INPUT_TOOLS_FILE")

@@ -112,6 +112,9 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
     let mut policy_path = None;
     let mut approval_secret_env = None::<String>;
     let mut audit_log_path = None::<String>;
+    let mut audit_fail_closed = false;
+    let mut receipt_max_ttl_secs = None::<u64>;
+    let mut receipt_ledger_path = None::<String>;
     let mut http_bind = None::<String>;
     let mut bearer_token = std::env::var("WEAVE_MCP_TOKEN").ok().filter(|s| !s.is_empty());
     let mut max_body_bytes = weave_mcp::http::DEFAULT_MAX_BODY_BYTES;
@@ -131,6 +134,25 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
             }
             "--audit-log" => {
                 audit_log_path = Some(args.next().ok_or("--audit-log needs a PATH")?);
+            }
+            "--audit-fail-closed" => {
+                audit_fail_closed = true;
+            }
+            "--receipt-max-ttl-secs" => {
+                let raw = args
+                    .next()
+                    .ok_or("--receipt-max-ttl-secs needs a positive integer")?;
+                let secs: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("bad --receipt-max-ttl-secs `{raw}`"))?;
+                if secs < 1 {
+                    return Err("--receipt-max-ttl-secs must be >= 1".into());
+                }
+                receipt_max_ttl_secs = Some(secs);
+            }
+            "--receipt-ledger" => {
+                receipt_ledger_path =
+                    Some(args.next().ok_or("--receipt-ledger needs a PATH")?);
             }
             "--http" => {
                 http_bind = Some(args.next().ok_or("--http needs a bind address like 127.0.0.1:8080")?);
@@ -172,6 +194,7 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
         config = config.with_policy(policy);
     }
     // Fail closed: --approval-secret-env VAR with unset/empty VAR exits non-zero.
+    let mut has_approval_secret = false;
     if let Some(var) = approval_secret_env {
         let value = std::env::var(&var).map_err(|_| {
             format!("--approval-secret-env `{var}` is unset")
@@ -180,10 +203,29 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
             return Err(format!("--approval-secret-env `{var}` is empty"));
         }
         config = config.with_approval_secret(value.into_bytes());
+        has_approval_secret = true;
     }
     if let Some(path) = audit_log_path {
         let log = weave_mcp::AuditLog::open(std::path::Path::new(&path))?;
         config = config.with_audit_log(std::sync::Arc::new(log));
+    } else if audit_fail_closed {
+        return Err("--audit-fail-closed requires --audit-log".into());
+    }
+    if audit_fail_closed {
+        config = config.with_audit_fail_closed(true);
+    }
+    if let Some(secs) = receipt_max_ttl_secs {
+        if !has_approval_secret {
+            return Err("--receipt-max-ttl-secs requires --approval-secret-env".into());
+        }
+        config = config.with_receipt_max_ttl_secs(secs);
+    }
+    if let Some(path) = receipt_ledger_path {
+        if !has_approval_secret {
+            return Err("--receipt-ledger requires --approval-secret-env".into());
+        }
+        let ledger = weave_mcp::ReceiptLedger::open(std::path::Path::new(&path))?;
+        config = config.with_receipt_ledger(std::sync::Arc::new(ledger));
     }
     let mode = match http_bind {
         None => Mode::Stdio,
@@ -207,7 +249,8 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
 fn print_help() {
     println!(
         "weave-mcp [--config tools.json] [--policy POLICY.json]\n\
-         \x20         [--approval-secret-env VAR] [--audit-log PATH]\n\
+         \x20         [--approval-secret-env VAR] [--audit-log PATH] [--audit-fail-closed]\n\
+         \x20         [--receipt-max-ttl-secs SECS] [--receipt-ledger PATH]\n\
          \x20         [--http BIND] [--bearer-token TOKEN] [--max-body-bytes N]\n\
          \x20         [--allowed-origin ORIGIN]...\n\
          \x20         [--allow-unauthenticated-non-loopback] [--version]\n\
@@ -221,6 +264,17 @@ fn print_help() {
          --audit-log PATH\n\
                        Append-only JSONL audit log (create+append). Directory or\n\
                        unwritable path exits non-zero.\n\
+         --audit-fail-closed\n\
+                       Require --audit-log. Audit write/flush failures abort the\n\
+                       request before any upstream tool call (stdio and --http).\n\
+         --receipt-max-ttl-secs SECS\n\
+                       Require receipt expires_at within SECS of now (>= 1).\n\
+                       Requires --approval-secret-env.\n\
+         --receipt-ledger PATH\n\
+                       Single-use receipt digests (SHA-256 of signature only).\n\
+                       Consumed on weave_run; weave_gate checks read-only.\n\
+                       Cross-process File::lock + sync_data; corrupt lines exit 1.\n\
+                       Requires --approval-secret-env. Replay → deny, 0 upstream.\n\
          --http BIND   Serve MCP Streamable HTTP on BIND (e.g. 127.0.0.1:8080).\n\
                        Endpoints: POST/DELETE /mcp, GET /healthz; GET /mcp -> 405.\n\
          Auth:         --bearer-token or WEAVE_MCP_TOKEN. Non-loopback binds\n\

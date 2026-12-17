@@ -105,4 +105,55 @@ set -e
   exit 1
 }
 
+# approval-receipt / approval-secret-env must be paired (never echo secrets).
+: >"$github_output"
+export INPUT_SARIF_FILE=""
+export INPUT_APPROVAL_RECEIPT="$tmpdir/receipt.json"
+export INPUT_APPROVAL_SECRET_ENV=""
+export INPUT_RECEIPT_MAX_TTL_SECS=""
+set +e
+err="$(bash "$root/scripts/ci/weave-action.sh" 2>&1)"
+code=$?
+set -e
+[[ "$code" -eq 1 ]] || {
+  echo "expected exit 1 when approval-receipt lacks approval-secret-env, got $code" >&2
+  exit 1
+}
+[[ "$err" == *"approval-secret-env"* ]] || {
+  echo "missing paired-input error: $err" >&2
+  exit 1
+}
+
+: >"$github_output"
+export INPUT_APPROVAL_RECEIPT=""
+export INPUT_APPROVAL_SECRET_ENV="WEAVE_APPROVAL_SECRET"
+set +e
+err="$(bash "$root/scripts/ci/weave-action.sh" 2>&1)"
+code=$?
+set -e
+[[ "$code" -eq 1 ]] || {
+  echo "expected exit 1 when approval-secret-env lacks approval-receipt, got $code" >&2
+  exit 1
+}
+[[ "$err" == *"approval-receipt"* ]] || {
+  echo "missing paired-input error: $err" >&2
+  exit 1
+}
+
+# receipt-max-ttl-secs requires approval-receipt and a positive integer.
+: >"$github_output"
+export INPUT_APPROVAL_RECEIPT=""
+export INPUT_APPROVAL_SECRET_ENV=""
+export INPUT_RECEIPT_MAX_TTL_SECS="0"
+set +e
+err="$(bash "$root/scripts/ci/weave-action.sh" 2>&1)"
+code=$?
+set -e
+[[ "$code" -eq 1 ]] || {
+  echo "expected exit 1 for receipt-max-ttl-secs without receipt, got $code" >&2
+  exit 1
+}
+
+unset INPUT_APPROVAL_RECEIPT INPUT_APPROVAL_SECRET_ENV INPUT_RECEIPT_MAX_TTL_SECS
+
 echo "weave-action.sh ok"
