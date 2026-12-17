@@ -96,10 +96,19 @@ pub fn parse_tools_json(text: &str) -> Result<Vec<ToolFlag>, String> {
     Ok(out)
 }
 
+const TOOL_JSON_KEYS: &[&str] = &[
+    "name", "effect", "arity", "behavior", "result", "reads", "writes",
+];
+
 fn parse_tool_json(tool: &Json) -> Result<ToolFlag, String> {
     let obj = tool
         .as_object()
         .ok_or_else(|| "tool entry must be a JSON object".to_string())?;
+    for key in obj.keys() {
+        if !TOOL_JSON_KEYS.contains(&key.as_str()) {
+            return Err(format!("unknown tool field `{key}`"));
+        }
+    }
     let name = obj
         .get("name")
         .and_then(Json::as_str)

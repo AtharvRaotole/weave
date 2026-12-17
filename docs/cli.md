@@ -1,9 +1,10 @@
 # Weave CLI (`weave-cli`)
 
-The Rust `weave` binary is a **zero-runtime-dependency** CI/CD and DevSecOps
-pre-execution governance CLI. It checks, plans, gates, runs, replays, and
-compares Weave scripts using scripted `echo` / `const` tools. Real host
-functions stay in Python (`@weave.declare` / `Engine.tool`).
+The Rust `weave` binary is a **standalone Rust binary** (no Python or Node
+runtime required) for CI/CD and DevSecOps pre-execution governance. It checks,
+plans, gates, runs, replays, and compares Weave scripts using scripted `echo` /
+`const` tools. Real host functions stay in Python (`@weave.declare` /
+`Engine.tool`).
 
 Build it with:
 
@@ -45,7 +46,8 @@ object supports:
 
 `reads` / `writes` may be a string or an array of footprint templates.
 Duplicate tool names across the file and `--tool` flags fail with exit code 1.
-Malformed JSON or unknown effects also exit 1.
+Malformed JSON, unknown effects, or unknown tool object keys (e.g. `"efect"`)
+also exit 1.
 
 `--tool` flag fields (comma-separated `key=value`):
 
@@ -77,7 +79,7 @@ Policy JSON (`deny_unknown_fields` — typos fail loudly):
 | Field | Semantics |
 | --- | --- |
 | `forbid_writes` | Deny when `plan.may_write` |
-| `deny_effects` | Deny listed effects (`pure`/`read`/`reversible`/`irreversible`) |
+| `deny_effects` | Deny listed effects; every entry must be exactly `pure`/`read`/`reversible`/`irreversible` (typos / wrong case → exit 1) |
 | `deny_tools` | Deny listed tool names |
 | `allow_tools` | If present, every planned tool must be listed |
 | `max_calls` | Deny when `plan.max_calls` exceeds the limit; **fail closed** if `max_calls` is unbounded (`null`) |

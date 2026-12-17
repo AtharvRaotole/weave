@@ -25,8 +25,26 @@ pub struct GateResult {
     pub plan: serde_json::Value,
 }
 
+const KNOWN_EFFECTS: &[&str] = &["pure", "read", "reversible", "irreversible"];
+
 pub fn parse_policy(text: &str) -> Result<Policy, String> {
-    serde_json::from_str(text).map_err(|err| format!("invalid policy JSON: {err}"))
+    let policy: Policy =
+        serde_json::from_str(text).map_err(|err| format!("invalid policy JSON: {err}"))?;
+    validate_policy(&policy)?;
+    Ok(policy)
+}
+
+fn validate_policy(policy: &Policy) -> Result<(), String> {
+    if let Some(effects) = &policy.deny_effects {
+        for effect in effects {
+            if !KNOWN_EFFECTS.contains(&effect.as_str()) {
+                return Err(format!(
+                    "unknown deny_effects entry `{effect}`; use pure, read, reversible, or irreversible"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn evaluate(plan: &Plan, policy: &Policy) -> Result<GateResult, String> {

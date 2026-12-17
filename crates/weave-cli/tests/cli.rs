@@ -506,6 +506,66 @@ fn gate_rejects_unknown_policy_field_and_check_errors() {
 }
 
 #[test]
+fn gate_rejects_misspelled_deny_effects_fail_closed() {
+    let dir = temp_dir();
+    let script = dir.join("s.weave");
+    let policy = dir.join("typo_effect.json");
+    fs::write(&script, "close(\"T-1\")\n").unwrap();
+    // Typo must not silently allow irreversible plans (fail-open).
+    fs::write(&policy, r#"{ "deny_effects": ["ireversible"] }"#).unwrap();
+    let (code, stdout, stderr) = weave(&[
+        "gate",
+        script.to_str().unwrap(),
+        "--policy",
+        policy.to_str().unwrap(),
+        "--tool",
+        "name=close,effect=irreversible,arity=1",
+    ]);
+    assert_eq!(code, 1, "stdout={stdout} stderr={stderr}");
+    assert!(
+        stderr.contains("unknown deny_effects") || stderr.contains("ireversible"),
+        "{stderr}"
+    );
+
+    // Wrong case is also rejected (exact enum strings only).
+    let cased = dir.join("cased.json");
+    fs::write(&cased, r#"{ "deny_effects": ["Irreversible"] }"#).unwrap();
+    let (code, _, stderr) = weave(&[
+        "gate",
+        script.to_str().unwrap(),
+        "--policy",
+        cased.to_str().unwrap(),
+        "--tool",
+        "name=close,effect=irreversible,arity=1",
+    ]);
+    assert_eq!(code, 1, "{stderr}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tools_file_rejects_unknown_keys() {
+    let dir = temp_dir();
+    let script = dir.join("s.weave");
+    let tools = dir.join("typo_tools.json");
+    fs::write(&script, "print(1)\n").unwrap();
+    fs::write(
+        &tools,
+        r#"[{ "name": "weather", "efect": "read", "arity": 1 }]"#,
+    )
+    .unwrap();
+    let (code, _, stderr) = weave(&[
+        "check",
+        script.to_str().unwrap(),
+        "--tools-file",
+        tools.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("unknown tool field"), "{stderr}");
+    assert!(stderr.contains("efect"), "{stderr}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn diff_identical_diverged_and_malformed() {
     let dir = temp_dir();
     let script = dir.join("s.weave");

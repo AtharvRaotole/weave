@@ -1,6 +1,7 @@
 //! `weave check|plan|gate|run|replay|trace|diff` for scripts whose tools are
 //! echo or const. Host functions with real bodies are registered from Python.
-//! This binary is the zero-runtime-dependency pre-execution governance CLI.
+//! This binary is a standalone Rust pre-execution governance CLI (no Python
+//! or Node runtime required).
 
 mod diff;
 mod gate;
