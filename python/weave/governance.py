@@ -1,0 +1,1112 @@
+"""Pre-execution governance: plan-level policy, approval receipts, write ledger.
+
+Standard library only for the core path. OPA and Cedar adapters are optional and
+fail closed; they never import third-party packages unless the host supplies an
+evaluator or those packages are already installed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import sqlite3
+import threading
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable, Literal, Mapping, Protocol, runtime_checkable
+
+from weave.errors import ToolError, describe_exception
+
+__all__ = [
+    "ApprovalReceipt",
+    "CedarPolicy",
+    "IndeterminateWriteError",
+    "MemoryWriteLedger",
+    "OpaPolicy",
+    "Policy",
+    "PolicyDecision",
+    "PolicyRule",
+    "RulePolicy",
+    "SqliteWriteLedger",
+    "WriteLedger",
+    "WriteRecord",
+    "args_hash",
+    "canonical_json",
+    "evaluate_policy",
+    "idempotency_key",
+    "issue_receipt",
+    "plan_hash",
+    "verify_receipt",
+]
+
+EffectName = Literal["pure", "read", "reversible", "irreversible"]
+PolicyEffect = Literal["allow", "deny", "require_approval"]
+WriteStatus = Literal["pending", "committed", "failed", "indeterminate"]
+
+_WRITE_EFFECTS = frozenset({"reversible", "irreversible"})
+_POLICY_EFFECTS = frozenset({"allow", "deny", "require_approval"})
+_WRITE_STATUSES = frozenset({"pending", "committed", "failed", "indeterminate"})
+
+
+# ---- hashing / canonical JSON ----------------------------------------------
+
+
+def canonical_json(data: Any) -> bytes:
+    """Deterministic UTF-8 JSON with sorted object keys. Rejects non-JSON types."""
+
+    def validate(item: Any) -> None:
+        if type(item) is dict:
+            for key, value in item.items():
+                if type(key) is not str:
+                    raise ValueError("expected string keys")
+                validate(value)
+        elif type(item) is list:
+            for value in item:
+                validate(value)
+        elif item is not None and type(item) not in (str, int, float, bool):
+            raise ValueError("expected JSON data")
+
+    validate(data)
+    return json.dumps(
+        data, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    ).encode("utf-8")
+
+
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def args_hash(args: Any) -> str:
+    """SHA-256 of canonical JSON for tool arguments (or a JSON-safe snapshot)."""
+    try:
+        return _sha256_hex(canonical_json(args))
+    except (TypeError, ValueError):
+        return _sha256_hex(canonical_json({"_repr": repr(args)}))
+
+
+def _normalized_plan_calls(plan: Mapping[str, Any]) -> list[dict]:
+    """Stable projection of a static plan used for hashing and receipts."""
+    calls = plan.get("calls") or []
+    if not isinstance(calls, list):
+        raise ValueError("plan.calls must be a list")
+    rows = []
+    for call in calls:
+        if not isinstance(call, Mapping):
+            raise ValueError("plan call must be an object")
+        rows.append(
+            {
+                "tool": call.get("tool"),
+                "effect": call.get("effect"),
+                "min_count": call.get("min_count"),
+                "max_count": call.get("max_count"),
+                "args": call.get("args"),
+                "writes": call.get("writes"),
+                "line": call.get("line"),
+                "col": call.get("col"),
+                "id": call.get("id"),
+            }
+        )
+    return rows
+
+
+def plan_hash(plan: Mapping[str, Any]) -> str:
+    """Canonical SHA-256 over normalized tool calls of a static plan."""
+    payload = {
+        "calls": _normalized_plan_calls(plan),
+        "may_write": bool(plan.get("may_write")),
+        "max_effect": plan.get("max_effect"),
+        "min_calls": plan.get("min_calls"),
+        "max_calls": plan.get("max_calls"),
+    }
+    return _sha256_hex(canonical_json(payload))
+
+
+def idempotency_key(
+    *,
+    plan_hash_value: str,
+    call_index: int,
+    tool_name: str,
+    arguments_hash: str,
+    run_id: str | None = None,
+) -> str:
+    """Deterministic ledger key. Prefer ``run_id`` + call index when supplied."""
+    if run_id is not None:
+        if type(run_id) is not str or not run_id.strip():
+            raise ValueError("run_id must be a non-empty string")
+        return f"{run_id}:{int(call_index)}"
+    return f"{plan_hash_value}:{int(call_index)}:{tool_name}:{arguments_hash}"
+
+
+# ---- policy ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PolicyDecision:
+    """Result of evaluating a plan against a policy."""
+
+    effect: PolicyEffect
+    reason: str = ""
+    policy_id: str | None = None
+    metadata: dict = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.effect not in _POLICY_EFFECTS:
+            raise ValueError(f"unknown policy effect {self.effect!r}")
+        if type(self.reason) is not str:
+            raise TypeError("reason must be a string")
+        if self.policy_id is not None and type(self.policy_id) is not str:
+            raise TypeError("policy_id must be a string or None")
+        if type(self.metadata) is not dict:
+            raise TypeError("metadata must be a dict")
+
+
+@runtime_checkable
+class Policy(Protocol):
+    """Callable or object that decides whether a static plan may run."""
+
+    def evaluate(self, plan: dict, context: dict | None = None) -> PolicyDecision:
+        ...
+
+
+@dataclass(frozen=True)
+class PolicyRule:
+    """One declarative rule for :class:`RulePolicy`.
+
+    A rule matches when every configured constraint holds. Empty / ``None``
+    constraints are ignored. ``max_writes`` / ``max_calls`` match when the plan
+    would exceed that count (``plan['max_calls']`` or sum of write ``max_count``).
+    """
+
+    effect: PolicyEffect
+    tools: frozenset[str] | None = None
+    effects: frozenset[str] | None = None
+    max_writes: int | None = None
+    max_calls: int | None = None
+    arg_predicate: Callable[[dict], bool] | None = None
+    reason: str = ""
+    policy_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.effect not in _POLICY_EFFECTS:
+            raise ValueError(f"unknown rule effect {self.effect!r}")
+        if self.tools is not None:
+            object.__setattr__(self, "tools", frozenset(self.tools))
+            if not self.tools:
+                raise ValueError("tools must be non-empty when set")
+        if self.effects is not None:
+            object.__setattr__(self, "effects", frozenset(self.effects))
+            unknown = set(self.effects) - {"pure", "read", "reversible", "irreversible"}
+            if unknown:
+                raise ValueError(f"unknown effect class(es): {sorted(unknown)}")
+        if self.max_writes is not None and self.max_writes < 0:
+            raise ValueError("max_writes must be >= 0")
+        if self.max_calls is not None and self.max_calls < 0:
+            raise ValueError("max_calls must be >= 0")
+
+
+def _coerce_rule(rule: PolicyRule | Mapping[str, Any]) -> PolicyRule:
+    if isinstance(rule, PolicyRule):
+        return rule
+    if not isinstance(rule, Mapping):
+        raise TypeError("rule must be a PolicyRule or mapping")
+    data = dict(rule)
+    tools = data.get("tools")
+    if tools is not None and not isinstance(tools, frozenset):
+        data["tools"] = frozenset(tools)
+    effects = data.get("effects")
+    if effects is not None and not isinstance(effects, frozenset):
+        data["effects"] = frozenset(effects)
+    return PolicyRule(**data)
+
+
+def _write_budget(plan: Mapping[str, Any]) -> int:
+    total = 0
+    for call in plan.get("calls") or ():
+        if not isinstance(call, Mapping):
+            continue
+        if call.get("effect") in _WRITE_EFFECTS:
+            total += int(call.get("max_count") or 0)
+    return total
+
+
+def _call_budget(plan: Mapping[str, Any]) -> int:
+    if "max_calls" in plan and plan["max_calls"] is not None:
+        return int(plan["max_calls"])
+    total = 0
+    for call in plan.get("calls") or ():
+        if isinstance(call, Mapping):
+            total += int(call.get("max_count") or 0)
+    return total
+
+
+class RulePolicy:
+    """Zero-dependency declarative policy. First matching rule wins."""
+
+    def __init__(
+        self,
+        rules: Iterable[PolicyRule | Mapping[str, Any]] = (),
+        *,
+        default: Literal["allow", "deny"] = "deny",
+        policy_id: str | None = None,
+    ):
+        if default not in ("allow", "deny"):
+            raise ValueError("default must be 'allow' or 'deny'")
+        self.rules = [_coerce_rule(r) for r in rules]
+        self.default = default
+        self.policy_id = policy_id
+
+    def evaluate(self, plan: dict, context: dict | None = None) -> PolicyDecision:
+        del context  # reserved for host metadata; rules are plan-static
+        if not isinstance(plan, Mapping):
+            raise TypeError("plan must be a mapping")
+        for rule in self.rules:
+            if self._matches(rule, plan):
+                return PolicyDecision(
+                    effect=rule.effect,
+                    reason=rule.reason or f"matched rule effect={rule.effect}",
+                    policy_id=rule.policy_id or self.policy_id,
+                    metadata={"matched": True},
+                )
+        return PolicyDecision(
+            effect=self.default,
+            reason="no rule matched" if self.default == "deny" else "default allow",
+            policy_id=self.policy_id,
+            metadata={"matched": False},
+        )
+
+    def _matches(self, rule: PolicyRule, plan: Mapping[str, Any]) -> bool:
+        calls = [c for c in (plan.get("calls") or ()) if isinstance(c, Mapping)]
+        if rule.tools is not None:
+            names = {c.get("tool") for c in calls}
+            if names.isdisjoint(rule.tools):
+                return False
+        if rule.effects is not None:
+            present = {c.get("effect") for c in calls}
+            if present.isdisjoint(rule.effects):
+                return False
+        if rule.max_writes is not None and _write_budget(plan) <= rule.max_writes:
+            return False
+        if rule.max_calls is not None and _call_budget(plan) <= rule.max_calls:
+            return False
+        if rule.arg_predicate is not None:
+            try:
+                if not any(rule.arg_predicate(c) for c in calls):
+                    return False
+            except Exception as exc:  # noqa: BLE001 - fail closed at evaluate_policy
+                raise RuntimeError(f"arg_predicate failed: {type(exc).__name__}") from exc
+        # A bare allow/deny/require rule with no constraints matches every plan.
+        constrained = any(
+            x is not None
+            for x in (rule.tools, rule.effects, rule.max_writes, rule.max_calls, rule.arg_predicate)
+        )
+        return True if constrained else True
+
+
+def evaluate_policy(
+    policy: Policy | Callable[..., Any] | None,
+    plan: dict,
+    context: dict | None = None,
+    *,
+    debug: bool = False,
+) -> PolicyDecision:
+    """Run ``policy`` fail-closed. Never leaks host exception text unless debug."""
+    if policy is None:
+        return PolicyDecision(effect="allow", reason="no policy configured")
+    try:
+        if hasattr(policy, "evaluate") and callable(policy.evaluate):
+            decision = policy.evaluate(plan, context)
+        else:
+            try:
+                decision = policy(plan, context)  # type: ignore[misc]
+            except TypeError:
+                decision = policy(plan)  # type: ignore[misc]
+    except Exception as exc:  # noqa: BLE001
+        return PolicyDecision(
+            effect="deny",
+            reason=f"policy evaluation failed ({describe_exception(exc, debug=debug)})",
+            metadata={"failed": True},
+        )
+    if isinstance(decision, PolicyDecision):
+        return decision
+    if isinstance(decision, Mapping) and decision.get("effect") in _POLICY_EFFECTS:
+        return PolicyDecision(
+            effect=decision["effect"],
+            reason=str(decision.get("reason") or ""),
+            policy_id=decision.get("policy_id"),
+            metadata=dict(decision.get("metadata") or {}),
+        )
+    return PolicyDecision(
+        effect="deny",
+        reason="policy returned an invalid decision",
+        metadata={"failed": True},
+    )
+
+
+class OpaPolicy:
+    """Evaluate a plan with Open Policy Agent via HTTP or the ``opa`` CLI.
+
+    Fail closed on transport errors, timeouts, and unexpected responses.
+    No mandatory dependency: uses ``urllib`` / ``subprocess`` only.
+    """
+
+    def __init__(
+        self,
+        *,
+        url: str | None = None,
+        package_path: str = "weave/allow",
+        policy_id: str | None = "opa",
+        timeout_s: float = 2.0,
+        opa_bin: str = "opa",
+        policy_files: Iterable[str] | None = None,
+        fail_closed: bool = True,
+    ):
+        if url is None and not policy_files:
+            raise ValueError("OpaPolicy needs url= or policy_files=")
+        if timeout_s <= 0:
+            raise ValueError("timeout_s must be positive")
+        self.url = url
+        self.package_path = package_path
+        self.policy_id = policy_id
+        self.timeout_s = timeout_s
+        self.opa_bin = opa_bin
+        self.policy_files = list(policy_files or ())
+        self.fail_closed = fail_closed
+
+    def input_document(self, plan: dict, context: dict | None = None) -> dict:
+        """Structured OPA input built from the static plan (no host secrets)."""
+        return {
+            "plan": {
+                "may_write": bool(plan.get("may_write")),
+                "max_effect": plan.get("max_effect"),
+                "min_calls": plan.get("min_calls"),
+                "max_calls": plan.get("max_calls"),
+                "calls": _normalized_plan_calls(plan),
+                "plan_hash": plan_hash(plan),
+            },
+            "context": dict(context or {}),
+        }
+
+    def evaluate(self, plan: dict, context: dict | None = None) -> PolicyDecision:
+        payload = self.input_document(plan, context)
+        try:
+            result = self._query(payload)
+            return self._decision_from_result(result)
+        except Exception as exc:  # noqa: BLE001
+            if not self.fail_closed:
+                raise
+            return PolicyDecision(
+                effect="deny",
+                reason=f"OPA evaluation failed ({type(exc).__name__})",
+                policy_id=self.policy_id,
+                metadata={"failed": True},
+            )
+
+    def _query(self, payload: dict) -> Any:
+        if self.url:
+            return self._http(payload)
+        return self._cli(payload)
+
+    def _http(self, payload: dict) -> Any:
+        body = json.dumps({"input": payload}).encode("utf-8")
+        request = urllib.request.Request(
+            self.url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout_s) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"OPA HTTP {exc.code}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError("OPA HTTP unreachable") from exc
+        data = json.loads(raw.decode("utf-8"))
+        if isinstance(data, dict) and "result" in data:
+            return data["result"]
+        return data
+
+    def _cli(self, payload: dict) -> Any:
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            input_path = Path(tmp) / "input.json"
+            input_path.write_text(json.dumps({"input": payload}), encoding="utf-8")
+            cmd = [self.opa_bin, "eval", "-f", "json", "-i", str(input_path),
+                   f"data.{self.package_path.replace('/', '.')}"]
+            for path in self.policy_files:
+                cmd.extend(["-d", path])
+            completed = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=self.timeout_s,
+                check=False,
+            )
+            if completed.returncode != 0:
+                raise RuntimeError("opa CLI failed")
+            data = json.loads(completed.stdout)
+            results = data.get("result") or []
+            if not results:
+                raise RuntimeError("opa CLI returned no result")
+            expressions = results[0].get("expressions") or []
+            if not expressions:
+                raise RuntimeError("opa CLI returned no expressions")
+            return expressions[0].get("value")
+
+    def _decision_from_result(self, result: Any) -> PolicyDecision:
+        if isinstance(result, bool):
+            return PolicyDecision(
+                effect="allow" if result else "deny",
+                reason="OPA boolean result",
+                policy_id=self.policy_id,
+            )
+        if isinstance(result, str) and result in _POLICY_EFFECTS:
+            return PolicyDecision(effect=result, reason="OPA effect string", policy_id=self.policy_id)
+        if isinstance(result, Mapping):
+            effect = result.get("effect") or result.get("allow")
+            if effect is True:
+                effect = "allow"
+            elif effect is False:
+                effect = "deny"
+            if effect in _POLICY_EFFECTS:
+                return PolicyDecision(
+                    effect=effect,
+                    reason=str(result.get("reason") or "OPA object result"),
+                    policy_id=str(result.get("policy_id") or self.policy_id or ""),
+                    metadata={k: v for k, v in result.items() if k not in ("effect", "allow", "reason", "policy_id")},
+                )
+        raise RuntimeError("unrecognized OPA result shape")
+
+
+class CedarPolicy:
+    """Build a Cedar authorization request from a plan; delegate evaluation.
+
+    Pass ``evaluator`` (callable) or rely on optional ``cedarpy`` if installed.
+    Always fail closed when evaluation errors or returns an unknown answer.
+    """
+
+    def __init__(
+        self,
+        *,
+        principal: str = 'User::"weave"',
+        action: str = 'Action::"run_plan"',
+        resource: str = 'Resource::"weave_plan"',
+        evaluator: Callable[[dict], Any] | None = None,
+        policy_id: str | None = "cedar",
+        fail_closed: bool = True,
+    ):
+        self.principal = principal
+        self.action = action
+        self.resource = resource
+        self.evaluator = evaluator
+        self.policy_id = policy_id
+        self.fail_closed = fail_closed
+
+    def authorization_request(self, plan: dict, context: dict | None = None) -> dict:
+        """Structured Cedar-oriented request derived from the static plan."""
+        tools = sorted({c.get("tool") for c in (plan.get("calls") or ()) if isinstance(c, Mapping)})
+        effects = sorted({c.get("effect") for c in (plan.get("calls") or ()) if isinstance(c, Mapping)})
+        return {
+            "principal": self.principal,
+            "action": self.action,
+            "resource": self.resource,
+            "context": {
+                "plan_hash": plan_hash(plan),
+                "may_write": bool(plan.get("may_write")),
+                "max_effect": plan.get("max_effect"),
+                "max_calls": plan.get("max_calls"),
+                "tools": tools,
+                "effects": effects,
+                "calls": _normalized_plan_calls(plan),
+                **dict(context or {}),
+            },
+        }
+
+    def evaluate(self, plan: dict, context: dict | None = None) -> PolicyDecision:
+        request = self.authorization_request(plan, context)
+        try:
+            result = self._evaluate(request)
+            return self._decision_from_result(result)
+        except Exception as exc:  # noqa: BLE001
+            if not self.fail_closed:
+                raise
+            return PolicyDecision(
+                effect="deny",
+                reason=f"Cedar evaluation failed ({type(exc).__name__})",
+                policy_id=self.policy_id,
+                metadata={"failed": True},
+            )
+
+    def _evaluate(self, request: dict) -> Any:
+        if self.evaluator is not None:
+            return self.evaluator(request)
+        try:
+            import cedarpy  # type: ignore
+        except ImportError as exc:
+            raise RuntimeError("CedarPolicy needs evaluator= or cedarpy") from exc
+        # Best-effort optional binding; hosts should prefer an explicit evaluator.
+        if hasattr(cedarpy, "is_authorized"):
+            return cedarpy.is_authorized(request)
+        raise RuntimeError("cedarpy has no is_authorized helper")
+
+    def _decision_from_result(self, result: Any) -> PolicyDecision:
+        if isinstance(result, PolicyDecision):
+            return result
+        if isinstance(result, bool):
+            return PolicyDecision(
+                effect="allow" if result else "deny",
+                reason="Cedar boolean result",
+                policy_id=self.policy_id,
+            )
+        text = str(result).strip().lower() if result is not None else ""
+        if text in ("allow", "permit", "authorized"):
+            return PolicyDecision(effect="allow", reason="Cedar allow", policy_id=self.policy_id)
+        if text in ("deny", "forbid", "unauthorized"):
+            return PolicyDecision(effect="deny", reason="Cedar deny", policy_id=self.policy_id)
+        if text in ("require_approval", "challenge"):
+            return PolicyDecision(
+                effect="require_approval", reason="Cedar require_approval", policy_id=self.policy_id
+            )
+        if isinstance(result, Mapping) and result.get("effect") in _POLICY_EFFECTS:
+            return PolicyDecision(
+                effect=result["effect"],
+                reason=str(result.get("reason") or "Cedar object result"),
+                policy_id=str(result.get("policy_id") or self.policy_id or ""),
+                metadata=dict(result.get("metadata") or {}),
+            )
+        raise RuntimeError("unrecognized Cedar result shape")
+
+
+# ---- approval receipts -----------------------------------------------------
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _secret_bytes(secret: bytes | str | None) -> bytes | None:
+    if secret is None:
+        return None
+    if isinstance(secret, bytes):
+        return secret
+    if isinstance(secret, str):
+        return secret.encode("utf-8")
+    raise TypeError("signing secret must be bytes or str")
+
+
+@dataclass(frozen=True)
+class ApprovalReceipt:
+    """Immutable record that a specific plan hash was approved."""
+
+    plan_hash: str
+    approved_at: str
+    approver: str | None = None
+    policy_id: str | None = None
+    allowed_writes: tuple[str, ...] = ()
+    signature: str | None = None
+
+    def to_dict(self) -> dict:
+        return {
+            "plan_hash": self.plan_hash,
+            "approved_at": self.approved_at,
+            "approver": self.approver,
+            "policy_id": self.policy_id,
+            "allowed_writes": list(self.allowed_writes),
+            "signature": self.signature,
+        }
+
+    def signing_payload(self) -> bytes:
+        body = {
+            "plan_hash": self.plan_hash,
+            "approved_at": self.approved_at,
+            "approver": self.approver,
+            "policy_id": self.policy_id,
+            "allowed_writes": list(self.allowed_writes),
+        }
+        return canonical_json(body)
+
+    def verify(self, expected_plan_hash: str, secret: bytes | str | None = None) -> bool:
+        return verify_receipt(self, expected_plan_hash, secret)
+
+
+def issue_receipt(
+    plan: Mapping[str, Any],
+    *,
+    approver: str | None = None,
+    policy_id: str | None = None,
+    secret: bytes | str | None = None,
+    approved_at: str | None = None,
+) -> ApprovalReceipt:
+    """Build a receipt for ``plan``. Signs with HMAC-SHA256 when ``secret`` is set."""
+    digest = plan_hash(plan)
+    writes = tuple(
+        sorted({c["tool"] for c in (plan.get("calls") or ()) if isinstance(c, Mapping) and c.get("effect") in _WRITE_EFFECTS})
+    )
+    receipt = ApprovalReceipt(
+        plan_hash=digest,
+        approved_at=approved_at or _utc_now_iso(),
+        approver=approver,
+        policy_id=policy_id,
+        allowed_writes=writes,
+        signature=None,
+    )
+    key = _secret_bytes(secret)
+    if key is not None:
+        signature = hmac.new(key, receipt.signing_payload(), hashlib.sha256).hexdigest()
+        receipt = ApprovalReceipt(
+            plan_hash=receipt.plan_hash,
+            approved_at=receipt.approved_at,
+            approver=receipt.approver,
+            policy_id=receipt.policy_id,
+            allowed_writes=receipt.allowed_writes,
+            signature=signature,
+        )
+    return receipt
+
+
+def verify_receipt(
+    receipt: ApprovalReceipt | Mapping[str, Any],
+    expected_plan_hash: str,
+    secret: bytes | str | None = None,
+) -> bool:
+    """True only when the receipt matches the live plan hash (and HMAC, if used)."""
+    if isinstance(receipt, Mapping):
+        receipt = ApprovalReceipt(
+            plan_hash=str(receipt["plan_hash"]),
+            approved_at=str(receipt["approved_at"]),
+            approver=receipt.get("approver"),
+            policy_id=receipt.get("policy_id"),
+            allowed_writes=tuple(receipt.get("allowed_writes") or ()),
+            signature=receipt.get("signature"),
+        )
+    if not hmac.compare_digest(str(receipt.plan_hash), str(expected_plan_hash)):
+        return False
+    key = _secret_bytes(secret)
+    if key is None and receipt.signature is None:
+        return True
+    if key is None or receipt.signature is None:
+        return False
+    expected = hmac.new(key, receipt.signing_payload(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(str(receipt.signature), expected)
+
+
+# ---- write ledger ----------------------------------------------------------
+
+
+class IndeterminateWriteError(ToolError):
+    """A write may already have happened; refusing to invoke it again."""
+
+
+@dataclass
+class WriteRecord:
+    key: str
+    status: WriteStatus
+    tool_name: str = ""
+    result: Any = None
+    error: str | None = None
+    updated_at: str = field(default_factory=_utc_now_iso)
+
+    def to_dict(self) -> dict:
+        return {
+            "key": self.key,
+            "status": self.status,
+            "tool_name": self.tool_name,
+            "result": self.result,
+            "error": self.error,
+            "updated_at": self.updated_at,
+        }
+
+
+@runtime_checkable
+class WriteLedger(Protocol):
+    def get(self, key: str) -> WriteRecord | None:
+        ...
+
+    def begin(self, key: str, *, tool_name: str = "") -> tuple[WriteRecord, bool]:
+        """Insert ``pending`` or return the existing row.
+
+        Returns ``(record, created)``. ``created`` is True only when this call
+        inserted the pending row; callers that see ``created=False`` must not
+        invoke the side effect.
+        """
+
+    def commit(self, key: str, result: Any) -> WriteRecord:
+        ...
+
+    def fail(self, key: str, error: str | None = None) -> WriteRecord:
+        ...
+
+    def mark_indeterminate(self, key: str, error: str | None = None) -> WriteRecord:
+        ...
+
+    def resolve_indeterminate(
+        self, key: str, status: WriteStatus, result: Any = None, error: str | None = None
+    ) -> WriteRecord:
+        ...
+
+
+def _serialize_result(value: Any) -> Any:
+    """JSON-safe snapshot of a tool return value for ledger storage.
+
+    Preserves object key order (Python 3.7+) so replayed results match the
+    original tool return when printed. Falls back to a redacted repr envelope
+    for non-JSON values.
+    """
+    try:
+        return json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
+    except (TypeError, ValueError):
+        return {"_repr": repr(value)}
+
+
+class MemoryWriteLedger:
+    """In-process ledger. Thread-safe; does not survive process exit."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._rows: dict[str, WriteRecord] = {}
+
+    def get(self, key: str) -> WriteRecord | None:
+        with self._lock:
+            row = self._rows.get(key)
+            return None if row is None else WriteRecord(**row.to_dict())
+
+    def begin(self, key: str, *, tool_name: str = "") -> tuple[WriteRecord, bool]:
+        with self._lock:
+            existing = self._rows.get(key)
+            if existing is not None:
+                return WriteRecord(**existing.to_dict()), False
+            row = WriteRecord(key=key, status="pending", tool_name=tool_name)
+            self._rows[key] = row
+            return WriteRecord(**row.to_dict()), True
+
+    def commit(self, key: str, result: Any) -> WriteRecord:
+        with self._lock:
+            row = self._require(key)
+            row.status = "committed"
+            row.result = _serialize_result(result)
+            row.error = None
+            row.updated_at = _utc_now_iso()
+            return WriteRecord(**row.to_dict())
+
+    def fail(self, key: str, error: str | None = None) -> WriteRecord:
+        with self._lock:
+            row = self._require(key)
+            row.status = "failed"
+            row.error = error
+            row.updated_at = _utc_now_iso()
+            return WriteRecord(**row.to_dict())
+
+    def mark_indeterminate(self, key: str, error: str | None = None) -> WriteRecord:
+        with self._lock:
+            row = self._require(key)
+            row.status = "indeterminate"
+            row.error = error
+            row.updated_at = _utc_now_iso()
+            return WriteRecord(**row.to_dict())
+
+    def resolve_indeterminate(
+        self, key: str, status: WriteStatus, result: Any = None, error: str | None = None
+    ) -> WriteRecord:
+        if status not in ("committed", "failed", "indeterminate"):
+            raise ValueError("resolution status must be committed, failed, or indeterminate")
+        with self._lock:
+            row = self._require(key)
+            if row.status not in ("pending", "indeterminate"):
+                raise ValueError(f"cannot resolve write in status {row.status!r}")
+            row.status = status
+            row.result = _serialize_result(result) if status == "committed" else row.result
+            row.error = error
+            row.updated_at = _utc_now_iso()
+            return WriteRecord(**row.to_dict())
+
+    def recover_pending(self, error: str | None = "process interrupted") -> int:
+        """Mark every ``pending`` row indeterminate (crash recovery helper)."""
+        with self._lock:
+            count = 0
+            for row in self._rows.values():
+                if row.status == "pending":
+                    row.status = "indeterminate"
+                    row.error = error
+                    row.updated_at = _utc_now_iso()
+                    count += 1
+            return count
+
+    def _require(self, key: str) -> WriteRecord:
+        row = self._rows.get(key)
+        if row is None:
+            raise KeyError(key)
+        return row
+
+
+class SqliteWriteLedger:
+    """SQLite ledger with WAL mode and atomic transactions. Stdlib only."""
+
+    def __init__(self, path: str | Path):
+        self.path = str(path)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS write_ledger (
+                    key TEXT PRIMARY KEY,
+                    status TEXT NOT NULL,
+                    tool_name TEXT NOT NULL DEFAULT '',
+                    result_json TEXT,
+                    error TEXT,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def get(self, key: str) -> WriteRecord | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT key, status, tool_name, result_json, error, updated_at FROM write_ledger WHERE key = ?",
+                (key,),
+            ).fetchone()
+            return None if row is None else self._row(row)
+
+    def begin(self, key: str, *, tool_name: str = "") -> tuple[WriteRecord, bool]:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = self._conn.execute(
+                    "SELECT key, status, tool_name, result_json, error, updated_at FROM write_ledger WHERE key = ?",
+                    (key,),
+                ).fetchone()
+                if existing is not None:
+                    self._conn.execute("COMMIT")
+                    return self._row(existing), False
+                now = _utc_now_iso()
+                self._conn.execute(
+                    "INSERT INTO write_ledger(key, status, tool_name, result_json, error, updated_at) VALUES (?, ?, ?, NULL, NULL, ?)",
+                    (key, "pending", tool_name, now),
+                )
+                self._conn.execute("COMMIT")
+                return WriteRecord(key=key, status="pending", tool_name=tool_name, updated_at=now), True
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def commit(self, key: str, result: Any) -> WriteRecord:
+        return self._set(key, "committed", result=_serialize_result(result), error=None)
+
+    def fail(self, key: str, error: str | None = None) -> WriteRecord:
+        return self._set(key, "failed", result=None, error=error)
+
+    def mark_indeterminate(self, key: str, error: str | None = None) -> WriteRecord:
+        return self._set(key, "indeterminate", result=None, error=error)
+
+    def resolve_indeterminate(
+        self, key: str, status: WriteStatus, result: Any = None, error: str | None = None
+    ) -> WriteRecord:
+        if status not in ("committed", "failed", "indeterminate"):
+            raise ValueError("resolution status must be committed, failed, or indeterminate")
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT key, status, tool_name, result_json, error, updated_at FROM write_ledger WHERE key = ?",
+                    (key,),
+                ).fetchone()
+                if row is None:
+                    raise KeyError(key)
+                if row["status"] not in ("pending", "indeterminate"):
+                    raise ValueError(f"cannot resolve write in status {row['status']!r}")
+                now = _utc_now_iso()
+                result_json = (
+                    json.dumps(_serialize_result(result), ensure_ascii=False, allow_nan=False)
+                    if status == "committed"
+                    else row["result_json"]
+                )
+                self._conn.execute(
+                    "UPDATE write_ledger SET status = ?, result_json = ?, error = ?, updated_at = ? WHERE key = ?",
+                    (status, result_json, error, now, key),
+                )
+                self._conn.execute("COMMIT")
+                return WriteRecord(
+                    key=key,
+                    status=status,
+                    tool_name=row["tool_name"],
+                    result=json.loads(result_json) if result_json else None,
+                    error=error,
+                    updated_at=now,
+                )
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def recover_pending(self, error: str | None = "process interrupted") -> int:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                now = _utc_now_iso()
+                cur = self._conn.execute(
+                    "UPDATE write_ledger SET status = 'indeterminate', error = ?, updated_at = ? WHERE status = 'pending'",
+                    (error, now),
+                )
+                self._conn.execute("COMMIT")
+                return int(cur.rowcount or 0)
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    def _set(self, key: str, status: WriteStatus, *, result: Any, error: str | None) -> WriteRecord:
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT key, status, tool_name, result_json, error, updated_at FROM write_ledger WHERE key = ?",
+                    (key,),
+                ).fetchone()
+                if row is None:
+                    raise KeyError(key)
+                now = _utc_now_iso()
+                result_json = (
+                    json.dumps(result, ensure_ascii=False, allow_nan=False)
+                    if status == "committed"
+                    else None
+                )
+                self._conn.execute(
+                    "UPDATE write_ledger SET status = ?, result_json = ?, error = ?, updated_at = ? WHERE key = ?",
+                    (status, result_json, error, now, key),
+                )
+                self._conn.execute("COMMIT")
+                return WriteRecord(
+                    key=key,
+                    status=status,
+                    tool_name=row["tool_name"],
+                    result=result if status == "committed" else None,
+                    error=error,
+                    updated_at=now,
+                )
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+
+    @staticmethod
+    def _row(row: sqlite3.Row) -> WriteRecord:
+        result = json.loads(row["result_json"]) if row["result_json"] else None
+        return WriteRecord(
+            key=row["key"],
+            status=row["status"],
+            tool_name=row["tool_name"],
+            result=result,
+            error=row["error"],
+            updated_at=row["updated_at"],
+        )
+
+
+class LedgerGuard:
+    """Per-run wrapper that deduplicates reversible/irreversible tool calls."""
+
+    def __init__(
+        self,
+        ledger: WriteLedger,
+        *,
+        read_names: Iterable[str] = (),
+    ):
+        self.ledger = ledger
+        self.read_names = set(read_names)
+        self._lock = threading.Lock()
+        self.plan_hash: str | None = None
+        self.run_id: str | None = None
+        self._call_index = 0
+        self.last_keys: list[str] = []
+
+    def begin_run(self, *, plan_hash_value: str, run_id: str | None = None) -> None:
+        with self._lock:
+            self.plan_hash = plan_hash_value
+            self.run_id = run_id
+            self._call_index = 0
+            self.last_keys = []
+
+    def end_run(self) -> None:
+        with self._lock:
+            self.plan_hash = None
+            self.run_id = None
+            self._call_index = 0
+
+    def wrap(self, func: Callable) -> Callable:
+        import functools
+
+        meta = getattr(func, "__weave__", None) or {}
+        name = getattr(func, "__name__", "tool")
+        is_write = (meta.get("effect") or "irreversible") in _WRITE_EFFECTS and name not in self.read_names
+        guard = self
+
+        if not is_write:
+            return func
+
+        @functools.wraps(func)
+        def guarded(*args, **kwargs):
+            with guard._lock:
+                if guard.plan_hash is None:
+                    raise IndeterminateWriteError(
+                        "write ledger has no active plan hash; refusing to run the write"
+                    )
+                call_index = guard._call_index
+                guard._call_index += 1
+                plan_digest = guard.plan_hash
+                run_id = guard.run_id
+            arguments = {"args": list(args), "kwargs": dict(kwargs)}
+            arguments_digest = args_hash(arguments)
+            key = idempotency_key(
+                plan_hash_value=plan_digest,
+                call_index=call_index,
+                tool_name=name,
+                arguments_hash=arguments_digest,
+                run_id=run_id,
+            )
+            with guard._lock:
+                guard.last_keys.append(key)
+
+            existing = guard.ledger.get(key)
+            if existing is not None:
+                if existing.status == "committed":
+                    return existing.result
+                raise IndeterminateWriteError(
+                    f"refusing to re-run {name}: ledger status is {existing.status} for this write"
+                )
+
+            begun, created = guard.ledger.begin(key, tool_name=name)
+            if not created:
+                if begun.status == "committed":
+                    return begun.result
+                raise IndeterminateWriteError(
+                    f"refusing to re-run {name}: ledger status is {begun.status} for this write"
+                )
+
+            try:
+                value = func(*args, **kwargs)
+            except Exception:
+                try:
+                    guard.ledger.mark_indeterminate(key, error=f"{name} raised before confirmation")
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
+            try:
+                guard.ledger.commit(key, value)
+            except Exception:
+                try:
+                    guard.ledger.mark_indeterminate(key, error=f"{name} result not confirmed")
+                except Exception:  # noqa: BLE001
+                    pass
+                raise
+            return value
+
+        return guarded

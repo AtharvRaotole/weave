@@ -565,6 +565,11 @@ class WeaveTool:
         gate_is_error: Callable[[Any], bool] | None = None,
         gate_read_names: Iterable[str] = (),
         approve: Callable[[dict], Any] | None = None,
+        policy: Any = None,
+        write_ledger: Any = None,
+        receipt_secret: Any = None,
+        run_id: str | None = None,
+        policy_context: dict | None = None,
     ):
         """`worker_pool=N` runs every function in killable worker processes
         (`Engine(worker_pool=N, isolate_all=True)`): a tool timeout or the run
@@ -596,19 +601,38 @@ class WeaveTool:
         may write. `fn(plan)` returns True to run it; False, None or a string (the reason) stops it, and the model gets
         "[not approved] Nothing ran" with the reason. An exception in `fn` also stops it; the message is redacted
         like host tool errors unless it is a `ToolError` or `debug=True`. Scripts that only read run without asking.
-        With `write_gate`, `persist_variables`, or `reply`, overlapping `run` / adapter invokes on the same instance
-        are rejected so a second call cannot clear gate or notebook state mid-script."""
+        `policy=` evaluates a plan-level policy before any side effect (see `weave.governance`). `deny` aborts,
+        `require_approval` routes through `approve=` (or denies when no handler is configured), and `allow`
+        proceeds while still honoring an explicit `approve=` on writing scripts.
+        `write_ledger=` deduplicates reversible/irreversible calls by idempotency key (see `WriteLedger`).
+        Not available with `worker_pool` or an `engine`. `receipt_secret=` HMAC-signs approval receipts;
+        `run_id=` scopes ledger keys; `policy_context=` is passed to the policy evaluator.
+        With `write_gate`, `write_ledger`, `persist_variables`, or `reply`, overlapping `run` / adapter invokes
+        on the same instance are rejected so a second call cannot clear gate, ledger or notebook state mid-script."""
         self.functions = list(functions)
         self.approve = approve
+        self.policy = policy
+        self.policy_context = dict(policy_context or {})
+        self.receipt_secret = receipt_secret
+        self.run_id = run_id
+        self.last_receipt = None
+        self.last_policy_decision = None
         self.gate = WriteGate(write_gate, gate_is_error, gate_read_names) if write_gate else None
+        self.ledger_guard = None
+        if write_ledger is not None:
+            from weave.governance import LedgerGuard
+
+            self.ledger_guard = LedgerGuard(write_ledger, read_names=gate_read_names)
         if self.gate is not None and (engine is not None or worker_pool is not None):
             raise ValueError("write_gate wraps the functions in-process; it cannot be used with engine= or worker_pool=")
+        if self.ledger_guard is not None and (engine is not None or worker_pool is not None):
+            raise ValueError("write_ledger wraps the functions in-process; it cannot be used with engine= or worker_pool=")
         self.compact = compact
         self.reply = reply
         self.listing = listing
         self._debug = bool(debug)
-        # Gated / notebook / reply instances are not safe for overlapping runs:
-        # a second begin() would clear WriteGate state mid-flight. Reject overlap
+        # Gated / notebook / reply / ledger instances are not safe for overlapping runs:
+        # a second begin() would clear WriteGate or ledger run state mid-flight. Reject overlap
         # instead of holding a lock across tool calls (which can deadlock).
         self._run_lock = threading.Lock()
         self._reply_text = None
@@ -639,13 +663,17 @@ class WeaveTool:
                 if worker_limits is not None:
                     raise ValueError("worker_limits needs worker_pool=N")
                 engine = Engine(debug=debug)
-            installed = [self.gate.wrap(f) for f in self.functions] if self.gate is not None else self.functions
+            installed = list(self.functions)
+            if self.ledger_guard is not None:
+                installed = [self.ledger_guard.wrap(f) for f in installed]
+            if self.gate is not None:
+                installed = [self.gate.wrap(f) for f in installed]
             engine.install(installed + ([self._reply_fn] if reply else []))
         elif reply:
             engine.install([self._reply_fn])
         self.engine = engine
-        if approve is not None and not hasattr(engine, "plan"):
-            raise ValueError("approve= needs an engine with plan(source)")
+        if (approve is not None or policy is not None or self.ledger_guard is not None) and not hasattr(engine, "plan"):
+            raise ValueError("approve=/policy=/write_ledger= need an engine with plan(source)")
         if max_wall_time_ms is not None:
             self.engine.set_limits(max_wall_time_ms=max_wall_time_ms)
 
@@ -723,7 +751,12 @@ class WeaveTool:
         return self._run_result(source, _cancel).text
 
     def _needs_exclusive_run(self) -> bool:
-        return self.gate is not None or self.persist_variables or self.reply
+        return (
+            self.gate is not None
+            or self.ledger_guard is not None
+            or self.persist_variables
+            or self.reply
+        )
 
     def _run_result(self, source: str, _cancel: dict | None = None) -> _Outcome:
         exclusive = self._needs_exclusive_run()
@@ -746,6 +779,8 @@ class WeaveTool:
 
     def _run(self, source: str, _cancel: dict | None = None) -> _Outcome:
         self._reply_text = None
+        self.last_receipt = None
+        self.last_policy_decision = None
         if self.reply:
             self._pending_reply = None
         if not isinstance(source, str):
@@ -759,10 +794,9 @@ class WeaveTool:
             details = "\n".join(_shift_lines(p, prelude) for p in problems)
             return _Outcome("error: the script did not pass the static check\n" + details, is_error=True)
         source = prelude + source
-        if self.approve is not None:
-            refusal = self._ask_approval(source, prelude)
-            if refusal is not None:
-                return _Outcome(refusal, is_error=True)
+        refusal = self._govern(source, prelude)
+        if refusal is not None:
+            return _Outcome(refusal, is_error=True)
         try:
             if _cancel is not None and hasattr(self.engine, "session"):
                 session = self.engine.session()
@@ -785,6 +819,9 @@ class WeaveTool:
                     _cancel["updates"] = updates
         except Exception as exc:  # noqa: BLE001 - every Weave failure goes back to the model
             return _Outcome(f"error: {_shift_lines(str(exc), prelude)}", is_error=True)
+        finally:
+            if self.ledger_guard is not None:
+                self.ledger_guard.end_run()
         if len(out) > self.max_output_chars:
             out = out[: self.max_output_chars] + f"\n[truncated to {self.max_output_chars} characters]"
         if self.reply and self._pending_reply is not None:
@@ -808,13 +845,31 @@ class WeaveTool:
         source, prelude = self._prepare_source(source)
         return _shift_plan(self.engine.plan(prelude + source), prelude)
 
-    def _ask_approval(self, source: str, prelude: str) -> str | None:
-        """None when the script may run; otherwise the text for the model."""
+    def _load_plan(self, source: str, prelude: str) -> tuple[dict | None, str | None]:
+        """Return ``(plan, None)`` or ``(None, error_text)``."""
         try:
-            plan = _shift_plan(self.engine.plan(source), prelude)
+            return _shift_plan(self.engine.plan(source), prelude), None
         except Exception as exc:  # noqa: BLE001 - a script that cannot be planned does not run
-            return f"error: {_shift_lines(str(exc), prelude)}"
-        if not plan["may_write"]:
+            return None, f"error: {_shift_lines(str(exc), prelude)}"
+
+    def _refusal(self, prefix: str, reason: str, plan: dict) -> str:
+        writes = sorted({c["tool"] for c in plan["calls"] if c["effect"] in _WRITE_EFFECTS})
+        detail = reason.strip().rstrip(".") if isinstance(reason, str) and reason.strip() else "the plan was declined"
+        tools = ", ".join(writes) if writes else "(no writes)"
+        return (f"{prefix} Nothing ran, no tool was called. Reason: {detail}. "
+                f"The script would call {tools}. Change the script or ask the user how to proceed.")
+
+    def _ask_approval(self, plan: dict, *, required: bool = False) -> str | None:
+        """None when the script may run; otherwise the text for the model.
+
+        When ``required`` is False (default), read-only plans skip the handler.
+        Policy ``require_approval`` sets ``required=True``.
+        """
+        if self.approve is None:
+            if required:
+                return self._refusal("[not approved]", "no approve= handler is configured", plan)
+            return None
+        if not required and not plan["may_write"]:
             return None
         try:
             verdict = self.approve(plan)
@@ -824,10 +879,75 @@ class WeaveTool:
             verdict = f"the approval check failed ({describe_exception(exc, debug=self._debug)})"
         if verdict is True:
             return None
-        writes = sorted({c["tool"] for c in plan["calls"] if c["effect"] in _WRITE_EFFECTS})
         reason = verdict.strip().rstrip(".") if isinstance(verdict, str) and verdict.strip() else "the plan was declined"
-        return (f"[not approved] Nothing ran, no tool was called. Reason: {reason}. "
-                f"The script would call {', '.join(writes)}. Change the script or ask the user how to proceed.")
+        return self._refusal("[not approved]", reason, plan)
+
+    def _govern(self, source: str, prelude: str) -> str | None:
+        """Run policy + approval, issue/verify receipts, arm the write ledger."""
+        needs_plan = (
+            self.policy is not None
+            or self.approve is not None
+            or self.ledger_guard is not None
+            or self.receipt_secret is not None
+        )
+        if not needs_plan:
+            return None
+
+        plan, err = self._load_plan(source, prelude)
+        if err is not None:
+            return err
+        assert plan is not None
+
+        require_approval = False
+        if self.policy is not None:
+            from weave.governance import evaluate_policy
+
+            decision = evaluate_policy(
+                self.policy, plan, self.policy_context, debug=self._debug
+            )
+            self.last_policy_decision = decision
+            if decision.effect == "deny":
+                return self._refusal("[policy denied]", decision.reason or "denied by policy", plan)
+            if decision.effect == "require_approval":
+                require_approval = True
+
+        if self.approve is not None or require_approval:
+            refusal = self._ask_approval(plan, required=require_approval)
+            if refusal is not None:
+                return refusal
+
+        if plan["may_write"] or self.ledger_guard is not None or self.receipt_secret is not None:
+            from weave.governance import issue_receipt, plan_hash, verify_receipt
+
+            digest = plan_hash(plan)
+            if plan["may_write"]:
+                policy_id = None
+                if self.last_policy_decision is not None:
+                    policy_id = self.last_policy_decision.policy_id
+                receipt = issue_receipt(
+                    plan,
+                    approver="approve" if self.approve is not None else "policy",
+                    policy_id=policy_id,
+                    secret=self.receipt_secret,
+                )
+                if not verify_receipt(receipt, digest, self.receipt_secret):
+                    return self._refusal(
+                        "[not approved]",
+                        "approval receipt failed verification",
+                        plan,
+                    )
+                # TOCTOU: re-hash the live plan immediately before side effects.
+                live = plan_hash(plan)
+                if not verify_receipt(receipt, live, self.receipt_secret):
+                    return self._refusal(
+                        "[not approved]",
+                        "approval receipt does not match the live plan",
+                        plan,
+                    )
+                self.last_receipt = receipt
+            if self.ledger_guard is not None:
+                self.ledger_guard.begin_run(plan_hash_value=digest, run_id=self.run_id)
+        return None
 
     def take_reply(self) -> str | None:
         """The text the last successful script passed to `reply()`, once; None if it did not reply or failed."""
@@ -873,7 +993,13 @@ class WeaveTool:
         it and blocks the ones after it, like native parallel tool calls.
         With shared variables, replies or a write gate, scripts instead run
         in input order. Independent reads within a script can still overlap."""
-        if self.persist_variables or self.reply or self.gate is not None or len(sources) < 2:
+        if (
+            self.persist_variables
+            or self.reply
+            or self.gate is not None
+            or self.ledger_guard is not None
+            or len(sources) < 2
+        ):
             return [self.run(source) for source in sources]
 
         from concurrent.futures import ThreadPoolExecutor
