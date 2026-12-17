@@ -7,10 +7,13 @@ evaluator or those packages are already installed.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
 import json
+import os
 import sqlite3
+import stat
 import threading
 import urllib.error
 import urllib.request
@@ -23,7 +26,9 @@ from typing import Any, Callable, Iterable, Literal, Mapping, Protocol, runtime_
 from weave.errors import ToolError, describe_exception
 
 __all__ = [
+    "AUDIT_CHAIN_GENESIS_HASH",
     "ApprovalReceipt",
+    "AuditChainResult",
     "CedarPolicy",
     "IndeterminateWriteError",
     "MemoryWriteLedger",
@@ -37,12 +42,25 @@ __all__ = [
     "WriteRecord",
     "args_hash",
     "canonical_json",
+    "compute_audit_entry_hash",
     "evaluate_policy",
     "idempotency_key",
     "issue_receipt",
     "plan_hash",
+    "verify_audit_chain_lines",
+    "verify_audit_log",
     "verify_receipt",
 ]
+
+# Genesis ``prev_hash`` for the first audit entry (``seq == 1``). Matches Rust
+# ``weave::governance::AUDIT_CHAIN_GENESIS_HASH``.
+AUDIT_CHAIN_GENESIS_HASH = (
+    "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+)
+
+_AUDIT_MAX_LINE_BYTES = 1_048_576
+_AUDIT_DECISIONS = frozenset({"allowed", "denied", "error"})
+_SHA256_HEX_LEN = 64
 
 EffectName = Literal["pure", "read", "reversible", "irreversible"]
 PolicyEffect = Literal["allow", "deny", "require_approval"]
@@ -1516,3 +1534,593 @@ class LedgerGuard:
             return value
 
         return guarded
+
+
+# ---- audit-chain verification (parity with Rust weave::governance) ----------
+
+
+def is_audit_chain_hash(value: object) -> bool:
+    """True when ``value`` is exactly ``sha256:`` + 64 lowercase hex digits."""
+    if type(value) is not str:
+        return False
+    if not value.startswith("sha256:"):
+        return False
+    hex_part = value[7:]
+    if len(hex_part) != _SHA256_HEX_LEN:
+        return False
+    return all(c in "0123456789abcdef" for c in hex_part)
+
+
+def compute_audit_entry_hash(entry: Mapping[str, Any]) -> str:
+    """Canonical SHA-256 digest of an audit event, excluding ``\"entry_hash\"``.
+
+    Format: ``\"sha256:<64 lowercase hex>\"``. Byte-for-byte parity with Rust
+    ``compute_audit_entry_hash`` (sorted-key compact JSON, ``ensure_ascii=False``).
+    """
+    if not isinstance(entry, Mapping):
+        raise TypeError("entry must be a mapping")
+    view = {k: v for k, v in entry.items() if k != "entry_hash"}
+    digest = _sha256_hex(canonical_json(view))
+    return f"sha256:{digest}"
+
+
+@dataclass(frozen=True)
+class AuditChainResult:
+    """Outcome of verifying a weave-mcp SHA-256 audit hash chain.
+
+    ``failure_reason`` is structural only — never includes raw line bytes,
+    field values, or secrets.
+    """
+
+    valid: bool
+    total_events: int
+    allowed: int
+    denied: int
+    error: int
+    chain_head: str | None
+    chain_last_seq: int
+    anchor_verified: bool | None
+    expected_head_verified: bool | None
+    failure_line: int | None
+    failure_reason: str | None
+
+
+def _audit_fail(
+    *,
+    line: int | None,
+    reason: str,
+    total_events: int = 0,
+    allowed: int = 0,
+    denied: int = 0,
+    error: int = 0,
+    chain_head: str | None = None,
+    chain_last_seq: int = 0,
+    anchor_verified: bool | None = None,
+    expected_head_verified: bool | None = None,
+) -> AuditChainResult:
+    return AuditChainResult(
+        valid=False,
+        total_events=total_events,
+        allowed=allowed,
+        denied=denied,
+        error=error,
+        chain_head=chain_head,
+        chain_last_seq=chain_last_seq,
+        anchor_verified=anchor_verified,
+        expected_head_verified=expected_head_verified,
+        failure_line=line,
+        failure_reason=reason,
+    )
+
+
+def _audit_ok(
+    *,
+    total_events: int,
+    allowed: int,
+    denied: int,
+    error: int,
+    chain_head: str,
+    chain_last_seq: int,
+    anchor_verified: bool | None,
+    expected_head_verified: bool | None,
+) -> AuditChainResult:
+    return AuditChainResult(
+        valid=True,
+        total_events=total_events,
+        allowed=allowed,
+        denied=denied,
+        error=error,
+        chain_head=chain_head,
+        chain_last_seq=chain_last_seq,
+        anchor_verified=anchor_verified,
+        expected_head_verified=expected_head_verified,
+        failure_line=None,
+        failure_reason=None,
+    )
+
+
+def _decode_audit_line(raw: str | bytes, line_no: int) -> tuple[str | None, AuditChainResult | None]:
+    if isinstance(raw, bytes):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None, _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: not valid UTF-8 JSON",
+            )
+    elif type(raw) is str:
+        text = raw
+    else:
+        return None, _audit_fail(
+            line=line_no,
+            reason=f"audit chain line {line_no}: expected str or bytes",
+        )
+    if text.endswith("\n"):
+        text = text[:-1]
+    if text.endswith("\r"):
+        text = text[:-1]
+    return text, None
+
+
+def _line_is_blank(text: str) -> bool:
+    return all(ch.isspace() for ch in text)
+
+
+def verify_audit_chain_lines(
+    lines: Iterable[str | bytes],
+    *,
+    expected_head: str | None = None,
+    anchor: tuple[int, str] | None = None,
+) -> AuditChainResult:
+    """Verify a SHA-256 hash-chained weave-mcp audit JSONL sequence.
+
+    Enforces blank-line rejection, strict RFC 3339 ``ts``, ``decision`` in
+    ``{allowed, denied, error}``, monotonic 1-based ``seq``, ``prev_hash`` /
+    ``entry_hash`` format and linkage, and optional ``anchor`` /
+    ``expected_head`` pins. Failure reasons never echo raw contents.
+    """
+    if expected_head is not None and not is_audit_chain_hash(expected_head):
+        return _audit_fail(
+            line=None,
+            reason="malformed expected_head (expected sha256: followed by 64 lowercase hex digits)",
+        )
+
+    anchor_seq: int | None = None
+    anchor_hash: str | None = None
+    if anchor is not None:
+        if type(anchor) is not tuple or len(anchor) != 2:
+            return _audit_fail(line=None, reason="malformed anchor (expected (seq, hash) tuple)")
+        seq_raw, hash_raw = anchor
+        if type(seq_raw) is not int or isinstance(seq_raw, bool) or seq_raw < 1:
+            return _audit_fail(
+                line=None,
+                reason="malformed anchor seq (expected int >= 1)",
+            )
+        if not is_audit_chain_hash(hash_raw):
+            return _audit_fail(
+                line=None,
+                reason="malformed anchor hash (expected sha256: followed by 64 lowercase hex digits)",
+            )
+        anchor_seq = seq_raw
+        anchor_hash = hash_raw
+
+    expected_seq = 1
+    expected_prev = AUDIT_CHAIN_GENESIS_HASH
+    total = 0
+    allowed = 0
+    denied = 0
+    error = 0
+    last_seq = 0
+    chain_head = AUDIT_CHAIN_GENESIS_HASH
+    anchor_seen = False
+    line_no = 0
+
+    for raw in lines:
+        line_no += 1
+        text, early = _decode_audit_line(raw, line_no)
+        if early is not None:
+            return early
+        assert text is not None
+        if _line_is_blank(text):
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: blank line in chained audit log",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+
+        try:
+            value = json.loads(text)
+        except RecursionError:
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: nesting depth exceeded",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: malformed JSON",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+        if type(value) is not dict:
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: expected a JSON object",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+
+        ts = value.get("ts")
+        if type(ts) is not str or parse_rfc3339_utc(ts) is None:
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: invalid ts timestamp",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+
+        decision = value.get("decision")
+        if type(decision) is not str or decision not in _AUDIT_DECISIONS:
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: invalid decision",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+
+        seq = value.get("seq")
+        if type(seq) is not int or isinstance(seq, bool):
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: missing or wrong-typed seq",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+        if seq != expected_seq:
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: seq mismatch",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+
+        prev_hash = value.get("prev_hash")
+        if type(prev_hash) is not str:
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: missing or wrong-typed prev_hash",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+        if not is_audit_chain_hash(prev_hash):
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: malformed sha256 hash format",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+        if prev_hash != expected_prev:
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: prev_hash mismatch",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+
+        entry_hash = value.get("entry_hash")
+        if type(entry_hash) is not str:
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: missing or wrong-typed entry_hash",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+        if not is_audit_chain_hash(entry_hash):
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: malformed sha256 hash format",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+
+        try:
+            computed = compute_audit_entry_hash(value)
+        except RecursionError:
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: nesting depth exceeded",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+        except (TypeError, ValueError, UnicodeEncodeError):
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: failed to canonicalize entry",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+        if computed != entry_hash:
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: entry_hash mismatch",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+
+        if anchor_seq is not None and expected_seq == anchor_seq:
+            if entry_hash != anchor_hash:
+                return _audit_fail(
+                    line=line_no,
+                    reason=f"audit chain line {line_no}: anchor hash mismatch",
+                    total_events=total,
+                    allowed=allowed,
+                    denied=denied,
+                    error=error,
+                    chain_head=chain_head if total else None,
+                    chain_last_seq=last_seq,
+                )
+            anchor_seen = True
+
+        total += 1
+        if decision == "allowed":
+            allowed += 1
+        elif decision == "denied":
+            denied += 1
+        else:
+            error += 1
+        last_seq = expected_seq
+        chain_head = entry_hash
+        expected_prev = entry_hash
+        if expected_seq == (1 << 64) - 1:
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: seq overflow",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head,
+                chain_last_seq=last_seq,
+            )
+        expected_seq += 1
+
+    if anchor_seq is not None and not anchor_seen:
+        return _audit_fail(
+            line=None,
+            reason="audit log does not reach anchor seq",
+            total_events=total,
+            allowed=allowed,
+            denied=denied,
+            error=error,
+            chain_head=chain_head if total else AUDIT_CHAIN_GENESIS_HASH,
+            chain_last_seq=last_seq,
+            anchor_verified=False,
+        )
+
+    if expected_head is not None and chain_head != expected_head:
+        return _audit_fail(
+            line=None,
+            reason="audit chain head mismatch",
+            total_events=total,
+            allowed=allowed,
+            denied=denied,
+            error=error,
+            chain_head=chain_head,
+            chain_last_seq=last_seq,
+            anchor_verified=True if anchor_seq is not None else None,
+            expected_head_verified=False,
+        )
+
+    return _audit_ok(
+        total_events=total,
+        allowed=allowed,
+        denied=denied,
+        error=error,
+        chain_head=chain_head,
+        chain_last_seq=last_seq,
+        anchor_verified=True if anchor_seq is not None else None,
+        expected_head_verified=True if expected_head is not None else None,
+    )
+
+
+def _open_regular_audit_file(path: str | os.PathLike[str]) -> int:
+    """Open ``path`` as a regular file only (Unix: ``O_NONBLOCK`` + ``fstat``)."""
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NONBLOCK"):
+        flags |= os.O_NONBLOCK
+    try:
+        fd = os.open(os.fspath(path), flags)
+    except OSError as err:
+        raise OSError(f"audit log is unreadable: {err.strerror}") from None
+    try:
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISDIR(mode):
+            os.close(fd)
+            raise OSError("audit log is a directory")
+        if not stat.S_ISREG(mode):
+            os.close(fd)
+            raise OSError("audit log is not a regular file")
+        # Drop O_NONBLOCK for subsequent reads on regular files.
+        if hasattr(os, "set_blocking"):
+            os.set_blocking(fd, True)
+        return fd
+    except Exception:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
+def _iter_bounded_audit_lines(fd: int) -> Iterable[bytes]:
+    """Yield JSONL content lines (without ``\\n``), enforcing the 1 MiB cap.
+
+    Raises ``ValueError`` with a structural message on oversized or truncated
+    trailing lines (no final newline after content).
+    """
+    buf = bytearray()
+    line_no = 0
+    saw_content = False
+    last_terminated = True
+
+    while True:
+        chunk = os.read(fd, 64 * 1024)
+        if not chunk:
+            break
+        saw_content = True
+        start = 0
+        for i, byte in enumerate(chunk):
+            if byte == 0x0A:  # \n
+                line_no += 1
+                piece = chunk[start:i]
+                if buf:
+                    buf.extend(piece)
+                    line = bytes(buf)
+                    buf.clear()
+                else:
+                    line = bytes(piece)
+                if len(line) > _AUDIT_MAX_LINE_BYTES:
+                    raise ValueError(
+                        f"audit chain line {line_no}: line exceeds {_AUDIT_MAX_LINE_BYTES} byte limit"
+                    )
+                yield line
+                start = i + 1
+                last_terminated = True
+            else:
+                last_terminated = False
+        rem = chunk[start:]
+        if rem:
+            if len(buf) + len(rem) > _AUDIT_MAX_LINE_BYTES:
+                line_no += 1
+                raise ValueError(
+                    f"audit chain line {line_no}: line exceeds {_AUDIT_MAX_LINE_BYTES} byte limit"
+                )
+            buf.extend(rem)
+            last_terminated = False
+
+    if buf:
+        line_no += 1
+        if len(buf) > _AUDIT_MAX_LINE_BYTES:
+            raise ValueError(
+                f"audit chain line {line_no}: line exceeds {_AUDIT_MAX_LINE_BYTES} byte limit"
+            )
+        # Truncated trailing content (no final newline) fails closed.
+        raise ValueError(f"audit chain line {line_no}: truncated line")
+
+    if saw_content and not last_terminated:
+        # Unreachable when buf empty implies last_terminated, but keep guard.
+        raise ValueError(f"audit chain line {line_no}: truncated line")
+
+
+def verify_audit_log(
+    path: str | os.PathLike[str],
+    *,
+    expected_head: str | None = None,
+    anchor: tuple[int, str] | None = None,
+) -> AuditChainResult:
+    """Stream-verify a weave-mcp audit JSONL file (constant memory, 1 MiB/line).
+
+    Rejects non-regular files safely on Unix (``O_RDONLY|O_NONBLOCK`` +
+    ``S_ISREG``) so FIFOs/devices/sockets/directories cannot hang the caller.
+    """
+    try:
+        fd = _open_regular_audit_file(path)
+    except OSError as err:
+        # Structural only — path may be attacker-controlled; avoid echoing it.
+        # Do not match ENOENT's "No such file or directory" as a directory.
+        msg = str(err)
+        if (
+            isinstance(err, IsADirectoryError)
+            or getattr(err, "errno", None) == errno.EISDIR
+            or msg == "audit log is a directory"
+        ):
+            reason = "audit log is a directory"
+        elif msg == "audit log is not a regular file" or "not a regular file" in msg:
+            reason = "audit log is not a regular file"
+        else:
+            reason = "audit log is unreadable"
+        return _audit_fail(line=None, reason=reason)
+
+    try:
+        try:
+            return verify_audit_chain_lines(
+                _iter_bounded_audit_lines(fd),
+                expected_head=expected_head,
+                anchor=anchor,
+            )
+        except ValueError as err:
+            return _audit_fail(line=None, reason=str(err))
+        except OSError:
+            return _audit_fail(line=None, reason="audit log read error")
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass

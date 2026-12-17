@@ -297,4 +297,137 @@ mod tests {
         e1.remove("entry_hash");
         assert_eq!(compute_audit_entry_hash(&e1).unwrap(), h.as_str().unwrap());
     }
+
+    /// Shared fixture consumed by Rust, Python, and TypeScript SDK tests.
+    #[test]
+    fn audit_chain_shared_golden_vectors() {
+        let raw = include_str!("../../../../tests/fixtures/audit_chain_vectors.json");
+        let doc: serde_json::Value =
+            serde_json::from_str(raw).expect("audit_chain_vectors.json");
+        let valid = doc
+            .get("valid_chain")
+            .expect("valid_chain")
+            .as_object()
+            .expect("valid_chain object");
+        let invalid = doc
+            .get("invalid_cases")
+            .and_then(|v| v.as_array())
+            .expect("invalid_cases array");
+        assert!(
+            !invalid.is_empty(),
+            "audit_chain_vectors.json must contain invalid cases"
+        );
+
+        let genesis = doc["genesis"].as_str().expect("genesis");
+        assert_eq!(genesis, AUDIT_CHAIN_GENESIS_HASH);
+
+        let entries = valid["entries"].as_array().expect("entries");
+        assert!(
+            !entries.is_empty(),
+            "audit_chain_vectors.json valid_chain must be non-empty"
+        );
+        let expected_hashes = valid["entry_hashes"].as_array().expect("entry_hashes");
+        let chain_head = valid["chain_head"].as_str().expect("chain_head");
+
+        let mut prev = AUDIT_CHAIN_GENESIS_HASH.to_string();
+        for (i, entry) in entries.iter().enumerate() {
+            let obj = entry.as_object().expect("entry object");
+            let seq = (i as u64) + 1;
+            let computed = compute_audit_entry_hash(obj).expect("canonicalize");
+            let stored = expected_hashes[i].as_str().expect("hash str");
+            assert_eq!(
+                computed, stored,
+                "entry_hash mismatch at seq {seq} (Rust vs fixture)"
+            );
+            let verified = verify_audit_chain_entry(seq, obj, seq, &prev).expect("verify");
+            assert_eq!(verified, stored);
+            prev = verified;
+        }
+        assert_eq!(prev, chain_head);
+
+        // Tampered / uppercase / wrong-seq style cases must fail closed at the
+        // entry level without echoing planted secret markers.
+        for case in invalid {
+            let id = case["id"].as_str().unwrap_or("?");
+            let lines = case["lines"].as_array().expect("lines");
+            let expect = &case["expect"];
+            let failure_line = expect.get("failure_line").and_then(|v| v.as_u64());
+            let Some(line_no) = failure_line else {
+                // Full-log cases (anchor reach / expected head) are covered by SDKs.
+                continue;
+            };
+            if matches!(
+                id,
+                "blank-line"
+                    | "unchained-entry"
+                    | "missing-ts"
+                    | "invalid-ts"
+                    | "anchor-mismatch"
+            ) {
+                // Streaming / schema / anchor checks live in the Python & TypeScript verifiers.
+                continue;
+            }
+            let idx = (line_no as usize).saturating_sub(1);
+            let line = lines.get(idx).and_then(|v| v.as_str()).expect("failure line");
+            let value: Json = match serde_json::from_str(line) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            let Some(obj) = value.as_object() else {
+                continue;
+            };
+            // Rebuild expected prev from prior valid lines when possible.
+            let mut expected_prev = AUDIT_CHAIN_GENESIS_HASH.to_string();
+            let mut expected_seq = 1u64;
+            for prior in lines.iter().take(idx) {
+                let Ok(prior_val) = serde_json::from_str::<Json>(prior.as_str().unwrap_or("")) else {
+                    break;
+                };
+                let Some(prior_obj) = prior_val.as_object() else {
+                    break;
+                };
+                if let Ok(h) = verify_audit_chain_entry(
+                    expected_seq,
+                    prior_obj,
+                    expected_seq,
+                    &expected_prev,
+                ) {
+                    expected_prev = h;
+                    expected_seq += 1;
+                } else {
+                    break;
+                }
+            }
+            let err = verify_audit_chain_entry(line_no, obj, expected_seq, &expected_prev)
+                .expect_err(&format!("case {id} should fail"));
+            let msg = err.to_string();
+            if let Some(subs) = expect.get("reason_substrings").and_then(|v| v.as_array()) {
+                for sub in subs {
+                    let s = sub.as_str().unwrap_or("");
+                    // Entry-level verifier messages use slightly different wording
+                    // than the full SDK streaming verifier for some cases.
+                    if s == "blank" || s == "ts" || s == "anchor" || s == "reach" || s == "head"
+                    {
+                        continue;
+                    }
+                    assert!(
+                        msg.contains(s),
+                        "case {id}: expected {s:?} in {msg:?}"
+                    );
+                }
+            }
+            if let Some(forbidden) = case.get("must_not_echo").and_then(|v| v.as_array()) {
+                for item in forbidden {
+                    let s = item.as_str().unwrap_or("");
+                    if s == "allowed" || s == "denied" {
+                        // Decision literals are not part of AuditChainError display.
+                        assert!(!msg.contains(s), "case {id} leaked {s:?}: {msg}");
+                    } else if s.starts_with("sha256:") || s.contains("SECRET") || s.contains("PLANTED")
+                    {
+                        assert!(!msg.contains(s), "case {id} leaked secret/hash: {msg}");
+                    }
+                }
+            }
+        }
+    }
 }

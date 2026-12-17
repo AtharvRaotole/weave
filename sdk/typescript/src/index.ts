@@ -58,6 +58,17 @@ export {
 } from "./receipt.js";
 
 export {
+  AUDIT_CHAIN_GENESIS_HASH,
+  computeAuditEntryHash,
+  isAuditChainHash,
+  verifyAuditChainLines,
+  verifyAuditLog,
+  type AuditChainAnchor,
+  type AuditChainResult,
+  type VerifyAuditChainOptions,
+} from "./audit.js";
+
+export {
   MCP_PROTOCOL_VERSION,
   isJsonRpcFailure,
   type ClientInfo,
