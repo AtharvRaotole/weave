@@ -26,5 +26,22 @@ kill -HUP "$(pidof weave-mcp)"
   chain-safe under `--audit-chain`). Under `--audit-fail-closed`, a failed audit
   write aborts the swap so the live policy never drifts from the audit trail.
 
+## Per-IP connection cap (`--max-connections-per-ip`)
+
+Opt-in alongside the global `MAX_CONCURRENT_CONNECTIONS` (128) ceiling:
+
+```bash
+cargo run -p weave-mcp -- --http 127.0.0.1:8080 \
+  --max-connections-per-ip 8 --metrics
+```
+
+- Keys on the TCP peer IP only (same canonicalization as `--rate-limit-rps`:
+  IPv4-mapped → IPv4; IPv6 `/64`). Checked in the accept loop before a worker
+  thread is spawned.
+- Exceeded → `503` + `Retry-After: 1` + `{"error":"too many concurrent connections"}`
+  via a short write timeout (accept loop never blocks on a slow client).
+- Counter: `weave_mcp_http_connections_rejected_total` (per-IP **and** global
+  connection-cap rejections; not rate-limit `429`s).
+
 See [docs/mcp-http.md](../../docs/mcp-http.md) and
 [docs/deployment.md](../../docs/deployment.md).

@@ -16,6 +16,12 @@
 //! worker on a declared 1 MiB body. Client IP comes from the TCP peer address
 //! only (never `X-Forwarded-For`).
 //!
+//! Optional per-peer-IP concurrent connection capping
+//! (`--max-connections-per-ip`) is checked in the accept loop **before**
+//! spawning a worker thread, using the same canonical peer key as rate
+//! limiting. Rejected sockets get a short-timeout `503` so a stalled TCP
+//! window cannot block the accept loop.
+//!
 //! Security defaults are fail-closed: non-loopback binds require a bearer
 //! token unless `--allow-unauthenticated-non-loopback` is set. Browser
 //! `Origin` headers are validated against loopback hosts and
@@ -31,11 +37,16 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value as Json};
 
+use crate::connlimit::{ConnPermit, PerIpConnLimiter};
 use crate::metrics::Metrics;
 use crate::ratelimit::{RateLimitDecision, RateLimiter};
 use crate::{
     handle_with_meta, request_id_key, RequestControl, RequestMeta, ServerConfig, Transport,
 };
+
+/// Write budget for accept-loop `503` rejection responses. Kept short so a
+/// client with a tiny TCP receive window cannot stall the accept thread.
+const REJECT_WRITE_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// Maximum sustained requests/sec per client IP (`--rate-limit-rps`).
 pub const MAX_RATE_LIMIT_RPS: u32 = 100_000;
@@ -80,6 +91,9 @@ pub struct HttpOptions {
     /// Token-bucket burst capacity per client IP (`1..=1_000_000`).
     /// When `rate_limit_rps` is set and this is `None`, burst defaults to rps.
     pub rate_limit_burst: Option<u32>,
+    /// Max concurrent TCP connections per canonical client IP
+    /// (`1..=MAX_CONCURRENT_CONNECTIONS`). `None` = off (global cap only).
+    pub max_connections_per_ip: Option<usize>,
 }
 
 impl HttpOptions {
@@ -109,6 +123,13 @@ impl HttpOptions {
             if !(1..=MAX_RATE_LIMIT_BURST).contains(&burst) {
                 return Err(format!(
                     "--rate-limit-burst must be between 1 and {MAX_RATE_LIMIT_BURST}"
+                ));
+            }
+        }
+        if let Some(n) = self.max_connections_per_ip {
+            if !(1..=MAX_CONCURRENT_CONNECTIONS).contains(&n) {
+                return Err(format!(
+                    "--max-connections-per-ip must be between 1 and {MAX_CONCURRENT_CONNECTIONS}"
                 ));
             }
         }
@@ -212,6 +233,9 @@ pub fn serve(config: ServerConfig, opts: HttpOptions) -> Result<HttpServer, Stri
     let rate_limiter = opts.rate_limit_config().map(|(rps, burst)| {
         Mutex::new(RateLimiter::new(rps, burst))
     });
+    let conn_limiter = opts
+        .max_connections_per_ip
+        .map(|n| Arc::new(PerIpConnLimiter::new(n)));
     let state = Arc::new(State {
         config,
         opts,
@@ -221,6 +245,7 @@ pub fn serve(config: ServerConfig, opts: HttpOptions) -> Result<HttpServer, Stri
         active_connections: AtomicUsize::new(0),
         shutdown: shutdown.clone(),
         rate_limiter,
+        conn_limiter,
     });
     let state_accept = state.clone();
     let join = thread::spawn(move || accept_loop(listener, state_accept));
@@ -241,6 +266,7 @@ struct State {
     active_connections: AtomicUsize,
     shutdown: Arc<AtomicBool>,
     rate_limiter: Option<Mutex<RateLimiter>>,
+    conn_limiter: Option<Arc<PerIpConnLimiter>>,
 }
 
 fn wait_for_drain(state: &State, grace: Duration) {
@@ -325,23 +351,44 @@ fn accept_loop(listener: TcpListener, state: Arc<State>) -> Result<(), String> {
         }
         match listener.accept() {
             Ok((mut stream, peer)) => {
+                let peer_ip = peer.ip();
+                // Per-IP cap first so a rejected flooder never consumes a
+                // global slot or burns a worker thread.
+                let per_ip_permit: Option<ConnPermit> =
+                    if let Some(limiter) = &state.conn_limiter {
+                        match limiter.try_acquire(peer_ip) {
+                            Some(permit) => Some(permit),
+                            None => {
+                                reject_connection_cap(&mut stream, state.metrics());
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+
                 let previous = state.active_connections.fetch_add(1, Ordering::SeqCst);
                 if previous >= MAX_CONCURRENT_CONNECTIONS {
                     state.active_connections.fetch_sub(1, Ordering::SeqCst);
-                    let _ = write_raw(
-                        &mut stream,
-                        state.metrics(),
-                        503,
-                        "Service Unavailable",
-                        "application/json",
-                        br#"{"error":"too many connections"}"#,
-                        &[],
-                    );
+                    // Drop per-IP permit before writing so the slot frees even
+                    // if the short-timeout write stalls and we `continue`.
+                    drop(per_ip_permit);
+                    reject_connection_cap(&mut stream, state.metrics());
                     continue;
                 }
-                let state = state.clone();
-                let peer_ip = peer.ip();
-                thread::spawn(move || {
+
+                // Hold the per-IP permit in a shared slot so a failed
+                // `Builder::spawn` (which may leak the closure on some OSes)
+                // still releases the slot from the Err path.
+                let permit_slot = Arc::new(Mutex::new(per_ip_permit));
+                let permit_slot_worker = Arc::clone(&permit_slot);
+                let state_worker = state.clone();
+                match thread::Builder::new().spawn(move || {
+                    let state = state_worker;
+                    let _per_ip = permit_slot_worker
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
                     let _guard = ConnectionGuard {
                         counter: &state.active_connections,
                     };
@@ -353,7 +400,18 @@ fn accept_loop(listener: TcpListener, state: Arc<State>) -> Result<(), String> {
                     if let Err(err) = handle_connection(stream, &state, peer_ip) {
                         eprintln!("weave-mcp http: {err}");
                     }
-                });
+                }) {
+                    Ok(_) => {}
+                    Err(_) => {
+                        state.active_connections.fetch_sub(1, Ordering::SeqCst);
+                        drop(
+                            permit_slot
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .take(),
+                        );
+                    }
+                }
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(10));
@@ -1375,6 +1433,36 @@ fn write_raw(
     write_response(stream, metrics, status, reason, content_type, body, extra_headers)
 }
 
+/// Accept-loop rejection for global / per-IP connection caps.
+///
+/// Uses a short write timeout and ignores `WouldBlock` / timeout / other write
+/// errors so a malicious client with a tiny TCP receive window cannot stall
+/// the accept thread. Increments `weave_mcp_http_connections_rejected_total`
+/// (and the usual `5xx` status class) when metrics are enabled.
+fn reject_connection_cap(stream: &mut TcpStream, metrics: Option<&Metrics>) {
+    if let Some(m) = metrics {
+        m.record_connection_rejected();
+        m.record_http_status(503);
+    }
+    let body = br#"{"error":"too many concurrent connections"}"#;
+    let response = format!(
+        "HTTP/1.1 503 Service Unavailable\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Retry-After: 1\r\n\
+         Cache-Control: no-store\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.set_write_timeout(Some(REJECT_WRITE_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(REJECT_WRITE_TIMEOUT));
+    // Best-effort tiny write; drop the socket immediately on any failure.
+    if let Ok(()) = stream.write_all(response.as_bytes()) {
+        let _ = stream.write_all(body);
+        let _ = stream.flush();
+    }
+}
+
 fn write_response(
     stream: &mut TcpStream,
     metrics: Option<&Metrics>,
@@ -1432,6 +1520,7 @@ mod tests {
             shutdown_grace_secs: DEFAULT_SHUTDOWN_GRACE_SECS,
             rate_limit_rps: None,
             rate_limit_burst: None,
+            max_connections_per_ip: None,
         }
     }
 
@@ -1532,6 +1621,36 @@ mod tests {
         assert!(!probe_path_exempt("POST", "/healthz"));
         assert!(!probe_path_exempt("GET", "/mcp"));
         assert!(!probe_path_exempt("GET", "/metrics"));
+    }
+
+    #[test]
+    fn max_connections_per_ip_bounds_reject_zero_and_overflow() {
+        let zero = HttpOptions {
+            max_connections_per_ip: Some(0),
+            ..base_opts()
+        };
+        assert!(zero
+            .validate()
+            .unwrap_err()
+            .contains("max-connections-per-ip"));
+        let big = HttpOptions {
+            max_connections_per_ip: Some(MAX_CONCURRENT_CONNECTIONS + 1),
+            ..base_opts()
+        };
+        assert!(big
+            .validate()
+            .unwrap_err()
+            .contains("max-connections-per-ip"));
+        let ok = HttpOptions {
+            max_connections_per_ip: Some(MAX_CONCURRENT_CONNECTIONS),
+            ..base_opts()
+        };
+        assert!(ok.validate().is_ok());
+        let one = HttpOptions {
+            max_connections_per_ip: Some(1),
+            ..base_opts()
+        };
+        assert!(one.validate().is_ok());
     }
 
     #[test]

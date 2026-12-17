@@ -22,6 +22,7 @@ use weave::{
 };
 
 pub mod audit;
+pub mod connlimit;
 pub mod framing;
 pub mod fsutil;
 pub mod http;
@@ -39,6 +40,7 @@ pub use policy_holder::{apply_policy_reload, digest_prefix, PolicyHolder, Policy
 pub use probe::{
     parse_probe_url, run_probe, validate_probe_bearer_token, ProbeTarget, PROBE_TIMEOUT,
 };
+pub use connlimit::{ConnPermit, PerIpConnLimiter};
 pub use ratelimit::{
     rate_limit_key, RateLimitDecision, RateLimiter, MAX_RATE_LIMIT_BUCKETS,
 };

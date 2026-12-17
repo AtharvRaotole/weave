@@ -20,6 +20,7 @@ pub struct Metrics {
     approval_error: AtomicU64,
     audit_write_errors: AtomicU64,
     http_rate_limited: AtomicU64,
+    http_connections_rejected: AtomicU64,
     policy_reload_ok: AtomicU64,
     policy_reload_error: AtomicU64,
     inflight_requests: AtomicUsize,
@@ -145,6 +146,15 @@ impl Metrics {
         self.http_rate_limited.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Incremented once per accept-loop connection rejection from the global
+    /// `MAX_CONCURRENT_CONNECTIONS` cap **or** the opt-in per-IP
+    /// `--max-connections-per-ip` cap (HTTP `503`). Does **not** count
+    /// rate-limit `429`s. No IP labels (low cardinality).
+    pub fn record_connection_rejected(&self) {
+        self.http_connections_rejected
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn record_policy_reload(&self, result: PolicyReloadMetric) {
         match result {
             PolicyReloadMetric::Ok => self.policy_reload_ok.fetch_add(1, Ordering::Relaxed),
@@ -246,6 +256,15 @@ impl Metrics {
         ));
 
         out.push_str(
+            "# HELP weave_mcp_http_connections_rejected_total HTTP 503 accept-loop rejections from global or per-IP concurrent connection caps.\n",
+        );
+        out.push_str("# TYPE weave_mcp_http_connections_rejected_total counter\n");
+        out.push_str(&format!(
+            "weave_mcp_http_connections_rejected_total {}\n",
+            self.http_connections_rejected.load(Ordering::Relaxed)
+        ));
+
+        out.push_str(
             "# HELP weave_mcp_policy_reloads_total SIGHUP policy hot-reload attempts (ok/error).\n",
         );
         out.push_str("# TYPE weave_mcp_policy_reloads_total counter\n");
@@ -289,6 +308,7 @@ mod tests {
         m.record_approval(ApprovalOutcome::Error);
         m.record_audit_write_error();
         m.record_rate_limited();
+        m.record_connection_rejected();
         m.record_policy_reload(PolicyReloadMetric::Ok);
         m.record_policy_reload(PolicyReloadMetric::Error);
         m.inflight_inc();
@@ -305,6 +325,9 @@ mod tests {
         assert!(text.contains("# HELP weave_mcp_http_rate_limited_total"));
         assert!(text.contains("# TYPE weave_mcp_http_rate_limited_total counter"));
         assert!(text.contains("weave_mcp_http_rate_limited_total 1"));
+        assert!(text.contains("# HELP weave_mcp_http_connections_rejected_total"));
+        assert!(text.contains("# TYPE weave_mcp_http_connections_rejected_total counter"));
+        assert!(text.contains("weave_mcp_http_connections_rejected_total 1"));
         assert!(text.contains("weave_mcp_policy_reloads_total{result=\"ok\"} 1"));
         assert!(text.contains("weave_mcp_policy_reloads_total{result=\"error\"} 1"));
         assert!(text.contains("weave_mcp_inflight_requests 1"));

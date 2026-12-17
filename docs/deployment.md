@@ -248,6 +248,7 @@ Exposed series (low cardinality only):
 | `weave_mcp_approvals_total` | counter | `outcome="accepted\|rejected\|replayed\|error"` |
 | `weave_mcp_audit_write_errors_total` | counter | — |
 | `weave_mcp_http_rate_limited_total` | counter | — |
+| `weave_mcp_http_connections_rejected_total` | counter | — |
 | `weave_mcp_policy_reloads_total` | counter | `result="ok\|error"` |
 | `weave_mcp_inflight_requests` | gauge | — |
 
@@ -272,6 +273,8 @@ label values or metric text.
 - [ ] `--metrics` only when scraped over authenticated paths
 - [ ] Optional `--rate-limit-rps` / `--rate-limit-burst` sized to your clients
       (`/healthz` + `/readyz` stay exempt; peer IP only)
+- [ ] Optional `--max-connections-per-ip` to stop one IP from filling the
+      global connection cap with slow/idle sockets (peer IP only)
 - [ ] Non-root UID `65532`, `readOnlyRootFilesystem: true`, dropped capabilities
 - [ ] `/healthz` liveness + `/readyz` readiness; `terminationGracePeriodSeconds` > `--shutdown-grace-secs`
 

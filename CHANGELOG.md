@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+- Opt-in per-client-IP concurrent connection cap for `weave-mcp --http`
+  (no new crate deps):
+  - `--max-connections-per-ip N` (`1..=128`, same ceiling as the global
+    connection cap); requires `--http`; incompatible with `--probe`.
+    Invalid / `0` / non-numeric / oversized values fail closed with
+    control-char-safe errors.
+  - Accept-loop check **before** spawning a worker (same canonical peer key
+    as rate limiting: `to_canonical` + IPv6 `/64`, never `X-Forwarded-For`).
+    RAII `ConnPermit` decrements and removes zero-count map entries (map
+    size always `≤ MAX_CONCURRENT_CONNECTIONS`).
+  - Rejected sockets get a short-timeout `503` + `Retry-After: 1` +
+    `Cache-Control: no-store` + `{"error":"too many concurrent connections"}`
+    so a tiny TCP receive window cannot stall accept (global-cap rejections
+    use the same path).
+  - Prometheus `weave_mcp_http_connections_rejected_total` counts both
+    per-IP and global concurrent-connection `503`s (not rate-limit `429`s).
+  - Docs: [mcp-http.md](docs/mcp-http.md), [deployment.md](docs/deployment.md),
+    `crates/weave-mcp/README.md`.
+
 - Atomic, fail-closed `SIGHUP` policy hot-reload for `weave-mcp` (no new
   crate deps; Unix only, Windows no-op stub):
   - With `--policy PATH`, `SIGHUP` re-reads the original path via the hardened
