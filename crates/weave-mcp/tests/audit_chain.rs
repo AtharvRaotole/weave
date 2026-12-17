@@ -415,6 +415,7 @@ fn audit_chain_http_concurrent_sequential_seq() {
             shutdown_grace_secs: weave_mcp::http::DEFAULT_SHUTDOWN_GRACE_SECS,
         rate_limit_rps: None,
         rate_limit_burst: None,
+        max_connections_per_ip: None,
         },
     )
     .unwrap();

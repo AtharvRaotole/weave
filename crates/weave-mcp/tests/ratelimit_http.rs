@@ -85,6 +85,7 @@ fn opts(rps: u32, burst: u32, metrics: bool) -> HttpOptions {
         shutdown_grace_secs: DEFAULT_SHUTDOWN_GRACE_SECS,
         rate_limit_rps: Some(rps),
         rate_limit_burst: Some(burst),
+        max_connections_per_ip: None,
     }
 }
 

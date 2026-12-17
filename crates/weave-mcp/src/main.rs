@@ -154,6 +154,8 @@ fn config_from_args() -> Result<Mode, String> {
     let mut rate_limit_burst = None::<u32>;
     let mut rate_limit_rps_set = false;
     let mut rate_limit_burst_set = false;
+    let mut max_connections_per_ip = None::<usize>;
+    let mut max_connections_per_ip_set = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--config" => {
@@ -273,6 +275,23 @@ fn config_from_args() -> Result<Mode, String> {
                 rate_limit_burst = Some(n);
                 rate_limit_burst_set = true;
             }
+            "--max-connections-per-ip" => {
+                let raw = args
+                    .next()
+                    .ok_or("--max-connections-per-ip needs a positive integer")?;
+                let safe = weave_mcp::escape_cli_error(&raw);
+                let n: usize = raw
+                    .parse()
+                    .map_err(|_| format!("bad --max-connections-per-ip `{safe}`"))?;
+                let max = weave_mcp::http::MAX_CONCURRENT_CONNECTIONS;
+                if !(1..=max).contains(&n) {
+                    return Err(format!(
+                        "--max-connections-per-ip must be between 1 and {max}"
+                    ));
+                }
+                max_connections_per_ip = Some(n);
+                max_connections_per_ip_set = true;
+            }
             "-V" | "--version" => {
                 println!("weave-mcp {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
@@ -301,6 +320,7 @@ fn config_from_args() -> Result<Mode, String> {
             ("--shutdown-grace-secs", shutdown_grace_set),
             ("--rate-limit-rps", rate_limit_rps_set),
             ("--rate-limit-burst", rate_limit_burst_set),
+            ("--max-connections-per-ip", max_connections_per_ip_set),
             ("--max-body-bytes", max_body_bytes != weave_mcp::http::DEFAULT_MAX_BODY_BYTES),
             ("--allowed-origin", !allowed_origins.is_empty()),
             (
@@ -343,6 +363,9 @@ fn config_from_args() -> Result<Mode, String> {
     }
     if rate_limit_burst_set && !rate_limit_rps_set {
         return Err("--rate-limit-burst requires --rate-limit-rps".into());
+    }
+    if max_connections_per_ip_set && http_bind.is_none() {
+        return Err("--max-connections-per-ip requires --http".into());
     }
 
     let mut config = match path {
@@ -419,6 +442,7 @@ fn config_from_args() -> Result<Mode, String> {
                     shutdown_grace_secs,
                     rate_limit_rps,
                     rate_limit_burst,
+                    max_connections_per_ip,
                 },
             })
         }
@@ -570,6 +594,7 @@ fn print_help() {
          \x20         [--allow-unauthenticated-non-loopback]\n\
          \x20         [--metrics] [--shutdown-grace-secs SECS]\n\
          \x20         [--rate-limit-rps N] [--rate-limit-burst M]\n\
+         \x20         [--max-connections-per-ip N]\n\
          \x20         [--probe URL] [--version]\n\
          \n\
          Default transport: stdio MCP.\n\
@@ -619,6 +644,15 @@ fn print_help() {
          --rate-limit-burst M\n\
                        Burst capacity per IP (1..=1000000). Defaults to N when\n\
                        --rate-limit-rps is set. Requires --rate-limit-rps.\n\
+         --max-connections-per-ip N\n\
+                       Opt-in concurrent TCP connections per client IP (1..=128,\n\
+                       same ceiling as the global connection cap). Keys on TCP\n\
+                       peer IP like --rate-limit-rps (never X-Forwarded-For;\n\
+                       IPv6 /64). Checked in the accept loop before spawning a\n\
+                       worker. Exceeded → 503 + Retry-After: 1 +\n\
+                       {{\"error\":\"too many concurrent connections\"}}.\n\
+                       Counter weave_mcp_http_connections_rejected_total (also\n\
+                       counts global-cap rejections). Requires --http.\n\
          --probe URL   One-shot HTTP/1.1 GET against URL (http://host:port/path).\n\
                        Exit 0 iff status is 200. Optional --auth-token-env VAR\n\
                        sends Authorization: Bearer (token never logged). Incompatible\n\

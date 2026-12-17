@@ -38,6 +38,10 @@ cargo run -p weave-mcp -- --http 127.0.0.1:8080 --max-body-bytes 1048576
 # Opt-in per-client-IP rate limit (token bucket; peer IP only)
 cargo run -p weave-mcp -- --http 127.0.0.1:8080 \
   --rate-limit-rps 20 --rate-limit-burst 40 --metrics
+
+# Opt-in per-client-IP concurrent connection cap (accept-loop; peer IP only)
+cargo run -p weave-mcp -- --http 127.0.0.1:8080 \
+  --max-connections-per-ip 8 --metrics
 ```
 
 Endpoints:
@@ -87,6 +91,16 @@ Security defaults:
   `weave_mcp_http_rate_limited_total` increments on each `429` when
   `--metrics` is enabled. The IP table is capped (4096); actively denying
   buckets are never evicted (fail closed for new keys when saturated).
+- **`--max-connections-per-ip N`** (opt-in, requires `--http`): max concurrent
+  TCP connections per canonical client IP (`1..=128`, same ceiling as the
+  global connection cap). Same peer-IP keying as rate limiting (never
+  `X-Forwarded-For`; IPv6 `/64`). Checked in the accept loop **before**
+  spawning a worker. Exceeded → `503 Service Unavailable` with
+  `Retry-After: 1`, `Cache-Control: no-store`, and
+  `{"error":"too many concurrent connections"}` written under a short
+  timeout so a stalled TCP window cannot block accept. Counter
+  `weave_mcp_http_connections_rejected_total` counts per-IP **and** global
+  connection-cap `503`s (not rate-limit `429`s) when `--metrics` is on.
 - **`--probe URL`**: one-shot HTTP/1.1 `GET` for Kubernetes exec probes (no
   `curl`/`wget`). Accepts `http://host:port/path` only (IPv6 as
   `http://[::1]:8080/readyz`). Optional `--auth-token-env VAR` sends
@@ -103,7 +117,8 @@ Security defaults:
 - `Transfer-Encoding: chunked` is decoded with the same body budget; other
   encodings → `501`. Oversized chunks → `413`.
 - Request/header lines are capped; oversized request line → `414`, oversized
-  header line / header block → `431`. Concurrent connections are capped;
+  header line / header block → `431`. Concurrent connections are capped
+  globally (and optionally per IP via `--max-connections-per-ip`);
   each request has a wall-clock read deadline (slowloris-resistant).
 - `POST /mcp` requires `Content-Type: application/json`.
 - Unknown or expired `Mcp-Session-Id` → `404` (not `400`).
@@ -303,6 +318,8 @@ Prometheus `weave_mcp_approvals_total` outcomes: `accepted`, `rejected`,
 `replayed` (clean single-use denial), and `error` (ledger integrity / I/O
 failure such as an inode swap). Opt-in rate limiting also exports
 `weave_mcp_http_rate_limited_total` (count of HTTP `429` responses).
+Connection-cap rejections (global or `--max-connections-per-ip`) export
+`weave_mcp_http_connections_rejected_total` (count of accept-loop HTTP `503`s).
 
 ## curl
 
