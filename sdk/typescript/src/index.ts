@@ -15,6 +15,8 @@ export {
   WeavePlanGateError,
   WeaveSessionError,
   redactSecrets,
+  redactValue,
+  sanitizeCause,
   type WeaveErrorCode,
   type WeaveErrorOptions,
 } from "./errors.js";

@@ -259,6 +259,58 @@ describe("live weave-mcp --http integration", { timeout: 120_000 }, () => {
     }
   });
 
+  it("fail-closed plan gate rejects unbounded loop plans", async (t) => {
+    if (!ready) {
+      t.skip(skipReason || "weave-mcp binary unavailable");
+      return;
+    }
+
+    const server = await startServer();
+    const client = new WeaveClient({
+      url: server.url,
+      clientInfo: { name: "sdk-live-unbounded", version: "0" },
+    });
+
+    try {
+      // Real plan.v1 shape: for-loop over a read yields null upper bounds.
+      const source = 'for x in get("a"):\n    charge(x)\n';
+      const tools = [
+        { name: "get", effect: "read" as const, arity: 1, behavior: "echo" as const },
+        {
+          name: "charge",
+          effect: "irreversible" as const,
+          arity: 1,
+          behavior: "const" as const,
+          result: { t: "str", v: "ok" },
+        },
+      ];
+      const plan = await client.plan({ source, tools });
+      assert.equal(plan.max_calls, null, `expected unbounded max_calls, got ${plan.max_calls}`);
+      const charge = plan.calls.find((c) => c.tool === "charge");
+      assert.ok(charge, "expected a charge call in the plan");
+      assert.equal(charge.max_count, null, `expected unbounded charge fan-out, got ${charge.max_count}`);
+
+      const byCalls = evaluatePlan(plan, { maxCalls: 3 });
+      assert.equal(byCalls.allowed, false);
+      assert.ok(byCalls.reasons.some((r) => r === "plan call count is unbounded"));
+
+      const byFanOut = evaluatePlan(plan, { maxFanOut: 2 });
+      assert.equal(byFanOut.allowed, false);
+      assert.ok(byFanOut.reasons.some((r) => r === "tool `charge` fan-out is unbounded"));
+
+      const both = evaluatePlan(plan, { maxCalls: 3, maxFanOut: 2 });
+      assert.equal(both.allowed, false);
+
+      assert.throws(
+        () => assertPlanAllowed(plan, { maxCalls: 3 }),
+        (err: unknown) => err instanceof Error && /unbounded/.test(err.message),
+      );
+    } finally {
+      await client.close().catch(() => undefined);
+      await stopServer(server);
+    }
+  });
+
   it("bearer auth accepts the token and rejects missing/wrong tokens with 401", async (t) => {
     if (!ready) {
       t.skip(skipReason || "weave-mcp binary unavailable");

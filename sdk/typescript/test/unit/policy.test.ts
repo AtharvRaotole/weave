@@ -45,6 +45,77 @@ describe("evaluatePlan / assertPlanAllowed", () => {
     assert.equal(evaluatePlan(plan, { maxFanOut: 1 }).allowed, false);
   });
 
+  it("fail-closed: rejects unbounded max_calls when maxCalls is set", () => {
+    const unbounded = parsePlanV1({
+      ...SAMPLE_PLAN,
+      min_calls: 1,
+      max_calls: null,
+      calls: [
+        {
+          ...SAMPLE_PLAN.calls[0],
+          tool: "get",
+          effect: "read",
+          min_count: 1,
+          max_count: 1,
+          writes: null,
+        },
+        {
+          ...SAMPLE_PLAN.calls[0],
+          id: 1,
+          tool: "charge",
+          effect: "irreversible",
+          min_count: 0,
+          max_count: null,
+        },
+      ],
+      max_effect: "irreversible",
+    });
+    const byCalls = evaluatePlan(unbounded, { maxCalls: 3 });
+    assert.equal(byCalls.allowed, false);
+    assert.ok(
+      byCalls.reasons.some((r) => r === "plan call count is unbounded"),
+      `expected unbounded call-count reason, got ${JSON.stringify(byCalls.reasons)}`,
+    );
+  });
+
+  it("fail-closed: rejects unbounded max_count when maxFanOut is set", () => {
+    const unbounded = parsePlanV1({
+      ...SAMPLE_PLAN,
+      min_calls: 1,
+      max_calls: null,
+      calls: [
+        {
+          ...SAMPLE_PLAN.calls[0],
+          tool: "get",
+          effect: "read",
+          min_count: 1,
+          max_count: 1,
+          writes: null,
+        },
+        {
+          ...SAMPLE_PLAN.calls[0],
+          id: 1,
+          tool: "charge",
+          effect: "irreversible",
+          min_count: 0,
+          max_count: null,
+        },
+      ],
+      max_effect: "irreversible",
+    });
+    // Even with a high maxCalls omitted, fan-out must fail closed on null.
+    const byFanOut = evaluatePlan(unbounded, { maxFanOut: 2 });
+    assert.equal(byFanOut.allowed, false);
+    assert.ok(
+      byFanOut.reasons.some((r) => r === "tool `charge` fan-out is unbounded"),
+      `expected unbounded fan-out reason, got ${JSON.stringify(byFanOut.reasons)}`,
+    );
+    // The adversarial case: BOTH limits set, BOTH must reject (not allow).
+    const both = evaluatePlan(unbounded, { maxCalls: 3, maxFanOut: 2 });
+    assert.equal(both.allowed, false);
+    assert.ok(both.reasons.some((r) => r.includes("unbounded")));
+  });
+
   it("enforces forbidWrites", () => {
     const result = evaluatePlan(plan, { forbidWrites: true });
     assert.equal(result.allowed, false);

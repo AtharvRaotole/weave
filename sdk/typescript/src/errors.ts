@@ -1,7 +1,8 @@
 /**
  * Structured error hierarchy for the Weave TypeScript SDK.
  *
- * Error messages never include bearer tokens or Authorization header values.
+ * Error messages, stacks, `rpcData`, and `cause` chains never include bearer
+ * tokens or Authorization header values.
  */
 
 /** Strip secrets that must never appear in thrown messages or logs. */
@@ -15,6 +16,77 @@ export function redactSecrets(text: string, secrets: readonly string[] = []): st
   out = out.replace(/Authorization\s*:\s*Bearer\s+\S+/gi, "Authorization: Bearer [REDACTED]");
   out = out.replace(/Bearer\s+[A-Za-z0-9._~\-+/=]+/g, "Bearer [REDACTED]");
   return out;
+}
+
+/**
+ * Recursively redact secrets from JSON-like values (strings, arrays, plain
+ * objects). Cycle-safe via a `WeakSet`.
+ */
+export function redactValue(value: unknown, secrets: readonly string[] = [], seen = new WeakSet<object>()): unknown {
+  if (typeof value === "string") {
+    return redactSecrets(value, secrets);
+  }
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (seen.has(value)) {
+    return "[Circular]";
+  }
+  seen.add(value);
+
+  if (Array.isArray(value)) {
+    return value.map((item) => redactValue(item, secrets, seen));
+  }
+
+  // Prefer plain-data redaction; Error instances belong in sanitizeCause.
+  if (value instanceof Error) {
+    return sanitizeCause(value, secrets, seen);
+  }
+
+  const out: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    out[redactSecrets(key, secrets)] = redactValue(child, secrets, seen);
+  }
+  return out;
+}
+
+/**
+ * Build a sanitized `Error` (or redacted primitive) for `ErrorOptions.cause`
+ * so tokens never survive in `err.cause`, nested causes, stacks, or inspect output.
+ */
+export function sanitizeCause(
+  cause: unknown,
+  secrets: readonly string[] = [],
+  seen = new WeakSet<object>(),
+): unknown {
+  if (cause === undefined) {
+    return undefined;
+  }
+  if (typeof cause === "string") {
+    return redactSecrets(cause, secrets);
+  }
+  if (cause === null || typeof cause !== "object") {
+    return cause;
+  }
+  if (seen.has(cause)) {
+    return undefined;
+  }
+  seen.add(cause);
+
+  if (cause instanceof Error) {
+    const sanitized = new Error(redactSecrets(cause.message, secrets));
+    sanitized.name = redactSecrets(cause.name, secrets);
+    if (typeof cause.stack === "string") {
+      sanitized.stack = redactSecrets(cause.stack, secrets);
+    }
+    const nested = (cause as Error & { cause?: unknown }).cause;
+    if (nested !== undefined) {
+      (sanitized as Error & { cause?: unknown }).cause = sanitizeCause(nested, secrets, seen);
+    }
+    return sanitized;
+  }
+
+  return redactValue(cause, secrets, seen);
 }
 
 export type WeaveErrorCode =
@@ -37,7 +109,12 @@ export class WeaveError extends Error {
   readonly code: WeaveErrorCode;
 
   constructor(message: string, code: WeaveErrorCode = "WEAVE_ERROR", options: WeaveErrorOptions = {}) {
-    super(redactSecrets(message, options.secrets), options.cause !== undefined ? { cause: options.cause } : undefined);
+    const secrets = options.secrets ?? [];
+    const init: ErrorOptions = {};
+    if (options.cause !== undefined) {
+      init.cause = sanitizeCause(options.cause, secrets);
+    }
+    super(redactSecrets(message, secrets), Object.keys(init).length > 0 ? init : undefined);
     this.name = "WeaveError";
     this.code = code;
   }
@@ -101,7 +178,8 @@ export class WeaveProtocolError extends WeaveError {
     super(message, "WEAVE_PROTOCOL_ERROR", options);
     this.name = "WeaveProtocolError";
     this.rpcCode = options.rpcCode;
-    this.rpcData = options.rpcData;
+    this.rpcData =
+      options.rpcData !== undefined ? redactValue(options.rpcData, options.secrets ?? []) : undefined;
   }
 }
 

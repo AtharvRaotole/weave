@@ -102,6 +102,7 @@ const decision = evaluatePlan(plan, {
   denyEffects: ["irreversible"],
   denyTools: ["refund", "shell_exec"],
   allowTools: ["get_ticket", "close"], // optional allow-list
+  // Fail-closed: null (unbounded) max_calls / max_count always reject.
   maxCalls: 20,
   maxFanOut: 8,
   forbidWrites: false,

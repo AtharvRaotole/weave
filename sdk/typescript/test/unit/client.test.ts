@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { inspect } from "node:util";
 import { describe, it } from "node:test";
 import { WeaveClient } from "../../src/client.js";
 import {
@@ -16,9 +17,29 @@ import {
   toolErr,
   toolOk,
 } from "../helpers/mock-fetch.js";
-import type { JsonRpcRequest } from "../../src/types.js";
+import type { FetchLike, JsonRpcRequest } from "../../src/types.js";
 
 const TOKEN = "test-bearer-token-do-not-leak";
+
+function assertTokenAbsent(err: Error, token: string): void {
+  assert.equal(err.message.includes(token), false);
+  if (err.stack) assert.equal(err.stack.includes(token), false);
+  assert.equal(JSON.stringify(err).includes(token), false);
+  assert.equal(inspect(err, { depth: 12, showHidden: true }).includes(token), false);
+  let cause: unknown = (err as Error & { cause?: unknown }).cause;
+  const seen = new Set<unknown>();
+  while (cause && !seen.has(cause)) {
+    seen.add(cause);
+    if (cause instanceof Error) {
+      assert.equal(cause.message.includes(token), false);
+      if (cause.stack) assert.equal(cause.stack.includes(token), false);
+      cause = (cause as Error & { cause?: unknown }).cause;
+    } else {
+      assert.equal(JSON.stringify(cause).includes(token), false);
+      break;
+    }
+  }
+}
 
 function initExchange(sessionId = "wmcp-abc-0001") {
   return {
@@ -261,6 +282,95 @@ describe("WeaveClient HTTP / protocol errors", () => {
     await assert.rejects(
       () => client.initialize(),
       (err: unknown) => err instanceof WeaveTimeoutError && err.timeoutMs === 50,
+    );
+  });
+
+  it("maps a stalled response body to WeaveTimeoutError", async () => {
+    let call = 0;
+    const fetch: FetchLike = async () => {
+      call += 1;
+      if (call === 1) {
+        return new Response(
+          JSON.stringify(
+            rpcOk(1, {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              serverInfo: { name: "weave", version: "0" },
+            }),
+          ),
+          {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "Mcp-Session-Id": "wmcp-stall",
+            },
+          },
+        );
+      }
+      if (call === 2) {
+        return new Response("", { status: 202 });
+      }
+      // Headers OK; body read throws TimeoutError (server stalled after headers).
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        async text() {
+          const err = new Error(`The operation was aborted; Authorization: Bearer ${TOKEN}`);
+          err.name = "TimeoutError";
+          throw err;
+        },
+      } as unknown as Response;
+    };
+
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      token: TOKEN,
+      fetch,
+      timeoutMs: 25,
+    });
+    await assert.rejects(
+      () => client.listTools(),
+      (err: unknown) => {
+        assert.ok(err instanceof WeaveTimeoutError);
+        assertTokenAbsent(err, TOKEN);
+        return true;
+      },
+    );
+  });
+
+  it("redacts bearer tokens from JSON-RPC error data and cause chains", async () => {
+    const mock = createMockFetch([
+      initExchange(),
+      initializedNotification(),
+      {
+        body: {
+          jsonrpc: "2.0",
+          id: 2,
+          error: {
+            code: -32000,
+            message: `denied for Bearer ${TOKEN}`,
+            data: {
+              authorization: `Bearer ${TOKEN}`,
+              nested: { token: TOKEN, list: [TOKEN] },
+            },
+          },
+        },
+      },
+    ]);
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      token: TOKEN,
+      fetch: mock.fetch,
+    });
+    await assert.rejects(
+      () => client.listTools(),
+      (err: unknown) => {
+        assert.ok(err instanceof WeaveProtocolError);
+        assertTokenAbsent(err, TOKEN);
+        assert.equal(JSON.stringify(err.rpcData).includes(TOKEN), false);
+        return true;
+      },
     );
   });
 });

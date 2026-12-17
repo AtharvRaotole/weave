@@ -113,10 +113,14 @@ export class WeaveClient {
         return;
       }
       if (response.status === 401 || response.status === 403) {
-        throw this.httpError(response.status, await response.text());
+        throw this.httpError(response.status, await this.readResponseText(response));
       }
       if (!response.ok) {
-        throw this.httpError(response.status, await response.text(), `Failed to close session (HTTP ${response.status})`);
+        throw this.httpError(
+          response.status,
+          await this.readResponseText(response),
+          `Failed to close session (HTTP ${response.status})`,
+        );
       }
     } catch (err) {
       if (err instanceof WeaveHttpError || err instanceof WeaveTimeoutError || err instanceof WeaveAuthError) {
@@ -311,16 +315,20 @@ export class WeaveClient {
     });
 
     if (response.status === 401 || response.status === 403) {
-      throw this.httpError(response.status, await response.text());
+      throw this.httpError(response.status, await this.readResponseText(response));
     }
     if (response.status === 404) {
-      throw this.httpError(response.status, await response.text());
+      throw this.httpError(response.status, await this.readResponseText(response));
     }
     // Notifications: 202 Accepted (empty) or 200 with empty/ignored body.
     if (response.status === 202 || response.status === 200 || response.status === 204) {
       return;
     }
-    throw this.httpError(response.status, await response.text(), `Notification \`${method}\` failed`);
+    throw this.httpError(
+      response.status,
+      await this.readResponseText(response),
+      `Notification \`${method}\` failed`,
+    );
   }
 
   private async rpcRaw<T>(
@@ -344,7 +352,7 @@ export class WeaveClient {
       this.sessionId = sessionHeader;
     }
 
-    const text = await response.text();
+    const text = await this.readResponseText(response);
 
     if (response.status === 401 || response.status === 403) {
       throw this.httpError(response.status, text);
@@ -433,6 +441,25 @@ export class WeaveClient {
         throw new WeaveTimeoutError(this.timeoutMs, { cause: err, secrets: this.secrets() });
       }
       throw new WeaveProtocolError(`Network error: ${stringifyErr(err)}`, {
+        cause: err,
+        secrets: this.secrets(),
+      });
+    }
+  }
+
+  /**
+   * Read the response body under the same abort/timeout mapping as {@link rawFetch}.
+   * A server that returns headers promptly but stalls the body must still yield
+   * {@link WeaveTimeoutError}, never a raw `DOMException` / `TimeoutError`.
+   */
+  private async readResponseText(response: Response): Promise<string> {
+    try {
+      return await response.text();
+    } catch (err) {
+      if (isAbortError(err)) {
+        throw new WeaveTimeoutError(this.timeoutMs, { cause: err, secrets: this.secrets() });
+      }
+      throw new WeaveProtocolError(`Failed to read response body: ${stringifyErr(err)}`, {
         cause: err,
         secrets: this.secrets(),
       });

@@ -15,11 +15,14 @@ export interface PlanGateOptions {
   denyTools?: readonly string[];
   /** If set, every planned tool must be in this allow-list. */
   allowTools?: readonly string[];
-  /** Reject when `min_calls` (or call count lower bound) exceeds this. */
+  /**
+   * Reject when the plan's upper call bound exceeds this.
+   * Fail-closed: `plan.max_calls === null` (unbounded) is always a violation.
+   */
   maxCalls?: number;
   /**
-   * Reject when any single call's upper bound (`max_count`, falling back to
-   * `min_count`) exceeds this fan-out limit.
+   * Reject when any single call's upper bound (`max_count`) exceeds this.
+   * Fail-closed: `call.max_count === null` (unbounded fan-out) is always a violation.
    */
   maxFanOut?: number;
   /** Reject when the plan may perform writes (`may_write === true`). */
@@ -70,9 +73,10 @@ export function evaluatePlan(plan: PlanV1, options: PlanGateOptions = {}): PlanG
   }
 
   if (options.maxCalls !== undefined) {
-    const upper = plan.max_calls ?? plan.min_calls;
-    if (upper > options.maxCalls) {
-      reasons.push(`plan may perform up to ${upper} calls (limit ${options.maxCalls})`);
+    if (plan.max_calls === null) {
+      reasons.push("plan call count is unbounded");
+    } else if (plan.max_calls > options.maxCalls) {
+      reasons.push(`plan may perform up to ${plan.max_calls} calls (limit ${options.maxCalls})`);
     } else if (plan.min_calls > options.maxCalls) {
       reasons.push(`plan requires at least ${plan.min_calls} calls (limit ${options.maxCalls})`);
     }
@@ -80,10 +84,11 @@ export function evaluatePlan(plan: PlanV1, options: PlanGateOptions = {}): PlanG
 
   if (options.maxFanOut !== undefined) {
     for (const call of plan.calls) {
-      const fanOut = call.max_count ?? call.min_count;
-      if (fanOut > options.maxFanOut) {
+      if (call.max_count === null) {
+        reasons.push(`tool \`${call.tool}\` fan-out is unbounded`);
+      } else if (call.max_count > options.maxFanOut) {
         reasons.push(
-          `call #${call.id} tool \`${call.tool}\` fan-out ${fanOut} exceeds limit ${options.maxFanOut}`,
+          `call #${call.id} tool \`${call.tool}\` fan-out ${call.max_count} exceeds limit ${options.maxFanOut}`,
         );
       }
     }
