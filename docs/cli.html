@@ -42,7 +42,7 @@ weave diff TRACE_A TRACE_B [--json]</pre>
 
     <h2>Output formats</h2>
     <p><code>weave check</code> and <code>weave gate</code> accept <code>--format text|json|sarif</code>. <code>--json</code> is shorthand for <code>--format json</code>. Conflicting flags such as <code>--json --format sarif</code> exit 1. <code>--sarif-out PATH</code> writes SARIF 2.1.0 to a file while keeping the selected stdout format.</p>
-    <p>SARIF documents use schema <code>https://json.schemastore.org/sarif-2.1.0.json</code>, version <code>2.1.0</code>, and stable rule IDs such as <code>weave/check/diagnostic</code> and <code>weave/gate/forbid-writes</code>. Artifact URIs are normalized relative paths, or <code>&lt;stdin&gt;</code> when reading <code>-</code>. Line/column regions are included when diagnostics provide them.</p>
+    <p>SARIF documents use schema <code>https://json.schemastore.org/sarif-2.1.0.json</code>, version <code>2.1.0</code>, and stable rule IDs such as <code>weave/check/diagnostic</code> and <code>weave/gate/forbid-writes</code>. Artifact URIs are normalized relative paths with RFC&nbsp;3986 percent-encoded segments, or <code>stdin</code> when reading <code>-</code>. Line/column regions are included when diagnostics provide them.</p>
 
     <h2>Policy gate</h2>
     <pre>weave gate FILE --policy policy.json [--tools-file PATH] [--tool ...] [--format sarif]</pre>
@@ -58,7 +58,8 @@ weave diff TRACE_A TRACE_B [--json]</pre>
     <h2>Reusable GitHub Action</h2>
     <p>Root <code>action.yml</code> is a composite action for PR/CI policy gating. Pass inputs via <code>env:</code> (quoted); pin third-party actions by full commit SHA.</p>
     <pre>- uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-- uses: AtharvRaotole/weave@v1.4.0
+# Pin to a full 40-character commit SHA (do not use a mutable tag):
+- uses: AtharvRaotole/weave@04092ead157acf5f44fd3a94cbf3ca017c23b37b
   with:
     files: scripts/*.weave
     command: gate

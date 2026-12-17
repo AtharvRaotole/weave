@@ -31,6 +31,16 @@ if [[ -z "${INPUT_FILES:-}" ]]; then
   exit 1
 fi
 
+# Fail closed: typos like "ture" / "yes" / "FALSE" must not silently allow violations.
+fail_on="${INPUT_FAIL_ON_VIOLATION:-true}"
+case "$fail_on" in
+  true|false) ;;
+  *)
+    echo "fail-on-violation must be exactly \"true\" or \"false\" (got: ${fail_on})" >&2
+    exit 1
+    ;;
+esac
+
 # Expand whitespace/newline-separated paths and globs into a file list.
 # Patterns are never eval'd; only pathname expansion is applied.
 files=()
@@ -168,6 +178,10 @@ write_output() {
 }
 
 if [[ -n "${INPUT_SARIF_FILE:-}" ]]; then
+  if [[ -d "$INPUT_SARIF_FILE" ]]; then
+    echo "sarif-file points to a directory: $INPUT_SARIF_FILE" >&2
+    exit 1
+  fi
   mkdir -p "$(dirname "$INPUT_SARIF_FILE")"
   cp "$merged" "$INPUT_SARIF_FILE"
   write_output "sarif-file" "$INPUT_SARIF_FILE"
@@ -182,7 +196,6 @@ else
 fi
 write_output "violations-count" "$violations"
 
-fail_on="${INPUT_FAIL_ON_VIOLATION:-true}"
 if [[ "$fail_on" == "true" && ( "$failed" -ne 0 || "$violations" -ne 0 ) ]]; then
   echo "Weave policy/check reported $violations violation(s)" >&2
   exit 1

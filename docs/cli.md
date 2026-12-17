@@ -95,8 +95,9 @@ include:
 
 Each result uses `level: "error"`, `message.text`, and
 `locations[0].physicalLocation.artifactLocation.uri` (a normalized relative
-path, or `"<stdin>"` when reading `-`). When a diagnostic has line/column
-spans, SARIF also emits `region.startLine` / `startColumn`.
+path, or `"stdin"` when reading `-`). Path segments are percent-encoded per
+RFC 3986 (spaces, `#`, `%`, `?`, non-ASCII, etc.). When a diagnostic has
+line/column spans, SARIF also emits `region.startLine` / `startColumn`.
 
 ## `plan.v1`
 
@@ -171,7 +172,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: AtharvRaotole/weave@v1.4.0
+      # Pin to a full 40-character commit SHA (do not use a mutable tag):
+      - uses: AtharvRaotole/weave@04092ead157acf5f44fd3a94cbf3ca017c23b37b
         id: weave
         with:
           files: scripts/*.weave
@@ -196,7 +198,7 @@ jobs:
 | `policy` | | Required for `gate` |
 | `tools-file` | | Optional tools JSON |
 | `sarif-file` | | Optional merged SARIF 2.1.0 path |
-| `fail-on-violation` | `true` | When `false`, still sets outputs but exits 0 |
+| `fail-on-violation` | `true` | Exact `true` or `false` only (typos exit 1). When `false`, still sets outputs but exits 0 |
 | `weave-bin` | | Pre-built binary; otherwise builds `weave-cli` |
 
 | Output | Meaning |

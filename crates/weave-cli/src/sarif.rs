@@ -62,11 +62,17 @@ fn region_from_diag(d: &Diagnostic) -> (Option<usize>, Option<usize>) {
 }
 
 /// Normalize a script path for SARIF `artifactLocation.uri`.
+///
+/// Paths are relative when possible, use `/` separators, and each segment is
+/// percent-encoded per RFC 3986 (unreserved `A-Za-z0-9-._~` left as-is). Stdin
+/// (`-`) becomes the URI-safe token `stdin`.
 pub fn artifact_uri(path: &str) -> String {
     if path == "-" {
-        return "<stdin>".into();
+        return "stdin".into();
     }
-    let input = Path::new(path);
+    // Treat `\` as a separator even on Unix so Windows-style paths encode cleanly.
+    let with_slashes = path.replace('\\', "/");
+    let input = Path::new(&with_slashes);
     let relative = if input.is_absolute() {
         env::current_dir()
             .ok()
@@ -75,11 +81,12 @@ pub fn artifact_uri(path: &str) -> String {
     } else {
         input.to_path_buf()
     };
-    normalize_uri_path(&relative)
+    encode_uri_path(&relative)
 }
 
-fn normalize_uri_path(path: &Path) -> String {
+fn encode_uri_path(path: &Path) -> String {
     let mut parts = Vec::new();
+    let mut absolute = false;
     for component in path.components() {
         match component {
             Component::CurDir => {}
@@ -90,21 +97,50 @@ fn normalize_uri_path(path: &Path) -> String {
                     parts.push("..".to_string());
                 }
             }
-            Component::Normal(s) => parts.push(s.to_string_lossy().into_owned()),
-            Component::RootDir | Component::Prefix(_) => {
-                // Absolute leftovers: keep a leading slash style via join below.
+            Component::Normal(s) => {
+                parts.push(percent_encode_segment(&s.to_string_lossy()));
+            }
+            Component::RootDir => {
+                absolute = true;
                 parts.clear();
-                parts.push(String::new());
+            }
+            Component::Prefix(_) => {
+                // Drop Windows prefixes (e.g. `C:`); remaining components follow.
+                absolute = false;
+                parts.clear();
             }
         }
     }
-    if parts.is_empty() {
-        path.to_string_lossy().replace('\\', "/")
-    } else if parts.len() == 1 && parts[0].is_empty() {
-        "/".into()
+    let joined = parts.join("/");
+    if absolute {
+        format!("/{joined}")
+    } else if joined.is_empty() {
+        percent_encode_segment(&path.to_string_lossy().replace('\\', "/"))
     } else {
-        parts.join("/")
+        joined
     }
+}
+
+/// Percent-encode one path segment per RFC 3986 (unreserved chars unescaped).
+fn percent_encode_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.as_bytes() {
+        match *byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(*byte as char);
+            }
+            _ => {
+                out.push('%');
+                out.push(hex(*byte >> 4));
+                out.push(hex(*byte & 0xf));
+            }
+        }
+    }
+    out
+}
+
+fn hex(nibble: u8) -> char {
+    b"0123456789ABCDEF"[nibble as usize] as char
 }
 
 pub fn render(results: &[SarifResult]) -> Result<String, String> {
@@ -169,4 +205,53 @@ pub fn write_sarif_file(path: &str, results: &[SarifResult]) -> Result<(), Strin
         }
     }
     std::fs::write(path, text).map_err(|err| format!("{path}: {err}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{artifact_uri, percent_encode_segment};
+
+    #[test]
+    fn stdin_is_uri_safe_token() {
+        assert_eq!(artifact_uri("-"), "stdin");
+        assert!(!artifact_uri("-").contains('<') && !artifact_uri("-").contains('>'));
+    }
+
+    #[test]
+    fn encodes_spaces_hash_percent_question_and_unicode() {
+        assert_eq!(
+            artifact_uri("scripts/my script.weave"),
+            "scripts/my%20script.weave"
+        );
+        assert_eq!(artifact_uri("a#b.weave"), "a%23b.weave");
+        assert_eq!(artifact_uri("a%20b.weave"), "a%2520b.weave");
+        assert_eq!(artifact_uri("a?b.weave"), "a%3Fb.weave");
+        assert_eq!(artifact_uri("café.weave"), "caf%C3%A9.weave");
+    }
+
+    #[test]
+    fn normalizes_backslashes_to_encoded_segments() {
+        assert_eq!(artifact_uri("dir\\file.weave"), "dir/file.weave");
+        assert_eq!(
+            artifact_uri("dir\\my file.weave"),
+            "dir/my%20file.weave"
+        );
+    }
+
+    #[test]
+    fn leaves_unreserved_chars_alone() {
+        assert_eq!(
+            percent_encode_segment("AZaz09-._~"),
+            "AZaz09-._~"
+        );
+        assert_eq!(artifact_uri("ok-file_1.weave"), "ok-file_1.weave");
+    }
+
+    #[test]
+    fn nested_relative_paths_encode_each_segment() {
+        assert_eq!(
+            artifact_uri("a b/c#d/%e.weave"),
+            "a%20b/c%23d/%25e.weave"
+        );
+    }
 }

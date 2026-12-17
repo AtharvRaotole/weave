@@ -989,6 +989,48 @@ fn check_sarif_stdin_uri() {
     assert_eq!(
         doc["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]
             ["uri"],
-        "<stdin>"
+        "stdin"
     );
+}
+
+#[test]
+fn check_sarif_uri_encodes_special_filenames() {
+    let dir = temp_dir();
+    let cases = [
+        ("my script.weave", "my%20script.weave"),
+        ("hash#tag.weave", "hash%23tag.weave"),
+        ("pct%20done.weave", "pct%2520done.weave"),
+        ("query?.weave", "query%3F.weave"),
+        ("café.weave", "caf%C3%A9.weave"),
+    ];
+    for (name, expected_uri) in cases {
+        let script = dir.join(name);
+        fs::write(&script, "temp = missing(\"x\")\n").unwrap();
+        let (code, stdout, stderr) = weave(&[
+            "check",
+            script.to_str().unwrap(),
+            "--format",
+            "sarif",
+            "--tool",
+            "name=weather,effect=read,arity=1",
+        ]);
+        assert_eq!(code, 1, "{name}: {stderr}");
+        let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_sarif_structure(&doc);
+        let uri = doc["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+            ["artifactLocation"]["uri"]
+            .as_str()
+            .unwrap();
+        assert!(
+            uri == expected_uri || uri.ends_with(expected_uri),
+            "{name}: uri={uri}, expected ends with {expected_uri}"
+        );
+        assert!(!uri.contains(' '), "{uri}");
+        assert!(!uri.contains('#'), "{uri}");
+        assert!(!uri.contains('?'), "{uri}");
+        assert!(!uri.contains('<'), "{uri}");
+        assert!(!uri.contains('>'), "{uri}");
+        assert!(!uri.contains('\\'), "{uri}");
+    }
+    let _ = fs::remove_dir_all(&dir);
 }

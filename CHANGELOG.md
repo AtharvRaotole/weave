@@ -5,12 +5,15 @@
 - `weave-cli` `check` / `gate` emit [SARIF 2.1.0](docs/cli.md#output-formats-check--gate)
   via `--format sarif` (and optional `--sarif-out PATH`). `--json` remains shorthand
   for `--format json`; conflicting or unknown formats exit 1. Policy denials keep
-  exit code 2 while still writing uploadable SARIF to stdout.
+  exit code 2 while still writing uploadable SARIF to stdout. Artifact URIs
+  percent-encode path segments (RFC 3986); stdin is reported as `stdin`.
 - Reusable composite GitHub Action at root [`action.yml`](action.yml) for PR/CI
   policy gating (`files`, `command`, `policy`, `tools-file`, `sarif-file`,
   `fail-on-violation`, `weave-bin`) with env-quoted inputs and SHA-pinned
-  toolchain. Docs in [`docs/cli.md`](docs/cli.md) / [`docs/cli.html`](docs/cli.html)
-  cover `gate`, `diff`, `--tools-file`, stdin `-`, and SARIF.
+  toolchain. `fail-on-violation` accepts only exact `true`/`false` (typos exit 1);
+  `sarif-file` rejects directories. Docs in [`docs/cli.md`](docs/cli.md) /
+  [`docs/cli.html`](docs/cli.html) cover `gate`, `diff`, `--tools-file`, stdin `-`,
+  and SARIF.
 
 - Upgrade `weave-cli` into a standalone Rust CI/CD pre-execution governance CLI
   (no Python or Node runtime required): `--tools-file` + stdin (`-`, 4 MiB cap),
