@@ -1,6 +1,7 @@
 //! MCP server for Weave. Default transport is stdio (newline-delimited
 //! JSON-RPC, plus Content-Length framing for older clients). Pass `--http`
-//! to serve the MCP Streamable HTTP transport instead.
+//! to serve the MCP Streamable HTTP transport instead. Pass `--probe <URL>`
+//! for a one-shot authenticated HTTP GET (Kubernetes exec probes).
 
 use std::io;
 use std::net::SocketAddr;
@@ -15,10 +16,13 @@ fn main() {
 }
 
 fn serve() -> Result<(), String> {
-    let (config, mode) = config_from_args()?;
-    match mode {
-        Mode::Stdio => serve_stdio(config),
-        Mode::Http(opts) => {
+    match config_from_args()? {
+        Mode::Probe { url, bearer_token } => {
+            weave_mcp::run_probe(&url, bearer_token.as_deref())?;
+            Ok(())
+        }
+        Mode::Stdio(config) => serve_stdio(config),
+        Mode::Http { config, opts } => {
             let server = weave_mcp::http::serve(config, opts)?;
             eprintln!(
                 "weave-mcp: streamable HTTP on http://{}/mcp (healthz http://{}/healthz, readyz http://{}/readyz)",
@@ -106,11 +110,18 @@ fn serve_stdio(config: weave_mcp::ServerConfig) -> Result<(), String> {
 }
 
 enum Mode {
-    Stdio,
-    Http(weave_mcp::http::HttpOptions),
+    Probe {
+        url: String,
+        bearer_token: Option<String>,
+    },
+    Stdio(weave_mcp::ServerConfig),
+    Http {
+        config: weave_mcp::ServerConfig,
+        opts: weave_mcp::http::HttpOptions,
+    },
 }
 
-fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
+fn config_from_args() -> Result<Mode, String> {
     let mut args = std::env::args().skip(1);
     let mut path = None;
     let mut policy_path = None;
@@ -120,12 +131,16 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
     let mut receipt_max_ttl_secs = None::<u64>;
     let mut receipt_ledger_path = None::<String>;
     let mut http_bind = None::<String>;
+    let mut probe_url = None::<String>;
     let mut bearer_token = std::env::var("WEAVE_MCP_TOKEN").ok().filter(|s| !s.is_empty());
+    let mut auth_token_env_set = false;
+    let mut bearer_token_flag_set = false;
     let mut max_body_bytes = weave_mcp::http::DEFAULT_MAX_BODY_BYTES;
     let mut allow_unauthenticated_non_loopback = false;
     let mut allowed_origins = Vec::new();
     let mut metrics_enabled = false;
     let mut shutdown_grace_secs = weave_mcp::http::DEFAULT_SHUTDOWN_GRACE_SECS;
+    let mut shutdown_grace_set = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--config" => {
@@ -163,8 +178,12 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
             "--http" => {
                 http_bind = Some(args.next().ok_or("--http needs a bind address like 127.0.0.1:8080")?);
             }
+            "--probe" => {
+                probe_url = Some(args.next().ok_or("--probe needs an http:// URL")?);
+            }
             "--bearer-token" => {
                 bearer_token = Some(args.next().ok_or("--bearer-token needs a token")?);
+                bearer_token_flag_set = true;
             }
             "--auth-token-env" => {
                 let var = args.next().ok_or("--auth-token-env needs a VAR name")?;
@@ -175,6 +194,7 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
                     return Err(format!("--auth-token-env `{var}` is empty"));
                 }
                 bearer_token = Some(value);
+                auth_token_env_set = true;
             }
             "--max-body-bytes" => {
                 let raw = args.next().ok_or("--max-body-bytes needs an integer")?;
@@ -195,13 +215,17 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
                 let raw = args
                     .next()
                     .ok_or("--shutdown-grace-secs needs a positive integer")?;
-                let secs: u64 = raw
-                    .parse()
-                    .map_err(|_| format!("bad --shutdown-grace-secs `{raw}`"))?;
-                if secs < 1 {
-                    return Err("--shutdown-grace-secs must be >= 1".into());
+                let secs: u64 = raw.parse().map_err(|_| {
+                    format!("bad --shutdown-grace-secs `{raw}`")
+                })?;
+                let max = weave_mcp::http::MAX_SHUTDOWN_GRACE_SECS;
+                if !(1..=max).contains(&secs) {
+                    return Err(format!(
+                        "--shutdown-grace-secs must be between 1 and {max}"
+                    ));
                 }
                 shutdown_grace_secs = secs;
+                shutdown_grace_set = true;
             }
             "-V" | "--version" => {
                 println!("weave-mcp {}", env!("CARGO_PKG_VERSION"));
@@ -214,9 +238,55 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
+
+    if let Some(url) = probe_url {
+        // Probe mode is mutually exclusive with server configuration.
+        let incompatible = [
+            ("--http", http_bind.is_some()),
+            ("--config", path.is_some()),
+            ("--policy", policy_path.is_some()),
+            ("--audit-log", audit_log_path.is_some()),
+            ("--metrics", metrics_enabled),
+            ("--receipt-ledger", receipt_ledger_path.is_some()),
+            ("--approval-secret-env", approval_secret_env.is_some()),
+            ("--audit-fail-closed", audit_fail_closed),
+            ("--receipt-max-ttl-secs", receipt_max_ttl_secs.is_some()),
+            ("--shutdown-grace-secs", shutdown_grace_set),
+            ("--max-body-bytes", max_body_bytes != weave_mcp::http::DEFAULT_MAX_BODY_BYTES),
+            ("--allowed-origin", !allowed_origins.is_empty()),
+            (
+                "--allow-unauthenticated-non-loopback",
+                allow_unauthenticated_non_loopback,
+            ),
+            ("--bearer-token", bearer_token_flag_set),
+        ];
+        for (flag, set) in incompatible {
+            if set {
+                return Err(format!("{flag} is incompatible with --probe"));
+            }
+        }
+        // Validate URL early (fail closed before any network I/O side effects).
+        weave_mcp::parse_probe_url(&url)?;
+        // Only send Authorization when --auth-token-env provided the token so
+        // secrets stay out of argv (never logged either).
+        let token = if auth_token_env_set {
+            bearer_token
+        } else {
+            None
+        };
+        return Ok(Mode::Probe {
+            url,
+            bearer_token: token,
+        });
+    }
+
     if metrics_enabled && http_bind.is_none() {
         return Err("--metrics requires --http (stdio has no HTTP /metrics endpoint)".into());
     }
+    if shutdown_grace_set && http_bind.is_none() {
+        return Err("--shutdown-grace-secs requires --http".into());
+    }
+
     let mut config = match path {
         Some(path) => weave_mcp::ServerConfig::load(std::path::Path::new(&path))?,
         None => weave_mcp::ServerConfig::default(),
@@ -264,25 +334,27 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
     if metrics_enabled {
         config = config.with_metrics(Arc::new(weave_mcp::Metrics::new()));
     }
-    let mode = match http_bind {
-        None => Mode::Stdio,
+    match http_bind {
+        None => Ok(Mode::Stdio(config)),
         Some(bind) => {
             let bind: SocketAddr = bind
                 .parse()
                 .map_err(|err| format!("bad --http bind `{bind}`: {err}"))?;
-            Mode::Http(weave_mcp::http::HttpOptions {
-                bind,
-                bearer_token,
-                max_body_bytes,
-                allow_unauthenticated_non_loopback,
-                allowed_origins,
-                request_timeout: weave_mcp::http::REQUEST_DEADLINE,
-                metrics_enabled,
-                shutdown_grace_secs,
+            Ok(Mode::Http {
+                config,
+                opts: weave_mcp::http::HttpOptions {
+                    bind,
+                    bearer_token,
+                    max_body_bytes,
+                    allow_unauthenticated_non_loopback,
+                    allowed_origins,
+                    request_timeout: weave_mcp::http::REQUEST_DEADLINE,
+                    metrics_enabled,
+                    shutdown_grace_secs,
+                },
             })
         }
-    };
-    Ok((config, mode))
+    }
 }
 
 /// Process-wide shutdown latch set by SIGTERM/SIGINT (async-signal-safe).
@@ -342,7 +414,8 @@ fn print_help() {
          \x20         [--http BIND] [--bearer-token TOKEN] [--auth-token-env VAR]\n\
          \x20         [--max-body-bytes N] [--allowed-origin ORIGIN]...\n\
          \x20         [--allow-unauthenticated-non-loopback]\n\
-         \x20         [--metrics] [--shutdown-grace-secs SECS] [--version]\n\
+         \x20         [--metrics] [--shutdown-grace-secs SECS]\n\
+         \x20         [--probe URL] [--version]\n\
          \n\
          Default transport: stdio MCP.\n\
          --policy PATH Fail-closed server policy for weave_run / weave_gate.\n\
@@ -369,8 +442,13 @@ fn print_help() {
                        optional GET /metrics with --metrics; GET /mcp -> 405.\n\
          --metrics     Expose Prometheus GET /metrics (requires --http).\n\
          --shutdown-grace-secs SECS\n\
-                       Wait up to SECS (>= 1, default 10) for in-flight HTTP\n\
-                       requests after SIGTERM/SIGINT before exiting 0.\n\
+                       Wait up to SECS (1..=86400, default 10) for in-flight HTTP\n\
+                       requests after SIGTERM/SIGINT before exiting 0. Requires\n\
+                       --http.\n\
+         --probe URL   One-shot HTTP/1.1 GET against URL (http://host:port/path).\n\
+                       Exit 0 iff status is 200. Optional --auth-token-env VAR\n\
+                       sends Authorization: Bearer (token never logged). Incompatible\n\
+                       with server flags (--http, --config, --policy, ...).\n\
          Auth:         --bearer-token, --auth-token-env VAR, or WEAVE_MCP_TOKEN.\n\
                        Non-loopback binds require a token unless\n\
                        --allow-unauthenticated-non-loopback.\n\

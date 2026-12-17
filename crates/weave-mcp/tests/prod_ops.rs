@@ -429,10 +429,13 @@ fn sigterm_drains_inflight_and_exits_zero() {
         .spawn()
         .unwrap();
 
-    // Parse the bound address from startup stderr.
+    // Parse the bound address from startup stderr. Reads may split mid-URL
+    // (`http://` before `127.0.0.1:port`), so wait until SocketAddr parses.
     let mut stderr = child.stderr.take().expect("stderr piped");
     let addr = {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(5))
+            .expect("deadline");
         let mut buf = Vec::new();
         let mut chunk = [0u8; 256];
         loop {
@@ -452,7 +455,10 @@ fn sigterm_drains_inflight_and_exits_zero() {
                     if let Some(start) = text.find("http://") {
                         let rest = &text[start + "http://".len()..];
                         let end = rest.find([' ', '/', '\n']).unwrap_or(rest.len());
-                        break rest[..end].trim().to_string();
+                        let candidate = rest[..end].trim();
+                        if candidate.parse::<std::net::SocketAddr>().is_ok() {
+                            break candidate.to_string();
+                        }
                     }
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -535,6 +541,7 @@ fn receipt_ledger_inode_swap_fails_closed_with_zero_upstream() {
     let dir = tmp_dir("inode-swap");
     let ledger_path = dir.join("ledger.jsonl");
     let ledger = Arc::new(ReceiptLedger::open(&ledger_path).unwrap());
+    let metrics = Arc::new(Metrics::new());
 
     let source = "x = close(\"T-1\")\n";
     let digest = live_plan_hash(source);
@@ -559,7 +566,8 @@ fn receipt_ledger_inode_swap_fails_closed_with_zero_upstream() {
             parse_policy(r#"{ "require_approval_for_effects": ["irreversible"] }"#).unwrap(),
         )
         .with_approval_secret(HMAC_SECRET.as_bytes().to_vec())
-        .with_receipt_ledger(ledger);
+        .with_receipt_ledger(ledger)
+        .with_metrics(metrics.clone());
 
     // Consume receipt 1 successfully with a fast tool (no delay).
     let fast_tools = json!([{
@@ -610,6 +618,17 @@ fn receipt_ledger_inode_swap_fails_closed_with_zero_upstream() {
     assert!(
         started.elapsed() < Duration::from_secs(5),
         "must not invoke slow upstream after ledger swap"
+    );
+
+    let text = metrics.render();
+    assert!(
+        metric_value(&text, "weave_mcp_approvals_total", "outcome", "error") >= 1,
+        "ledger-swap must increment outcome=error: {text}"
+    );
+    assert_eq!(
+        metric_value(&text, "weave_mcp_approvals_total", "outcome", "replayed"),
+        0,
+        "ledger-swap must not increment outcome=replayed: {text}"
     );
     let _ = fs::remove_dir_all(dir);
 }

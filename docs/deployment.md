@@ -85,7 +85,9 @@ metadata:
   name: weave-mcp
   namespace: weave
 spec:
-  replicas: 2
+  # ReadWriteOnce PVC below: keep replicas at 1. For multi-replica, use a
+  # ReadWriteMany volume (or per-replica PVCs) for --audit-log / --receipt-ledger.
+  replicas: 1
   selector:
     matchLabels:
       app: weave-mcp
@@ -147,21 +149,26 @@ spec:
             capabilities:
               drop: ["ALL"]
           # Bearer auth applies to every path (including probes). Kubernetes
-          # httpGet headers cannot expand Secret env vars, so use exec+curl.
+          # httpGet headers cannot expand Secret env vars, so use the built-in
+          # `weave-mcp --probe` (no curl/wget; token stays in env, not argv).
           livenessProbe:
             exec:
               command:
-                - /bin/sh
-                - -c
-                - 'curl -fsS -H "Authorization: Bearer $WEAVE_MCP_TOKEN" http://127.0.0.1:8080/healthz | grep -q ''"status":"ok"'''
+                - /usr/local/bin/weave-mcp
+                - --probe
+                - http://127.0.0.1:8080/healthz
+                - --auth-token-env
+                - WEAVE_MCP_TOKEN
             initialDelaySeconds: 5
             periodSeconds: 10
           readinessProbe:
             exec:
               command:
-                - /bin/sh
-                - -c
-                - 'curl -fsS -H "Authorization: Bearer $WEAVE_MCP_TOKEN" http://127.0.0.1:8080/readyz | grep -q ''"status":"ready"'''
+                - /usr/local/bin/weave-mcp
+                - --probe
+                - http://127.0.0.1:8080/readyz
+                - --auth-token-env
+                - WEAVE_MCP_TOKEN
             initialDelaySeconds: 3
             periodSeconds: 5
           resources:
@@ -197,12 +204,16 @@ Notes:
 
 - `terminationGracePeriodSeconds` should exceed `--shutdown-grace-secs` so the
   process can drain in-flight `/mcp` work after `SIGTERM` (Kubernetes sends
-  SIGTERM, then SIGKILL when the grace period elapses).
+  SIGTERM, then SIGKILL when the grace period elapses). `--shutdown-grace-secs`
+  is capped to `1..=86400` and requires `--http`.
 - `/healthz` is liveness (always `200` while the process is up). `/readyz`
   returns `503 {"status":"draining"}` once shutdown is signaled.
-- The sample image is `debian:bookworm-slim` without `curl`. Either install
-  `curl` in a derived image for exec probes, or use a mesh/sidecar that
-  presents the Bearer token for `httpGet` probes.
+- Exec probes use `weave-mcp --probe http://127.0.0.1:8080/... --auth-token-env
+  WEAVE_MCP_TOKEN` so the slim image works without `curl`/`wget` and without
+  putting the bearer token on process `argv`.
+- The sample PVC is `ReadWriteOnce` with `replicas: 1`. Multi-replica
+  deployments need a `ReadWriteMany` volume (or per-replica PVCs) for shared
+  `--audit-log` / `--receipt-ledger` paths.
 
 ## Prometheus scrape
 
@@ -227,7 +238,7 @@ Exposed series (low cardinality only):
 | --- | --- | --- |
 | `weave_mcp_http_requests_total` | counter | `status="2xx\|4xx\|5xx"` |
 | `weave_mcp_policy_decisions_total` | counter | `decision="allowed\|denied\|error"` |
-| `weave_mcp_approvals_total` | counter | `outcome="accepted\|rejected\|replayed"` |
+| `weave_mcp_approvals_total` | counter | `outcome="accepted\|rejected\|replayed\|error"` |
 | `weave_mcp_audit_write_errors_total` | counter | — |
 | `weave_mcp_inflight_requests` | gauge | — |
 

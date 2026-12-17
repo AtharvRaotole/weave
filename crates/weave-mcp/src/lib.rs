@@ -25,11 +25,13 @@ pub mod framing;
 pub mod http;
 pub mod ledger;
 pub mod metrics;
+pub mod probe;
 pub mod schema;
 pub mod upstream;
 pub use audit::{AuditDecision, AuditEvent, AuditLog, RequestMeta, Transport};
 pub use ledger::ReceiptLedger;
 pub use metrics::{ApprovalOutcome, Metrics, PolicyDecisionMetric};
+pub use probe::{parse_probe_url, run_probe, ProbeTarget, PROBE_TIMEOUT};
 pub use schema::{plan_json_from_tool_text, plan_output_schema, validate_plan_json, PLAN_SCHEMA_URI};
 pub use upstream::{Upstream, UpstreamConfig};
 
@@ -777,6 +779,12 @@ fn record_approval(config: &ServerConfig, outcome: ApprovalOutcome) {
     }
 }
 
+/// True when a ledger `consume`/`is_consumed` error is a clean single-use replay
+/// denial (already consumed). Integrity / I/O failures are not replays.
+fn is_receipt_replay_error(err: &str) -> bool {
+    err == "approval receipt has already been used"
+}
+
 fn sanitize_audit_error(err: &str) -> String {
     // Keep structural IO context; never forward raw caller-controlled blobs.
     let lower = err.to_ascii_lowercase();
@@ -977,19 +985,27 @@ fn weave_gate_parts(
     )?;
     // Read-only ledger check: never consume on weave_gate. An unused valid
     // receipt stays allowed so gate() -> run() still works once; an already
-    // consumed receipt is denied honestly.
+    // consumed receipt is denied honestly. Ledger I/O / integrity failures
+    // record outcome=error (not replayed) and fail closed.
     let mut replayed = false;
     if result.allowed && result.receipt_verified {
         if let (Some(ledger), Some(receipt)) = (&config.receipt_ledger, receipt.as_ref()) {
             if let Some(signature) = receipt.signature.as_deref() {
-                if ledger.is_consumed(signature)? {
-                    result.allowed = false;
-                    result.approved_by = None;
-                    result.violations.push(Violation {
-                        rule_id: RULE_GATE_REQUIRE_APPROVAL,
-                        message: "approval receipt has already been used".into(),
-                    });
-                    replayed = true;
+                match ledger.is_consumed(signature) {
+                    Ok(true) => {
+                        result.allowed = false;
+                        result.approved_by = None;
+                        result.violations.push(Violation {
+                            rule_id: RULE_GATE_REQUIRE_APPROVAL,
+                            message: "approval receipt has already been used".into(),
+                        });
+                        replayed = true;
+                    }
+                    Ok(false) => {}
+                    Err(err) => {
+                        record_approval(config, ApprovalOutcome::Error);
+                        return Err(err);
+                    }
                 }
             }
         }
@@ -1209,7 +1225,12 @@ fn weave_run_result(
                     return Err("approval receipt is missing a signature".into());
                 };
                 if let Err(err) = ledger.consume(signature) {
-                    record_approval(config, ApprovalOutcome::Replayed);
+                    let outcome = if is_receipt_replay_error(&err) {
+                        ApprovalOutcome::Replayed
+                    } else {
+                        ApprovalOutcome::Error
+                    };
+                    record_approval(config, outcome);
                     write_audit(
                         config,
                         meta,

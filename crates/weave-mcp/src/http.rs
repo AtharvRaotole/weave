@@ -32,6 +32,8 @@ use crate::{
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Default graceful shutdown wait for in-flight HTTP requests.
 pub const DEFAULT_SHUTDOWN_GRACE_SECS: u64 = 10;
+/// Maximum `--shutdown-grace-secs` (24 hours).
+pub const MAX_SHUTDOWN_GRACE_SECS: u64 = 86_400;
 /// Cap for the request line and each individual header line.
 pub const MAX_LINE_BYTES: usize = 8 * 1024;
 /// Cap for the sum of all header bytes (including CRLFs).
@@ -57,7 +59,7 @@ pub struct HttpOptions {
     pub request_timeout: Duration,
     /// Expose `GET /metrics` in Prometheus text format.
     pub metrics_enabled: bool,
-    /// Seconds to wait for in-flight requests after SIGTERM/SIGINT (`>= 1`).
+    /// Seconds to wait for in-flight requests after SIGTERM/SIGINT (`1..=86400`).
     pub shutdown_grace_secs: u64,
 }
 
@@ -69,8 +71,10 @@ impl HttpOptions {
         if self.request_timeout.is_zero() {
             return Err("request_timeout must be > 0".into());
         }
-        if self.shutdown_grace_secs < 1 {
-            return Err("--shutdown-grace-secs must be >= 1".into());
+        if !(1..=MAX_SHUTDOWN_GRACE_SECS).contains(&self.shutdown_grace_secs) {
+            return Err(format!(
+                "--shutdown-grace-secs must be between 1 and {MAX_SHUTDOWN_GRACE_SECS}"
+            ));
         }
         if !is_loopback(&self.bind)
             && self.bearer_token.is_none()
@@ -192,7 +196,13 @@ struct State {
 }
 
 fn wait_for_drain(state: &State, grace: Duration) {
-    let deadline = Instant::now() + grace;
+    let Some(deadline) = Instant::now().checked_add(grace) else {
+        // Pathological overflow: drain without a wall-clock deadline.
+        while state.active_connections.load(Ordering::SeqCst) > 0 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        return;
+    };
     while state.active_connections.load(Ordering::SeqCst) > 0 {
         if Instant::now() >= deadline {
             break;
@@ -252,7 +262,7 @@ fn accept_loop(listener: TcpListener, state: Arc<State>) -> Result<(), String> {
     loop {
         if state.shutdown.load(Ordering::SeqCst) {
             let started = *drain_started.get_or_insert_with(Instant::now);
-            let deadline = started + grace;
+            let deadline = started.checked_add(grace).unwrap_or(started);
             let now = Instant::now();
             let idle = state.active_connections.load(Ordering::SeqCst) == 0;
             // Keep accepting briefly while idle so /readyz can observe `draining`,
@@ -1316,8 +1326,8 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_grace_secs_must_be_at_least_one() {
-        let opts = HttpOptions {
+    fn shutdown_grace_secs_must_be_in_range() {
+        let base = HttpOptions {
             bind: "127.0.0.1:0".parse().unwrap(),
             bearer_token: None,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
@@ -1327,7 +1337,17 @@ mod tests {
             metrics_enabled: false,
             shutdown_grace_secs: 0,
         };
-        assert!(opts.validate().unwrap_err().contains("shutdown-grace-secs"));
+        assert!(base.validate().unwrap_err().contains("shutdown-grace-secs"));
+        let too_large = HttpOptions {
+            shutdown_grace_secs: MAX_SHUTDOWN_GRACE_SECS + 1,
+            ..base.clone()
+        };
+        assert!(too_large.validate().unwrap_err().contains("shutdown-grace-secs"));
+        let ok = HttpOptions {
+            shutdown_grace_secs: MAX_SHUTDOWN_GRACE_SECS,
+            ..base
+        };
+        assert!(ok.validate().is_ok());
     }
 
     #[test]

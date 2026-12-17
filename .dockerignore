@@ -28,3 +28,9 @@ sdk/typescript/dist
 .tmp
 coverage
 .cursor
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
