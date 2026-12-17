@@ -1,0 +1,248 @@
+//! Fail-closed regular-file opens for adversarial paths (FIFO / device / dir).
+//!
+//! Opening a FIFO with a blocking `open(2)` hangs until a peer appears. A
+//! TOCTOU swap between `metadata` and `File::open` can therefore hang the CLI
+//! forever. On Unix we open with `O_NONBLOCK`, then `fstat` the resulting fd and
+//! require a regular file — never trusting the path's pre-open metadata alone.
+
+use std::fs::File;
+use std::path::Path;
+
+/// Why [`open_regular_file`] rejected a path. Callers map these to UX messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegularFileError {
+    Unreadable,
+    Directory,
+    NotRegular,
+}
+
+/// Open `path` for reading and verify the opened file descriptor is a regular
+/// file (not a FIFO, socket, device, or directory).
+///
+/// On Unix, uses `O_NONBLOCK` so a FIFO/`AF_UNIX` socket cannot block in
+/// `open(2)`. On non-Unix platforms, uses `File::open` then `metadata()`.
+pub fn open_regular_file(path: &Path) -> Result<File, RegularFileError> {
+    #[cfg(unix)]
+    {
+        open_regular_file_unix(path)
+    }
+    #[cfg(not(unix))]
+    {
+        open_regular_file_fallback(path)
+    }
+}
+
+#[cfg(unix)]
+fn open_regular_file_unix(path: &Path) -> Result<File, RegularFileError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(o_nonblock())
+        .open(path)
+        .map_err(|_| RegularFileError::Unreadable)?;
+    let meta = file
+        .metadata()
+        .map_err(|_| RegularFileError::Unreadable)?;
+    if meta.is_dir() {
+        return Err(RegularFileError::Directory);
+    }
+    if !meta.is_file() {
+        return Err(RegularFileError::NotRegular);
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn open_regular_file_fallback(path: &Path) -> Result<File, RegularFileError> {
+    let file = File::open(path).map_err(|_| RegularFileError::Unreadable)?;
+    let meta = file
+        .metadata()
+        .map_err(|_| RegularFileError::Unreadable)?;
+    if meta.is_dir() {
+        return Err(RegularFileError::Directory);
+    }
+    if !meta.is_file() {
+        return Err(RegularFileError::NotRegular);
+    }
+    Ok(file)
+}
+
+/// `O_NONBLOCK` without depending on the `libc` crate.
+#[cfg(unix)]
+const fn o_nonblock() -> i32 {
+    // BSD / macOS / iOS family.
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+    ))]
+    {
+        0x0004
+    }
+    // Linux / Android: asm-generic value on common arches; arch-specific
+    // overrides for the few ABIs that diverge.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "fuchsia"))]
+    {
+        // asm-generic `O_NONBLOCK` on common arches; mips/sparc diverge.
+        #[cfg(any(
+            target_arch = "mips",
+            target_arch = "mips32r6",
+            target_arch = "mips64",
+            target_arch = "mips64r6",
+        ))]
+        {
+            0x80
+        }
+        #[cfg(any(target_arch = "sparc", target_arch = "sparc64"))]
+        {
+            0x4000
+        }
+        #[cfg(not(any(
+            target_arch = "mips",
+            target_arch = "mips32r6",
+            target_arch = "mips64",
+            target_arch = "mips64r6",
+            target_arch = "sparc",
+            target_arch = "sparc64",
+        )))]
+        {
+            0x0800 // 0o4000
+        }
+    }
+    // Other Unix: prefer the BSD value (illumos/solaris historically differ;
+    // wrong flag degrades to a blocking open — still gated by post-open fstat).
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "fuchsia",
+    )))]
+    {
+        0x0004
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "weave-cli-fsutil-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    #[test]
+    fn opens_regular_file() {
+        let path = temp_path("ok.txt");
+        fs::write(&path, b"hello").unwrap();
+        let mut file = open_regular_file(&path).unwrap();
+        let mut buf = String::new();
+        std::io::Read::read_to_string(&mut file, &mut buf).unwrap();
+        assert_eq!(buf, "hello");
+    }
+
+    #[test]
+    fn rejects_directory() {
+        let path = temp_path("dir-marker");
+        let parent = path.parent().unwrap().to_path_buf();
+        assert_eq!(
+            open_regular_file(&parent).unwrap_err(),
+            RegularFileError::Directory
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_fifo_without_hanging() {
+        let path = temp_path("pipe.fifo");
+        mkfifo(&path);
+        let started = Instant::now();
+        let err = open_regular_file(&path).unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "FIFO open hung: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            matches!(
+                err,
+                RegularFileError::NotRegular | RegularFileError::Unreadable
+            ),
+            "{err:?}"
+        );
+        let _ = fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rapid_regular_fifo_swap_never_hangs() {
+        let path = temp_path("swap.target");
+        let stop = Arc::new(AtomicBool::new(false));
+        let path_swap = path.clone();
+        let stop_swap = Arc::clone(&stop);
+        let swapper = std::thread::spawn(move || {
+            let mut make_fifo = false;
+            while !stop_swap.load(Ordering::SeqCst) {
+                let _ = fs::remove_file(&path_swap);
+                if make_fifo {
+                    mkfifo(&path_swap);
+                } else {
+                    let mut f = fs::File::create(&path_swap).unwrap();
+                    let _ = f.write_all(b"x");
+                }
+                make_fifo = !make_fifo;
+                std::thread::yield_now();
+            }
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut attempts = 0usize;
+        while Instant::now() < deadline {
+            let started = Instant::now();
+            let _ = open_regular_file(&path);
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "open hung under swap after {attempts} attempts"
+            );
+            attempts += 1;
+        }
+        stop.store(true, Ordering::SeqCst);
+        swapper.join().unwrap();
+        let _ = fs::remove_file(&path);
+        assert!(attempts > 10, "expected many open attempts, got {attempts}");
+    }
+
+    #[cfg(unix)]
+    fn mkfifo(path: &Path) {
+        use std::ffi::CString;
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        unsafe extern "C" {
+            fn mkfifo(path: *const i8, mode: u32) -> i32;
+        }
+        let rc = unsafe { mkfifo(c_path.as_ptr(), 0o644) };
+        assert_eq!(rc, 0, "mkfifo failed for {}", path.display());
+    }
+}

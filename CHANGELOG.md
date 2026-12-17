@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- Adversarial hardening for `weave audit` / gate receipts (no new runtime deps):
+  - Unix `O_NONBLOCK` + post-open `fstat` regular-file open helper closes
+    FIFO/symlink TOCTOU hang races in `weave audit` and
+    `weave gate --approval-receipt`.
+  - `weave audit` requires strict RFC 3339 `ts` (via `weave::governance`) and
+    escapes control/ANSI characters in `--format text` output.
+  - Python `ApprovalReceipt.verify` catches `max_ttl_secs` overflow
+    (`False`, never raises) and parses `expires_at`/`now` with strict RFC 3339
+    parity to Rust/TypeScript.
+  - `tests/python/test_isolation.py` uses the standard `tmp_path` fixture.
+
 - Cross-language receipt verification parity + `weave audit` CLI (no new
   runtime deps — `Cargo.toml` / `Cargo.lock` and TypeScript `dependencies`
   unchanged):

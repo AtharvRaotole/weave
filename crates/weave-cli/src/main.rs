@@ -5,6 +5,7 @@
 
 mod audit;
 mod diff;
+mod fsutil;
 mod gate;
 mod sarif;
 mod source;
@@ -554,25 +555,19 @@ fn load_approval_secret(var: &str) -> Result<Vec<u8>, String> {
 fn load_approval_receipt(path: &str) -> Result<gate::ApprovalReceipt, String> {
     use std::io::Read;
 
-    // Pre-open metadata check: opening a FIFO blocks in open(2) waiting for a
-    // writer, so we must reject non-regular files before File::open.
-    let meta = fs::metadata(path).map_err(|_| "approval receipt file is unreadable".to_string())?;
-    if !meta.is_file() {
-        return Err(if meta.is_dir() {
-            "approval receipt path is a directory".into()
-        } else {
-            "approval receipt path is not a regular file".into()
-        });
-    }
-
-    let file = fs::File::open(path).map_err(|_| "approval receipt file is unreadable".to_string())?;
-    // Defense-in-depth: re-check after open (path could have been swapped).
-    let opened = file
-        .metadata()
-        .map_err(|_| "approval receipt file is unreadable".to_string())?;
-    if !opened.is_file() {
-        return Err("approval receipt path is not a regular file".into());
-    }
+    // Open with O_NONBLOCK on Unix and fstat the fd so a FIFO/symlink TOCTOU
+    // swap cannot hang open(2). See `fsutil::open_regular_file`.
+    let file = fsutil::open_regular_file(Path::new(path)).map_err(|err| match err {
+        fsutil::RegularFileError::Directory => {
+            "approval receipt path is a directory".to_string()
+        }
+        fsutil::RegularFileError::NotRegular => {
+            "approval receipt path is not a regular file".to_string()
+        }
+        fsutil::RegularFileError::Unreadable => {
+            "approval receipt file is unreadable".to_string()
+        }
+    })?;
     // Bound the read so special/huge files cannot hang `weave gate`.
     let mut limited = file.take(MAX_RECEIPT_BYTES + 1);
     let mut bytes = Vec::new();
