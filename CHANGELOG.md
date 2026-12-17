@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Upgrade `weave-cli` into a zero-runtime-dependency CI/CD pre-execution
+  governance CLI: `--tools-file` + stdin (`-`, 4 MiB cap), `plan --json` as
+  exact `plan.v1`, new `gate` (fail-closed on unbounded bounds) and `diff`
+  (trace compare) subcommands with exit codes 0/1/2, and [docs/cli.md](docs/cli.md).
 - Add a zero-runtime-dependency TypeScript SDK at [`sdk/typescript`](sdk/typescript)
   (`@weave-lang/sdk`) for `weave-mcp --http` (MCP Streamable HTTP 2025-06-18):
   typed `WeaveClient`, `PlanV1` parsing against `plan.v1.json`, pre-execution plan
