@@ -36,7 +36,9 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
         Outcome::Err(err) => {
-            eprintln!("weave: {err}");
+            // Escape C0/C1/DEL/ANSI so hostile policy paths / declared ids cannot
+            // inject CSI sequences into the terminal (same helper as audit/receipt).
+            eprintln!("weave: {}", audit::escape_cli_error(&err));
             ExitCode::from(1)
         }
     }
@@ -119,9 +121,8 @@ weave receipt verify <receipt.json>
             --secret-env VAR [--policy-id ID] [--max-ttl-secs N]
             [--tools-file PATH] [--tool ...] [--format text|json]
 weave policy check <policy.json | --policy PATH>
-            [--format text|json]
-            [--expected-policy-id sha256:HEX | --expect-id sha256:HEX]
-weave policy id <policy.json | --policy PATH>
+            [--format text|json] [--expected-digest sha256:HEX]
+weave policy digest <policy.json | --policy PATH>
 
 FILE may be `-` to read the Weave script from stdin (max 4 MiB).
 Script / policy / tools-file / plan / receipt / trace paths use O_NONBLOCK +
@@ -154,10 +155,12 @@ ApprovalReceipt files (same payload as weave-mcp / Python / TypeScript). The
 HMAC secret is read only from --secret-env (never as a CLI flag). Secrets and
 signatures are never echoed on error or verify-failure paths. verify exits 2
 when the receipt parses but checks fail; exit 1 for usage/IO/malformed JSON.
-weave policy check|id validates policy.json (deny_unknown_fields) and prints
-the content policy_id (sha256 of the exact UTF-8 file bytes) shared with
-weave gate --policy / weave-mcp --policy / receipt --policy-id. Optional
---expected-policy-id fails closed when the digest drifts.
+weave policy check|digest validates policy.json (deny_unknown_fields) and
+prints policy_digest (sha256 of the exact UTF-8 file bytes) for CI drift
+pinning via --expected-digest. Declared policy_id inside the JSON (if any) is
+reported separately and is what weave receipt sign --policy-id binds — not the
+file digest. Errors never echo file contents, field names, or values; text
+stderr escapes control/ANSI bytes.
 
 Exit codes: 0 success / identical / policy allowed / audit clean / receipt
 valid / policy check valid; 2 policy denied, traces diverged, audit

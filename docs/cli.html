@@ -50,9 +50,8 @@ weave receipt verify &lt;receipt.json&gt;
             --secret-env VAR [--policy-id ID] [--max-ttl-secs N]
             [--tools-file PATH] [--tool ...] [--format text|json]
 weave policy check &lt;policy.json | --policy PATH&gt;
-            [--format text|json]
-            [--expected-policy-id sha256:HEX | --expect-id sha256:HEX]
-weave policy id &lt;policy.json | --policy PATH&gt;</pre>
+            [--format text|json] [--expected-digest sha256:HEX]
+weave policy digest &lt;policy.json | --policy PATH&gt;</pre>
 
     <p><code>FILE</code> may be <code>-</code> to read the Weave script from stdin (hard-capped at 4&nbsp;MiB). Script, <code>--policy</code>, <code>--tools-file</code>, plan, receipt, and trace paths use Unix <code>O_NONBLOCK</code> + fd <code>fstat</code> regular-file checks (JSON configs max 1&nbsp;MiB) so FIFOs, devices, and directories fail closed without hanging. <code>--tools-file</code> accepts a JSON array or <code>{ "tools": [...] }</code> with <code>name</code>, <code>effect</code>, and optional <code>arity</code>, <code>reads</code>, <code>writes</code>, <code>behavior</code>, <code>result</code>.</p>
     <p><code>behavior=echo</code> returns the single positional argument. <code>behavior=const</code> returns the <code>result</code> string. Effects are <code>pure</code>, <code>read</code>, <code>reversible</code>, and <code>irreversible</code>.</p>
@@ -65,9 +64,9 @@ weave policy id &lt;policy.json | --policy PATH&gt;</pre>
 
     <h2>Policy check</h2>
     <pre>weave policy check &lt;policy.json | --policy PATH&gt; [--format text|json]
-            [--expected-policy-id sha256:HEX | --expect-id sha256:HEX]
-weave policy id &lt;policy.json | --policy PATH&gt;</pre>
-    <p>Validates <code>policy.json</code> (<code>deny_unknown_fields</code>) and prints the content <code>policy_id</code> (<code>sha256:</code> + SHA-256 of the exact UTF-8 file bytes). Identical for <code>weave gate --policy</code>, <code>weave-mcp --policy</code>, and <code>weave receipt --policy-id</code>. Optional <code>--expected-policy-id</code> fails closed on drift. Rejects directories/FIFOs/devices, UTF-8 BOM, invalid UTF-8, unknown fields, empty tool names, and files over 1&nbsp;MiB without echoing contents. Text output escapes control/ANSI characters.</p>
+            [--expected-digest sha256:HEX]
+weave policy digest &lt;policy.json | --policy PATH&gt;</pre>
+    <p>Validates <code>policy.json</code> (<code>deny_unknown_fields</code>) and prints <code>policy_digest</code> (<code>sha256:</code> + SHA-256 of the exact UTF-8 file bytes) for CI drift pinning via <code>--expected-digest</code>. Declared JSON <code>policy_id</code> (if any) is reported separately and is what <code>weave receipt sign --policy-id</code> / gate receipt binding use — <strong>not</strong> the file digest. Rejects directories/FIFOs/devices, UTF-8 BOM, invalid UTF-8, unknown fields, empty/duplicate tool entries, and files over 1&nbsp;MiB with strict zero-echo (no field names/values/paths in errors). Text stderr escapes control/ANSI characters.</p>
 
     <h2>Policy gate</h2>
     <pre>weave gate FILE --policy policy.json [--tools-file PATH] [--tool ...] [--format sarif]

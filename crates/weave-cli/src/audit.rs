@@ -539,6 +539,24 @@ pub(crate) fn escape_text_field(s: &str) -> String {
     out
 }
 
+/// Escape control/ANSI bytes in a multi-line CLI error message.
+///
+/// Like [`escape_text_field`], but preserves `\n` so help text and multi-line
+/// diagnostics stay readable on stderr while still blocking CSI / NUL injection.
+pub(crate) fn escape_cli_error(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch == '\n' {
+            out.push(ch);
+        } else if ch.is_control() {
+            out.extend(ch.escape_debug());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Render a human-readable summary.
 pub fn render_text(summary: &AuditSummary) -> String {
     let mut out = String::new();

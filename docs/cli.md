@@ -27,8 +27,8 @@ cargo build -p weave-cli --release
 | `weave audit LOG_PATH` | Validate + summarize a weave-mcp JSONL audit log |
 | `weave receipt sign …` | Mint a canonical HMAC-SHA256 `ApprovalReceipt` |
 | `weave receipt verify …` | Verify an `ApprovalReceipt` (exit 2 on check failure) |
-| `weave policy check PATH` | Validate `policy.json` and print content `policy_id` |
-| `weave policy id PATH` | Print only the content `policy_id` (`sha256:…`) |
+| `weave policy check PATH` | Validate `policy.json` and print `policy_digest` (+ declared `policy_id`) |
+| `weave policy digest PATH` | Print only the content `policy_digest` (`sha256:…`) |
 
 `FILE` may be `-` to read the Weave script from **stdin** (hard-capped at
 **4 MiB** so hostile input cannot OOM the process). Script, `--policy`,
@@ -121,33 +121,39 @@ only known at run time.
 
 ```bash
 weave policy check <policy.json | --policy PATH> [--format text|json] \
-  [--expected-policy-id sha256:HEX | --expect-id sha256:HEX]
-weave policy id <policy.json | --policy PATH>
+  [--expected-digest sha256:HEX]
+weave policy digest <policy.json | --policy PATH>
 ```
 
 Fail-closed validation of the same `deny_unknown_fields` policy document used by
 `weave gate --policy` and `weave-mcp --policy`. On success, prints a content
-`policy_id` of `sha256:` + SHA-256 of the **exact UTF-8 file bytes** (via
-`weave::sha256_hex_prefixed`). That digest is identical for any reader of the
-same on-disk bytes — pin it with `--expected-policy-id` in CI, or pass it to
-`weave receipt sign --policy-id`.
+**`policy_digest`** of `sha256:` + SHA-256 of the **exact UTF-8 file bytes**
+(via `weave::sha256_hex_prefixed`). Pin that digest with `--expected-digest` in
+CI so the policy file cannot drift unnoticed.
+
+The optional declared **`policy_id`** field inside `policy.json` is a separate
+stable string. That is what `weave receipt sign --policy-id` / `weave gate`
+receipt binding verify against — **not** the SHA-256 file digest. Do not pass
+`policy_digest` to `--policy-id`.
 
 | Flag | Notes |
 | --- | --- |
 | `--format text\|json` | Default `text`. `--json` is shorthand for `--format json` |
-| `--expected-policy-id` / `--expect-id` | Strict `sha256:` + 64 lowercase hex. Mismatch exits **1** |
+| `--expected-digest` | Strict `sha256:` + 64 lowercase hex. Mismatch / malformed exits **1** (JSON format still emits `{ "valid": false, … }`) |
 | positional / `--policy` | Exactly one policy path (regular file, max **1 MiB**) |
 
-Rejects (exit **1**, never echo file contents): missing path, directory, FIFO /
-device, UTF-8 BOM, invalid UTF-8, malformed JSON, unknown fields, empty /
-whitespace tool names, duplicate list entries, and oversized files. Text output
-escapes control/ANSI characters in declared `policy_id` / `id` fields.
+Rejects (exit **1**, **zero-echo** — never interpolate field names, values, tool
+names, or paths): missing path, directory, FIFO / device, UTF-8 BOM, invalid
+UTF-8, malformed JSON, unknown fields, empty / whitespace tool names, duplicate
+tool or effect entries, and oversized files. Text stderr escapes control/ANSI
+bytes; declared `policy_id` in success output is also escaped.
 
-`--format text` reports `valid`, `policy_id`, optional declared `id`, and
-summary counts (`forbid_writes`, `deny_effects`, `deny_tools`, `allow_tools`,
+`--format text` reports `valid`, `policy_digest`, optional declared `policy_id`,
+and summary counts (`forbid_writes`, `deny_effects`, `deny_tools`, `allow_tools`,
 `require_approval_for_effects`, `max_calls`, `max_fan_out`, `max_stages`).
-`--format json` emits `{ "valid", "policy_id", "summary" }` on success or
-`{ "valid": false, "error", "errors" }` on failure.
+`--format json` emits `{ "valid", "policy_digest", "summary" }` (plus
+`policy_id` when declared) on success or `{ "valid": false, "error", "errors" }`
+on failure.
 
 ## `gate` — pre-execution policy
 
@@ -158,11 +164,12 @@ weave gate FILE --policy policy.json [--tools-file PATH] [--tool ...] [--json] \
 ```
 
 Policy JSON (`deny_unknown_fields` — typos fail loudly). `--policy` uses the same
-hardened reader and content `policy_id` as `weave policy check`:
+hardened reader and extras validation as `weave policy check` (empty/duplicate
+tool entries and duplicate effect entries fail closed):
 
 | Field | Semantics |
 | --- | --- |
-| `policy_id` | Optional stable id (empty/whitespace rejected). When set, verified receipts must carry the same `policy_id` |
+| `policy_id` | Optional stable id for receipt binding (empty/whitespace rejected). When set, verified receipts must carry the same `policy_id` — this is **not** the file `policy_digest` |
 | `forbid_writes` | Deny when `plan.may_write` |
 | `deny_effects` | Deny listed effects; every entry must be exactly `pure`/`read`/`reversible`/`irreversible` (typos / wrong case → exit 1) |
 | `require_approval_for_effects` | Require a verified HMAC `ApprovalReceipt` when the plan includes any listed effect (same strict effect names as `deny_effects`). Supply `--approval-receipt` + `--approval-secret-env`, or use `weave-mcp` / `@weave-lang/sdk` |

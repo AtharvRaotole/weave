@@ -523,8 +523,12 @@ fn gate_rejects_misspelled_deny_effects_fail_closed() {
     ]);
     assert_eq!(code, 1, "stdout={stdout} stderr={stderr}");
     assert!(
-        stderr.contains("unknown deny_effects") || stderr.contains("ireversible"),
+        stderr.contains("invalid effect") || stderr.contains("unknown"),
         "{stderr}"
+    );
+    assert!(
+        !stderr.contains("ireversible"),
+        "zero-echo violation: {stderr}"
     );
 
     // Wrong case is also rejected (exact enum strings only).
@@ -2970,6 +2974,8 @@ fn receipt_help_lists_sign_and_verify() {
     assert!(stdout.contains("receipt verify"), "{stdout}");
     assert!(stdout.contains("--secret-env"), "{stdout}");
     assert!(stdout.contains("policy check"), "{stdout}");
+    assert!(stdout.contains("policy digest"), "{stdout}");
+    assert!(stdout.contains("--expected-digest"), "{stdout}");
 
     let (code, stdout, stderr) = weave(&["receipt", "--help"]);
     assert_eq!(code, 0, "{stderr}");
@@ -2978,7 +2984,7 @@ fn receipt_help_lists_sign_and_verify() {
 }
 
 #[test]
-fn policy_check_text_json_and_id_parity_with_gate() {
+fn policy_check_text_json_and_digest_parity_with_gate() {
     let dir = temp_dir();
     let policy = dir.join("policy.json");
     let script = dir.join("s.weave");
@@ -2991,7 +2997,7 @@ fn policy_check_text_json_and_id_parity_with_gate() {
     fs::write(&policy, body).unwrap();
     fs::write(&script, "weather(\"x\")\n").unwrap();
 
-    let expected_id =
+    let expected_digest =
         "sha256:fb4f8f93fef62feef4a9b9f2fdb3dfe93ab169df729454931703b1e6ffce481f";
     // Sanity: digest must match sha256 of the exact UTF-8 bytes (same as
     // weave::sha256_hex_prefixed / weave-mcp reading these bytes).
@@ -3002,14 +3008,17 @@ fn policy_check_text_json_and_id_parity_with_gate() {
             .expect("sha256sum");
         let text = String::from_utf8_lossy(&out.stdout);
         let hex = text.split_whitespace().next().unwrap();
-        assert_eq!(format!("sha256:{hex}"), expected_id, "{text}");
+        assert_eq!(format!("sha256:{hex}"), expected_digest, "{text}");
     }
 
     let (code, stdout, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains("valid: true"), "{stdout}");
-    assert!(stdout.contains(&format!("policy_id: {expected_id}")), "{stdout}");
-    assert!(stdout.contains("id: prod-v1"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("policy_digest: {expected_digest}")),
+        "{stdout}"
+    );
+    assert!(stdout.contains("policy_id: prod-v1"), "{stdout}");
     assert!(stdout.contains("forbid_writes: true"), "{stdout}");
     assert!(stdout.contains("deny_effects: 1"), "{stdout}");
     assert!(stdout.contains("deny_tools: 1"), "{stdout}");
@@ -3025,14 +3034,14 @@ fn policy_check_text_json_and_id_parity_with_gate() {
     assert_eq!(code, 0, "{stderr}");
     let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(v["valid"], true);
-    assert_eq!(v["policy_id"], expected_id);
+    assert_eq!(v["policy_digest"], expected_digest);
+    assert_eq!(v["policy_id"], "prod-v1");
     assert_eq!(v["summary"]["forbid_writes"], true);
     assert_eq!(v["summary"]["deny_tools"], 1);
-    assert_eq!(v["summary"]["id"], "prod-v1");
 
-    let (code, stdout, stderr) = weave(&["policy", "id", policy.to_str().unwrap()]);
+    let (code, stdout, stderr) = weave(&["policy", "digest", policy.to_str().unwrap()]);
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout, format!("{expected_id}\n"));
+    assert_eq!(stdout, format!("{expected_digest}\n"));
 
     // Same content digest as weave gate --policy (shared loader) and as a
     // direct SHA-256 of the on-disk bytes (weave-mcp --policy reads the same).
@@ -3050,34 +3059,59 @@ fn policy_check_text_json_and_id_parity_with_gate() {
         "policy",
         "check",
         policy.to_str().unwrap(),
-        "--expected-policy-id",
-        expected_id,
+        "--expected-digest",
+        expected_digest,
     ]);
     assert_eq!(code, 0, "{stderr}");
 
-    let wrong_id = format!("sha256:{}", "0".repeat(64));
+    let wrong = format!("sha256:{}", "0".repeat(64));
     let (code, _, stderr) = weave(&[
         "policy",
         "check",
         policy.to_str().unwrap(),
-        "--expect-id",
-        &wrong_id,
+        "--expected-digest",
+        &wrong,
     ]);
     assert_eq!(code, 1, "{stderr}");
-    assert!(stderr.contains("policy_id mismatch"), "{stderr}");
+    assert!(stderr.contains("policy_digest mismatch"), "{stderr}");
     assert!(!stderr.contains(body), "echoed policy body: {stderr}");
+
+    // Malformed --expected-digest with --format json → structured JSON, not plain text.
+    let (code, stdout, stderr) = weave(&[
+        "policy",
+        "check",
+        policy.to_str().unwrap(),
+        "--format",
+        "json",
+        "--expected-digest",
+        "sha256:not-hex",
+    ]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let v: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|err| panic!("json parse {err}: {stdout}{stderr}"));
+    assert_eq!(v["valid"], false);
+    assert!(v["error"].as_str().unwrap().contains("malformed"), "{v}");
 
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn policy_check_rejects_invalid_bom_oversized_and_special_files() {
+fn policy_check_zero_echo_canary_and_control_escape() {
     let dir = temp_dir();
-    let policy = dir.join("p.json");
+    const CANARY: &str = "SUPER_SECRET_CANARY_999";
 
-    // Invalid JSON — zero echo of planted secret.
-    const SECRET: &str = "PLANTED-POLICY-SECRET-XYZ";
-    fs::write(&policy, format!(r#"{{ "forbid_writes": true, "leak": "{SECRET}" "#)).unwrap();
+    let assert_no_canary = |label: &str, code: i32, stdout: &str, stderr: &str| {
+        assert_eq!(code, 1, "{label}: {stdout}{stderr}");
+        assert!(!stdout.contains(CANARY), "{label} stdout echoed canary: {stdout}");
+        assert!(!stderr.contains(CANARY), "{label} stderr echoed canary: {stderr}");
+    };
+
+    // Unknown field name = canary (text + json).
+    let policy = dir.join("unknown.json");
+    fs::write(&policy, format!(r#"{{ "{CANARY}": true }}"#)).unwrap();
+    let (code, stdout, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
+    assert_no_canary("unknown-text", code, &stdout, &stderr);
+    assert!(stderr.contains("unknown field"), "{stderr}");
     let (code, stdout, stderr) = weave(&[
         "policy",
         "check",
@@ -3085,20 +3119,82 @@ fn policy_check_rejects_invalid_bom_oversized_and_special_files() {
         "--format",
         "json",
     ]);
-    assert_eq!(code, 1, "{stdout}{stderr}");
-    assert!(!stdout.contains(SECRET), "{stdout}");
-    assert!(!stderr.contains(SECRET), "{stderr}");
+    assert_no_canary("unknown-json", code, &stdout, &stderr);
     let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(v["valid"], false);
-    assert!(v.get("policy_id").is_none() || v["policy_id"].is_null());
 
-    // Unknown field.
-    fs::write(&policy, r#"{ "forbid_write": true }"#).unwrap();
-    let (code, _, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
-    assert_eq!(code, 1, "{stderr}");
-    assert!(stderr.contains("unknown field"), "{stderr}");
+    // Invalid effect value = canary.
+    fs::write(
+        &policy,
+        format!(r#"{{ "deny_effects": ["{CANARY}"] }}"#),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
+    assert_no_canary("effect-text", code, &stdout, &stderr);
+    let (code, stdout, stderr) = weave(&[
+        "policy",
+        "check",
+        policy.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_no_canary("effect-json", code, &stdout, &stderr);
 
-    // UTF-8 BOM.
+    // Duplicate tool entry = canary.
+    fs::write(
+        &policy,
+        format!(r#"{{ "deny_tools": ["{CANARY}", "{CANARY}"] }}"#),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
+    assert_no_canary("dup-tool-text", code, &stdout, &stderr);
+    let (code, stdout, stderr) = weave(&[
+        "policy",
+        "check",
+        policy.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_no_canary("dup-tool-json", code, &stdout, &stderr);
+
+    // Duplicate effect entries (valid effect names) — never echo the effect string.
+    fs::write(
+        &policy,
+        r#"{ "deny_effects": ["irreversible", "irreversible"] }"#,
+    )
+    .unwrap();
+    let (code, stdout, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stderr.contains("duplicate effect"), "{stderr}");
+    assert!(!stderr.contains("irreversible"), "echoed effect: {stderr}");
+    assert!(!stdout.contains("irreversible"), "echoed effect: {stdout}");
+
+    // Invalid effect value = canary in require_approval_for_effects.
+    fs::write(
+        &policy,
+        format!(
+            r#"{{ "require_approval_for_effects": ["{CANARY}"] }}"#
+        ),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
+    assert_no_canary("dup-effect-text", code, &stdout, &stderr);
+
+    // Filename contains canary — path must not appear in errors.
+    let named = dir.join(format!("{CANARY}.json"));
+    fs::write(&named, br#"{ "forbid_write": true }"#).unwrap();
+    let (code, stdout, stderr) = weave(&["policy", "check", named.to_str().unwrap()]);
+    assert_no_canary("filename-text", code, &stdout, &stderr);
+    let (code, stdout, stderr) = weave(&[
+        "gate",
+        dir.join("missing.weave").to_str().unwrap(),
+        "--policy",
+        named.to_str().unwrap(),
+    ]);
+    // Gate fails on policy before script; still zero-echo canary.
+    assert_no_canary("filename-gate", code, &stdout, &stderr);
+
+    // UTF-8 BOM / invalid UTF-8 / empty tool / oversized / directory.
     let mut bom = vec![0xEF, 0xBB, 0xBF];
     bom.extend_from_slice(br#"{"forbid_writes":true}"#);
     fs::write(&policy, &bom).unwrap();
@@ -3106,32 +3202,21 @@ fn policy_check_rejects_invalid_bom_oversized_and_special_files() {
     assert_eq!(code, 1, "{stderr}");
     assert!(stderr.contains("BOM"), "{stderr}");
 
-    // Invalid UTF-8.
     fs::write(&policy, [0x80, 0x81, 0x82]).unwrap();
     let (code, _, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
     assert_eq!(code, 1, "{stderr}");
     assert!(stderr.contains("UTF-8"), "{stderr}");
 
-    // Empty / whitespace tool name.
     fs::write(&policy, r#"{ "deny_tools": [""] }"#).unwrap();
     let (code, _, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
     assert_eq!(code, 1, "{stderr}");
-    assert!(stderr.contains("whitespace") || stderr.contains("empty"), "{stderr}");
+    assert!(stderr.contains("empty tool"), "{stderr}");
 
-    // Missing file.
-    let (code, _, stderr) = weave(&[
-        "policy",
-        "check",
-        dir.join("missing.json").to_str().unwrap(),
-    ]);
-    assert_eq!(code, 1, "{stderr}");
-
-    // Directory.
     let (code, _, stderr) = weave(&["policy", "check", dir.to_str().unwrap()]);
     assert_eq!(code, 1, "{stderr}");
     assert!(stderr.contains("directory"), "{stderr}");
+    assert!(!stderr.contains(dir.to_str().unwrap()), "path echoed: {stderr}");
 
-    // Oversized (>1 MiB).
     let big = dir.join("big.json");
     let mut oversized = Vec::with_capacity(1024 * 1024 + 8);
     oversized.extend_from_slice(br#"{"deny_tools":[""#);
@@ -3142,9 +3227,8 @@ fn policy_check_rejects_invalid_bom_oversized_and_special_files() {
     assert_eq!(code, 1, "{stderr}");
     assert!(stderr.contains("1 MiB"), "{stderr}");
 
-    // Control / ANSI escaping in declared id (text output).
+    // Declared policy_id with ESC — success path escapes; raw ESC never reaches terminal.
     let ctrl = dir.join("ctrl.json");
-    // JSON `\u001b` decodes to ESC inside policy_id; text output must escape it.
     fs::write(
         &ctrl,
         r#"{"policy_id":"evil\u001b[31mRED","forbid_writes":true}"#,
@@ -3152,12 +3236,24 @@ fn policy_check_rejects_invalid_bom_oversized_and_special_files() {
     .unwrap();
     let (code, stdout, stderr) = weave(&["policy", "check", ctrl.to_str().unwrap()]);
     assert_eq!(code, 0, "{stderr}");
-    assert!(stdout.contains("id: "), "{stdout}");
+    assert!(stdout.contains("policy_id: "), "{stdout}");
     assert!(
         !stdout.contains('\u{1b}'),
-        "raw ESC leaked into text output: {stdout:?}"
+        "raw ESC leaked into text stdout: {stdout:?}"
     );
     assert!(stdout.contains("\\u{1b}"), "{stdout}");
+
+    // Error path: filename with ESC / NUL must be escaped on stderr (never raw).
+    let esc_name = dir.join("evil\u{1b}[31m.json");
+    fs::write(&esc_name, br#"{ "forbid_write": true }"#).unwrap();
+    let (code, stdout, stderr) = weave(&["policy", "check", esc_name.to_str().unwrap()]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        !stderr.contains('\u{1b}'),
+        "raw ESC on stderr: {stderr:?}"
+    );
+    assert!(!stdout.contains('\u{1b}'), "raw ESC on stdout: {stdout:?}");
+    assert!(!stderr.contains('\0') && !stdout.contains('\0'));
 
     let _ = fs::remove_dir_all(&dir);
 }

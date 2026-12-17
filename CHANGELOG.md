@@ -2,19 +2,24 @@
 
 ## [Unreleased]
 
-- `weave policy check|id` + CLI FIFO/TOCTOU hardening for config reads (no new
-  runtime deps):
+- `weave policy check|digest` + CLI FIFO/TOCTOU hardening for config reads (no
+  new runtime deps):
   - `weave policy check <policy.json|--policy PATH>` validates
-    `deny_unknown_fields` policy JSON and prints content `policy_id`
+    `deny_unknown_fields` policy JSON and prints **`policy_digest`**
     (`sha256:` + SHA-256 of exact UTF-8 file bytes via
-    `weave::sha256_hex_prefixed`) — identical for `weave gate --policy`,
-    `weave-mcp --policy`, and `weave receipt --policy-id`.
-  - `--format text|json`, optional `--expected-policy-id` / `--expect-id`
-    (strict `sha256:` + 64 lowercase hex) for CI drift detection; `weave
-    policy id` prints only the digest.
-  - Fail closed (exit 1, zero-echo): FIFO/device/directory, UTF-8 BOM, invalid
-    UTF-8, malformed JSON, unknown fields, empty/whitespace tool names,
-    duplicate list entries, >1 MiB; text escapes control/ANSI in declared ids.
+    `weave::sha256_hex_prefixed`) for CI drift pinning. Declared JSON
+    `policy_id` (if any) is reported separately — that is what
+    `weave receipt sign --policy-id` / gate receipt binding use, **not** the
+    file digest.
+  - `--format text|json`, optional `--expected-digest sha256:…`; `weave
+    policy digest` prints only the digest. Malformed `--expected-digest` with
+    `--format json` still emits `{ "valid": false, "error", "errors" }`.
+  - Fail closed (exit 1, **strict zero-echo**): FIFO/device/directory, UTF-8 BOM,
+    invalid UTF-8, malformed JSON, unknown fields, invalid effects,
+    empty/whitespace tool names, duplicate tool/effect entries, >1 MiB — never
+    interpolate field names, values, tool names, or paths. Text stderr escapes
+    control/ANSI (`escape_cli_error`). `weave gate --policy` now also rejects
+    empty or duplicate tool entries (shared loader).
   - Shared `fsutil::read_regular_file_bounded` migrates `--policy`,
     `--tools-file`, script/plan, receipt, and trace reads off blocking
     `read_to_string` so named pipes and `/dev/zero` cannot hang or OOM the CLI
