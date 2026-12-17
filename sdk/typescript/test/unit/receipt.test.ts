@@ -328,4 +328,71 @@ describe("ApprovalReceipt canonical / mint / verify", () => {
       '{"a":"café","b":1}',
     );
   });
+
+  it("verify rejects unknown fields, own __proto__, and constructor keys", () => {
+    const minted = mintApprovalReceipt({
+      planHash: GOLDEN_PLAN_HASH,
+      approvedAt: "2024-01-15T12:00:00Z",
+      approver: "alice",
+      policyId: "payments-v1",
+      allowedWrites: ["send_email"],
+      secret: GOLDEN_SECRET,
+    });
+    const opts = { expectedPlanHash: GOLDEN_PLAN_HASH, secret: GOLDEN_SECRET };
+    assert.equal(verifyApprovalReceipt(minted, opts), true);
+
+    assert.equal(
+      verifyApprovalReceipt({ ...minted, extra: true }, opts),
+      false,
+    );
+
+    const withCtor = { ...minted, constructor: "Evil" };
+    assert.equal(verifyApprovalReceipt(withCtor, opts), false);
+
+    // Own `__proto__` from JSON.parse must fail closed (Rust deny_unknown_fields).
+    const withProto = JSON.parse(
+      JSON.stringify({
+        plan_hash: minted.plan_hash,
+        approved_at: minted.approved_at,
+        approver: minted.approver,
+        policy_id: minted.policy_id,
+        allowed_writes: minted.allowed_writes,
+        signature: minted.signature,
+        expires_at: minted.expires_at,
+        __proto__: { polluted: true },
+      }),
+    );
+    // Force an own `__proto__` property even if JSON.parse special-cased it.
+    Object.defineProperty(withProto, "__proto__", {
+      value: { polluted: true },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+    assert.equal(verifyApprovalReceipt(withProto, opts), false);
+    assert.throws(() => parseApprovalReceipt(withProto), ApprovalReceiptError);
+  });
+
+  it("rejects invalid calendar days in expires_at (no month rollover)", () => {
+    assert.equal(parseRfc3339Secs("2027-02-29T00:00:00Z"), null); // non-leap
+    assert.equal(parseRfc3339Secs("2099-04-31T00:00:00Z"), null);
+    assert.equal(parseRfc3339Secs("2099-06-31T00:00:00Z"), null);
+    assert.notEqual(parseRfc3339Secs("2024-02-29T00:00:00Z"), null); // leap year OK
+    assert.notEqual(parseRfc3339Secs("2000-02-29T00:00:00Z"), null);
+
+    const bad = mintApprovalReceipt({
+      planHash: GOLDEN_PLAN_HASH,
+      approvedAt: "2024-01-15T12:00:00Z",
+      secret: GOLDEN_SECRET,
+      expiresAt: "2099-04-31T00:00:00Z",
+    });
+    assert.equal(
+      verifyApprovalReceipt(bad, {
+        expectedPlanHash: GOLDEN_PLAN_HASH,
+        secret: GOLDEN_SECRET,
+        now: "2024-01-15T12:00:00Z",
+      }),
+      false,
+    );
+  });
 });

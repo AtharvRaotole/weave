@@ -82,7 +82,8 @@ export function parseApprovalReceipt(value: unknown): ApprovalReceipt {
     );
   }
   const obj = value as Record<string, unknown>;
-  for (const key of Object.keys(obj)) {
+  // getOwnPropertyNames catches own `__proto__` / `constructor` that Object.keys may miss.
+  for (const key of Object.getOwnPropertyNames(obj)) {
     if (!KNOWN_FIELDS.has(key)) {
       throw new ApprovalReceiptError(
         "MALFORMED",
@@ -146,17 +147,20 @@ export function mintApprovalReceipt(options: MintApprovalReceiptOptions): Approv
 /**
  * Verify a receipt against `expectedPlanHash` with HMAC secret `secret`.
  * Fail-closed: empty/missing secret, missing/invalid hex signature, plan-hash
- * mismatch, expiry, or bad HMAC → `false`. Never throws with secret/signature
- * contents; structural parse failures throw {@link ApprovalReceiptError}.
+ * mismatch, expiry, unknown fields, or bad HMAC → `false`. Never throws with
+ * secret/signature contents; always runs strict {@link parseApprovalReceipt}.
  */
 export function verifyApprovalReceipt(
   receipt: ApprovalReceipt | unknown,
   options: VerifyApprovalReceiptOptions,
 ): boolean {
-  const parsed =
-    receipt && typeof receipt === "object" && "plan_hash" in (receipt as object)
-      ? normalizeReceipt(receipt as ApprovalReceipt)
-      : parseApprovalReceipt(receipt);
+  let parsed: ApprovalReceipt;
+  try {
+    // Always strict-parse so unknown fields / own `__proto__` / wrong types reject.
+    parsed = parseApprovalReceipt(receipt);
+  } catch {
+    return false;
+  }
 
   if (!constantTimeEqualString(parsed.plan_hash, options.expectedPlanHash)) {
     return false;
@@ -356,13 +360,41 @@ export function parseRfc3339Secs(s: string): number | null {
   if (![year, month, day, hour, minute, second].every((n) => Number.isInteger(n))) {
     return null;
   }
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (month < 1 || month > 12) return null;
+  const dim = daysInMonth(year, month);
+  if (day < 1 || day > dim) return null;
   if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 60) {
     return null;
   }
   const local = daysFromCivil(year, month, day);
   if (local === null) return null;
   return local * 86_400 + hour * 3600 + minute * 60 + second - offsetSecs;
+}
+
+function isLeapYear(year: number): boolean {
+  return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+}
+
+function daysInMonth(year: number, month: number): number {
+  switch (month) {
+    case 1:
+    case 3:
+    case 5:
+    case 7:
+    case 8:
+    case 10:
+    case 12:
+      return 31;
+    case 4:
+    case 6:
+    case 9:
+    case 11:
+      return 30;
+    case 2:
+      return isLeapYear(year) ? 29 : 28;
+    default:
+      return 0;
+  }
 }
 
 function splitRfc3339Offset(
@@ -491,14 +523,3 @@ function parseAllowedWrites(obj: Record<string, unknown>): string[] {
   return out;
 }
 
-function normalizeReceipt(receipt: ApprovalReceipt): ApprovalReceipt {
-  return {
-    plan_hash: receipt.plan_hash,
-    approved_at: receipt.approved_at,
-    approver: receipt.approver ?? null,
-    policy_id: receipt.policy_id ?? null,
-    allowed_writes: receipt.allowed_writes ?? [],
-    signature: receipt.signature ?? null,
-    expires_at: receipt.expires_at ?? null,
-  };
-}

@@ -51,8 +51,6 @@ export class WeaveClient {
   private initPromise: Promise<InitializeResult> | null = null;
   private nextId = 1;
   private closed = false;
-  /** Extra values (e.g. approval receipt signatures) scrubbed from errors for the active call. */
-  private activeScrubSecrets: string[] = [];
 
   constructor(options: WeaveClientOptions) {
     if (!options.url || typeof options.url !== "string") {
@@ -173,13 +171,14 @@ export class WeaveClient {
 
   /** Call `weave_run` and parse the JSON stdout/status payload. */
   async run(args: WeaveScriptArgs): Promise<WeaveRunResult> {
-    return this.withReceiptSecrets(args.approvalReceipt, async () => {
-      const result = await this.callTool("weave_run", scriptArgs(args));
-      if (result.isError) {
-        throw new WeaveToolError("weave_run", result.text, { secrets: this.secrets() });
-      }
-      return parseRunResult(result.text);
-    });
+    const extraSecrets = receiptScrubSecrets(args.approvalReceipt);
+    const result = await this.callTool("weave_run", scriptArgs(args), extraSecrets);
+    if (result.isError) {
+      throw new WeaveToolError("weave_run", result.text, {
+        secrets: this.secrets(extraSecrets),
+      });
+    }
+    return parseRunResult(result.text);
   }
 
   /**
@@ -189,19 +188,20 @@ export class WeaveClient {
    * inline policy or check failure).
    */
   async gate(args: WeaveGateArgs): Promise<WeaveGateResult> {
-    return this.withReceiptSecrets(args.approvalReceipt, async () => {
-      const payload: Record<string, unknown> = { script: args.script };
-      if (args.policy !== undefined) payload["policy"] = args.policy;
-      if (args.tools !== undefined) payload["tools"] = args.tools;
-      if (args.approvalReceipt !== undefined) {
-        payload["approval_receipt"] = approvalReceiptToWire(args.approvalReceipt);
-      }
-      const result = await this.callTool("weave_gate", payload);
-      if (result.isError) {
-        throw new WeaveToolError("weave_gate", result.text, { secrets: this.secrets() });
-      }
-      return parseGateResult(result);
-    });
+    const extraSecrets = receiptScrubSecrets(args.approvalReceipt);
+    const payload: Record<string, unknown> = { script: args.script };
+    if (args.policy !== undefined) payload["policy"] = args.policy;
+    if (args.tools !== undefined) payload["tools"] = args.tools;
+    if (args.approvalReceipt !== undefined) {
+      payload["approval_receipt"] = approvalReceiptToWire(args.approvalReceipt);
+    }
+    const result = await this.callTool("weave_gate", payload, extraSecrets);
+    if (result.isError) {
+      throw new WeaveToolError("weave_gate", result.text, {
+        secrets: this.secrets(extraSecrets),
+      });
+    }
+    return parseGateResult(result);
   }
 
   /** Call `weave_replay` with a recorded trace. */
@@ -220,18 +220,27 @@ export class WeaveClient {
    * Low-level `tools/call`. Does not throw on `isError: true` — callers inspect
    * the result (typed helpers like {@link check} / {@link plan} do throw).
    */
-  async callTool(name: string, args: Record<string, unknown> = {}): Promise<ToolCallResult> {
-    const result = await this.request<Record<string, unknown>>("tools/call", {
-      name,
-      arguments: args,
-    });
+  async callTool(
+    name: string,
+    args: Record<string, unknown> = {},
+    extraSecrets: readonly string[] = [],
+  ): Promise<ToolCallResult> {
+    const result = await this.request<Record<string, unknown>>(
+      "tools/call",
+      { name, arguments: args },
+      extraSecrets,
+    );
     return normalizeToolResult(result);
   }
 
   /** JSON-RPC request with session lifecycle. Notifications use {@link notify}. */
-  async request<T = unknown>(method: string, params?: unknown): Promise<T> {
+  async request<T = unknown>(
+    method: string,
+    params?: unknown,
+    extraSecrets: readonly string[] = [],
+  ): Promise<T> {
     await this.ensureInitialized();
-    return this.rpc<T>(method, params, { retryOnExpiredSession: true });
+    return this.rpc<T>(method, params, { retryOnExpiredSession: true, extraSecrets });
   }
 
   /** JSON-RPC notification (no response body expected; HTTP 202). */
@@ -298,8 +307,9 @@ export class WeaveClient {
   private async rpc<T>(
     method: string,
     params: unknown,
-    options: { retryOnExpiredSession: boolean },
+    options: { retryOnExpiredSession: boolean; extraSecrets?: readonly string[] },
   ): Promise<T> {
+    const extraSecrets = options.extraSecrets ?? [];
     try {
       return await this.rpcRaw<T>(
         {
@@ -308,7 +318,7 @@ export class WeaveClient {
           method,
           params,
         },
-        { requireSession: true, captureSession: false },
+        { requireSession: true, captureSession: false, extraSecrets },
       );
     } catch (err) {
       if (
@@ -327,7 +337,7 @@ export class WeaveClient {
             method,
             params,
           },
-          { requireSession: true, captureSession: false },
+          { requireSession: true, captureSession: false, extraSecrets },
         );
       }
       throw err;
@@ -365,8 +375,13 @@ export class WeaveClient {
 
   private async rpcRaw<T>(
     request: JsonRpcRequest,
-    options: { requireSession: boolean; captureSession: boolean },
+    options: {
+      requireSession: boolean;
+      captureSession: boolean;
+      extraSecrets?: readonly string[];
+    },
   ): Promise<T> {
+    const extraSecrets = options.extraSecrets ?? [];
     const headers: Record<string, string> = {};
     if (options.requireSession && this.sessionId) {
       headers["Mcp-Session-Id"] = this.sessionId;
@@ -375,6 +390,7 @@ export class WeaveClient {
     const response = await this.rawFetch("POST", {
       body: JSON.stringify(request),
       headers,
+      extraSecrets,
     });
 
     const sessionHeader = response.headers.get("Mcp-Session-Id");
@@ -384,24 +400,24 @@ export class WeaveClient {
       this.sessionId = sessionHeader;
     }
 
-    const text = await this.readResponseText(response);
+    const text = await this.readResponseText(response, extraSecrets);
 
     if (response.status === 401 || response.status === 403) {
-      throw this.httpError(response.status, text);
+      throw this.httpError(response.status, text, undefined, extraSecrets);
     }
     if (response.status === 404) {
-      throw this.httpError(response.status, text);
+      throw this.httpError(response.status, text, undefined, extraSecrets);
     }
     if (response.status === 408 || response.status === 413 || response.status === 429 || response.status === 503) {
-      throw this.httpError(response.status, text);
+      throw this.httpError(response.status, text, undefined, extraSecrets);
     }
     if (!response.ok) {
-      throw this.httpError(response.status, text);
+      throw this.httpError(response.status, text, undefined, extraSecrets);
     }
 
     if (!text.trim()) {
       throw new WeaveProtocolError(`Empty JSON-RPC response for \`${request.method}\``, {
-        secrets: this.secrets(),
+        secrets: this.secrets(extraSecrets),
       });
     }
 
@@ -411,25 +427,30 @@ export class WeaveClient {
     } catch (err) {
       throw new WeaveProtocolError(`Invalid JSON response: ${stringifyErr(err)}`, {
         cause: err,
-        secrets: this.secrets(),
+        secrets: this.secrets(extraSecrets),
       });
     }
 
     // Batch responses are not used by this client; reject unexpected shapes.
     if (Array.isArray(parsed)) {
-      throw new WeaveProtocolError("Unexpected JSON-RPC batch response", { secrets: this.secrets() });
+      throw new WeaveProtocolError("Unexpected JSON-RPC batch response", {
+        secrets: this.secrets(extraSecrets),
+      });
     }
 
     const rpc = parsed as JsonRpcResponse;
     if (isJsonRpcFailure(rpc)) {
-      throw new WeaveProtocolError(redactSecrets(rpc.error.message, this.secrets()), {
+      const secrets = this.secrets(extraSecrets);
+      throw new WeaveProtocolError(redactSecrets(rpc.error.message, secrets), {
         rpcCode: rpc.error.code,
         rpcData: rpc.error.data,
-        secrets: this.secrets(),
+        secrets,
       });
     }
     if (!("result" in rpc)) {
-      throw new WeaveProtocolError("JSON-RPC response missing result", { secrets: this.secrets() });
+      throw new WeaveProtocolError("JSON-RPC response missing result", {
+        secrets: this.secrets(extraSecrets),
+      });
     }
     return rpc.result as T;
   }
@@ -440,8 +461,10 @@ export class WeaveClient {
       body?: string;
       headers?: Record<string, string>;
       acceptOnly?: boolean;
+      extraSecrets?: readonly string[];
     },
   ): Promise<Response> {
+    const extraSecrets = options.extraSecrets ?? [];
     const headers: Record<string, string> = {
       Accept: "application/json",
       ...this.extraHeaders,
@@ -470,11 +493,14 @@ export class WeaveClient {
       return await this.fetchImpl(this.url, init);
     } catch (err) {
       if (isAbortError(err)) {
-        throw new WeaveTimeoutError(this.timeoutMs, { cause: err, secrets: this.secrets() });
+        throw new WeaveTimeoutError(this.timeoutMs, {
+          cause: err,
+          secrets: this.secrets(extraSecrets),
+        });
       }
       throw new WeaveProtocolError(`Network error: ${stringifyErr(err)}`, {
         cause: err,
-        secrets: this.secrets(),
+        secrets: this.secrets(extraSecrets),
       });
     }
   }
@@ -484,16 +510,22 @@ export class WeaveClient {
    * A server that returns headers promptly but stalls the body must still yield
    * {@link WeaveTimeoutError}, never a raw `DOMException` / `TimeoutError`.
    */
-  private async readResponseText(response: Response): Promise<string> {
+  private async readResponseText(
+    response: Response,
+    extraSecrets: readonly string[] = [],
+  ): Promise<string> {
     try {
       return await response.text();
     } catch (err) {
       if (isAbortError(err)) {
-        throw new WeaveTimeoutError(this.timeoutMs, { cause: err, secrets: this.secrets() });
+        throw new WeaveTimeoutError(this.timeoutMs, {
+          cause: err,
+          secrets: this.secrets(extraSecrets),
+        });
       }
       throw new WeaveProtocolError(`Failed to read response body: ${stringifyErr(err)}`, {
         cause: err,
-        secrets: this.secrets(),
+        secrets: this.secrets(extraSecrets),
       });
     }
   }
@@ -502,41 +534,27 @@ export class WeaveClient {
     return this.sessionId ? { "Mcp-Session-Id": this.sessionId } : {};
   }
 
-  private httpError(status: number, body: string, message?: string): WeaveHttpError {
-    const secrets = this.secrets();
+  private httpError(
+    status: number,
+    body: string,
+    message?: string,
+    extraSecrets: readonly string[] = [],
+  ): WeaveHttpError {
+    const secrets = this.secrets(extraSecrets);
     if (status === 401 || status === 403) {
       return new WeaveAuthError(status, body, { secrets });
     }
     return new WeaveHttpError(status, body, message, { secrets });
   }
 
-  private secrets(): string[] {
+  /** Bearer token plus any per-call extras (e.g. receipt signatures). Isolated per call. */
+  private secrets(extraSecrets: readonly string[] = []): string[] {
     const out: string[] = [];
     if (this.token) out.push(this.token);
-    for (const secret of this.activeScrubSecrets) {
+    for (const secret of extraSecrets) {
       if (secret && !out.includes(secret)) out.push(secret);
     }
     return out;
-  }
-
-  /**
-   * While `fn` runs, scrub `approvalReceipt.signature` from any thrown error
-   * payloads (message / rpcData / cause), alongside the bearer token.
-   */
-  private async withReceiptSecrets<T>(
-    receipt: ApprovalReceipt | undefined,
-    fn: () => Promise<T>,
-  ): Promise<T> {
-    const prev = this.activeScrubSecrets;
-    const extra: string[] = [];
-    const sig = receipt?.signature;
-    if (typeof sig === "string" && sig.length > 0) extra.push(sig);
-    this.activeScrubSecrets = [...prev, ...extra];
-    try {
-      return await fn();
-    } finally {
-      this.activeScrubSecrets = prev;
-    }
   }
 
   private allocId(): number {
@@ -544,6 +562,12 @@ export class WeaveClient {
     this.nextId += 1;
     return id;
   }
+}
+
+/** Per-call scrub list derived from an optional approval receipt (never shared state). */
+function receiptScrubSecrets(receipt: ApprovalReceipt | undefined): string[] {
+  const sig = receipt?.signature;
+  return typeof sig === "string" && sig.length > 0 ? [sig] : [];
 }
 
 function scriptArgs(args: WeaveScriptArgs): Record<string, unknown> {

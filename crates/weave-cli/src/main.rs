@@ -476,23 +476,29 @@ const MAX_RECEIPT_BYTES: u64 = 1024 * 1024;
 /// Load optional `--approval-receipt` + `--approval-secret-env`.
 /// Fail closed without echoing receipt contents or the secret value.
 fn load_gate_approval(flags: &Flags) -> Result<LoadedApproval, String> {
-    if let Some(path) = flags.approval_receipt.as_deref() {
-        let var = flags.approval_secret_env.as_deref().ok_or_else(|| {
-            "--approval-receipt requires --approval-secret-env naming a non-empty secret"
-                .to_string()
-        })?;
-        let secret = load_approval_secret(var)?;
-        let receipt = load_approval_receipt(path)?;
-        return Ok(LoadedApproval {
-            secret: Some(secret),
-            receipt: Some(receipt),
-        });
+    match (
+        flags.approval_receipt.as_deref(),
+        flags.approval_secret_env.as_deref(),
+    ) {
+        (None, None) => Ok(LoadedApproval {
+            secret: None,
+            receipt: None,
+        }),
+        (None, Some(_)) => Err(
+            "--approval-secret-env requires --approval-receipt (pass both or neither)".into(),
+        ),
+        (Some(_), None) => Err(
+            "--approval-receipt requires --approval-secret-env naming a non-empty secret".into(),
+        ),
+        (Some(path), Some(var)) => {
+            let secret = load_approval_secret(var)?;
+            let receipt = load_approval_receipt(path)?;
+            Ok(LoadedApproval {
+                secret: Some(secret),
+                receipt: Some(receipt),
+            })
+        }
     }
-    // Secret env without a receipt is ignored (no verification to perform).
-    Ok(LoadedApproval {
-        secret: None,
-        receipt: None,
-    })
 }
 
 fn load_approval_secret(var: &str) -> Result<Vec<u8>, String> {
@@ -511,16 +517,26 @@ fn load_approval_secret(var: &str) -> Result<Vec<u8>, String> {
 }
 
 fn load_approval_receipt(path: &str) -> Result<gate::ApprovalReceipt, String> {
-    let meta = fs::metadata(path).map_err(|_| {
-        "approval receipt file is unreadable".to_string()
-    })?;
-    if meta.is_dir() {
-        return Err("approval receipt path is a directory".into());
+    use std::io::Read;
+
+    let file = fs::File::open(path).map_err(|_| "approval receipt file is unreadable".to_string())?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "approval receipt file is unreadable".to_string())?;
+    // Reject directories, FIFOs, devices, sockets — only regular files.
+    if !meta.is_file() {
+        return Err(if meta.is_dir() {
+            "approval receipt path is a directory".into()
+        } else {
+            "approval receipt path is not a regular file".into()
+        });
     }
-    if meta.len() > MAX_RECEIPT_BYTES {
-        return Err("approval receipt file exceeds 1 MiB limit".into());
-    }
-    let bytes = fs::read(path).map_err(|_| "approval receipt file is unreadable".to_string())?;
+    // Bound the read so special/huge files cannot hang `weave gate`.
+    let mut limited = file.take(MAX_RECEIPT_BYTES + 1);
+    let mut bytes = Vec::new();
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|_| "approval receipt file is unreadable".to_string())?;
     if bytes.len() as u64 > MAX_RECEIPT_BYTES {
         return Err("approval receipt file exceeds 1 MiB limit".into());
     }

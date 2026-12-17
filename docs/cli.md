@@ -131,11 +131,13 @@ Policy JSON (`deny_unknown_fields` — typos fail loudly):
 
 ### Approval receipts (`--approval-receipt`)
 
-`--approval-receipt PATH` loads a JSON `ApprovalReceipt` (max 1 MiB). Directories,
-unreadable files, oversized files, and invalid JSON fail closed with exit 1 and
-**never** echo receipt contents or the HMAC signature. `--approval-receipt`
-requires `--approval-secret-env VAR` naming a non-empty environment variable
-holding the HMAC-SHA256 secret (unset/empty → exit 1).
+`--approval-receipt PATH` loads a JSON `ApprovalReceipt` (max 1 MiB; regular
+files only — directories, FIFOs, and devices are rejected). Unreadable files,
+oversized files, and invalid JSON fail closed with exit 1 and **never** echo
+receipt contents or the HMAC signature. `--approval-receipt` and
+`--approval-secret-env VAR` must be passed together; `VAR` must name a
+non-empty environment variable holding the HMAC-SHA256 secret (either flag
+alone, or unset/empty secret → exit 1).
 
 Verification reuses `weave::receipt` (same canonical payload and constant-time
 compare as `weave-mcp` and Python `weave.governance.ApprovalReceipt`). A valid,

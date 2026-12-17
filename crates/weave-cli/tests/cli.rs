@@ -1118,6 +1118,36 @@ fn gate_approval_receipt_allows_and_rejects_fail_closed() {
     assert!(!stderr.contains(&signature));
     assert!(!stderr.contains(SECRET));
 
+    // --approval-secret-env without --approval-receipt → exit 1.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("--approval-secret-env requires --approval-receipt"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(SECRET));
+    assert!(!stderr.contains(&signature));
+
     // Unset secret env → exit 1.
     let (code, stdout, stderr) = {
         let output = Command::new(env!("CARGO_BIN_EXE_weave"))
