@@ -8,10 +8,13 @@
     (`1..=1000000`, defaults to `N`); burst without rps fails closed.
     Requires `--http`. Invalid/non-numeric values fail closed with
     control-char-safe errors.
-  - Bounded token bucket keyed on TCP peer `IpAddr` + `Instant` (never
-    `X-Forwarded-For`); table capped at 4096 with stale/LRU eviction.
-  - Applied before bearer auth except `GET /healthz` / `GET /readyz`
-    (Kubernetes probes never `429`). Exceeded → `429` + `Retry-After` +
+  - Bounded token bucket keyed on canonical TCP peer `IpAddr` + `Instant`
+    (never `X-Forwarded-For`; IPv6 masked to `/64`); table capped at 4096 with
+    refill-aware stale/batch eviction that never resets an actively denying
+    key (fail closed for newcomers when saturated with denials).
+  - Checked immediately after the request line (before headers/body) and
+    before bearer auth, except `GET /healthz` / `GET /readyz` (Kubernetes
+    probes never `429`). Exceeded → `429` + `Retry-After` +
     `Cache-Control: no-store` + `{"error":"rate limit exceeded"}`.
   - Prometheus `weave_mcp_http_rate_limited_total` when `--metrics` is on.
   - Docs: [mcp-http.md](docs/mcp-http.md), [deployment.md](docs/deployment.md).

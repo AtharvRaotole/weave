@@ -1,15 +1,18 @@
 //! Opt-in per-client-IP token-bucket rate limiting for `weave-mcp --http`.
 //!
-//! Keying uses the TCP peer [`IpAddr`] only — never spoofable
-//! `X-Forwarded-For`. Timing uses [`Instant`] (monotonic). The in-memory
-//! table is hard-capped at [`MAX_RATE_LIMIT_BUCKETS`] with stale-then-LRU
-//! eviction so an IP-rotation flood cannot OOM the process.
+//! Keying uses the TCP peer address only — never spoofable `X-Forwarded-For`.
+//! Addresses are canonicalized (`IpAddr::to_canonical`) and IPv6 is masked to
+//! `/64` so a single prefix cannot rotate through `/128` addresses. Timing uses
+//! [`Instant`] (monotonic). The in-memory table is hard-capped at
+//! [`MAX_RATE_LIMIT_BUCKETS`] with refill-aware stale/batch eviction; actively
+//! denying buckets are never evicted (fail closed for new keys when the table
+//! is saturated with denials).
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
-/// Hard cap on distinct client IPs tracked at once.
+/// Hard cap on distinct rate-limit keys tracked at once.
 pub const MAX_RATE_LIMIT_BUCKETS: usize = 4096;
 /// Buckets idle longer than this are preferred eviction candidates.
 pub const BUCKET_IDLE: Duration = Duration::from_secs(60);
@@ -28,7 +31,7 @@ pub enum RateLimitDecision {
 
 #[derive(Clone, Debug)]
 struct Bucket {
-    /// Current token balance in `[0, burst]`.
+    /// Current token balance in `[0, burst]` as of [`Self::last`].
     tokens: f64,
     /// Last refill / check time (monotonic).
     last: Instant,
@@ -66,15 +69,36 @@ impl RateLimiter {
 
     /// Check-and-consume one token for `ip` at wall-clock-independent `now`.
     pub fn check_at(&mut self, ip: IpAddr, now: Instant) -> RateLimitDecision {
-        self.evict_if_needed(ip, now);
+        let key = rate_limit_key(ip);
+
+        if !self.buckets.contains_key(&key) {
+            match self.make_room_for_insert(now) {
+                Ok(()) => {
+                    self.buckets.insert(
+                        key,
+                        Bucket {
+                            tokens: self.burst,
+                            last: now,
+                            last_seen: now,
+                        },
+                    );
+                }
+                Err(()) => {
+                    // Table saturated with actively-denying buckets: fail closed
+                    // without inserting or resetting any denied key.
+                    return RateLimitDecision::Deny {
+                        retry_after_secs: 1,
+                    };
+                }
+            }
+        }
 
         let burst = self.burst;
         let rps = self.rps;
-        let entry = self.buckets.entry(ip).or_insert_with(|| Bucket {
-            tokens: burst,
-            last: now,
-            last_seen: now,
-        });
+        let entry = self
+            .buckets
+            .get_mut(&key)
+            .expect("bucket inserted or already present");
 
         refill(entry, now, rps, burst);
         entry.last_seen = now;
@@ -95,49 +119,101 @@ impl RateLimiter {
         self.check_at(ip, Instant::now())
     }
 
-    fn evict_if_needed(&mut self, incoming: IpAddr, now: Instant) {
-        if self.buckets.contains_key(&incoming) {
-            return;
-        }
+    /// Make room for one new key. Returns `Err(())` when every slot holds an
+    /// actively denying bucket (do not insert / do not evict denials).
+    fn make_room_for_insert(&mut self, now: Instant) -> Result<(), ()> {
         if self.buckets.len() < MAX_RATE_LIMIT_BUCKETS {
-            return;
+            return Ok(());
         }
 
-        // Pass 1: drop stale (idle > 60s) or full (unused capacity) buckets.
+        let rps = self.rps;
         let burst = self.burst;
-        self.buckets.retain(|_, b| {
-            let idle = now.saturating_duration_since(b.last_seen) <= BUCKET_IDLE;
-            let not_full = b.tokens < burst;
-            idle && not_full
-        });
+
+        // Pass 1: drop idle (last_seen ≥ 60s) or refill-full buckets.
+        self.buckets
+            .retain(|_, b| !is_idle_or_full(b, now, rps, burst));
 
         if self.buckets.len() < MAX_RATE_LIMIT_BUCKETS {
-            return;
+            return Ok(());
         }
 
-        // Pass 2: evict least-recently-seen until there is room.
-        while self.buckets.len() >= MAX_RATE_LIMIT_BUCKETS {
-            let Some(oldest) = self
-                .buckets
-                .iter()
-                .min_by_key(|(_, b)| b.last_seen)
-                .map(|(ip, _)| *ip)
-            else {
+        // Pass 2: amortized batch eviction — remove up to 25% of capacity from
+        // buckets that are NOT currently denying (refilled ≥ 1), oldest first.
+        let target = MAX_RATE_LIMIT_BUCKETS * 3 / 4;
+        let mut candidates: Vec<(IpAddr, Instant)> = self
+            .buckets
+            .iter()
+            .filter(|(_, b)| refilled_tokens(b, now, rps, burst) >= 1.0)
+            .map(|(ip, b)| (*ip, b.last_seen))
+            .collect();
+        candidates.sort_by_key(|(_, last_seen)| *last_seen);
+
+        for (ip, _) in candidates {
+            if self.buckets.len() <= target {
                 break;
-            };
-            self.buckets.remove(&oldest);
+            }
+            if let Some(b) = self.buckets.get(&ip) {
+                if refilled_tokens(b, now, rps, burst) >= 1.0 {
+                    self.buckets.remove(&ip);
+                }
+            }
+        }
+
+        if self.buckets.len() < MAX_RATE_LIMIT_BUCKETS {
+            Ok(())
+        } else {
+            Err(())
         }
     }
 }
 
-fn refill(bucket: &mut Bucket, now: Instant, rps: f64, burst: f64) {
-    let elapsed = now.saturating_duration_since(bucket.last);
-    let elapsed = if elapsed > MAX_REFILL_ELAPSED {
+/// Canonical rate-limit key: IPv4-mapped → IPv4; IPv6 masked to `/64`.
+pub fn rate_limit_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+        IpAddr::V6(v6) => {
+            // Zero the Interface Identifier (lower 64 bits).
+            let masked = u128::from(v6) & (!0u128 << 64);
+            IpAddr::V6(Ipv6Addr::from(masked))
+        }
+    }
+}
+
+fn clamped_elapsed(from: Instant, now: Instant) -> Duration {
+    let elapsed = now.saturating_duration_since(from);
+    if elapsed > MAX_REFILL_ELAPSED {
         MAX_REFILL_ELAPSED
     } else {
         elapsed
-    };
-    let secs = elapsed.as_secs_f64();
+    }
+}
+
+fn refilled_tokens(bucket: &Bucket, now: Instant, rps: f64, burst: f64) -> f64 {
+    let secs = clamped_elapsed(bucket.last, now).as_secs_f64();
+    if !secs.is_finite() || secs <= 0.0 {
+        return bucket.tokens.clamp(0.0, burst);
+    }
+    let add = (secs * rps).clamp(0.0, burst);
+    if !add.is_finite() {
+        return burst;
+    }
+    let next = (bucket.tokens + add).clamp(0.0, burst);
+    if next.is_finite() {
+        next
+    } else {
+        burst
+    }
+}
+
+fn is_idle_or_full(bucket: &Bucket, now: Instant, rps: f64, burst: f64) -> bool {
+    if now.saturating_duration_since(bucket.last_seen) >= BUCKET_IDLE {
+        return true;
+    }
+    refilled_tokens(bucket, now, rps, burst) >= burst
+}
+
+fn refill(bucket: &mut Bucket, now: Instant, rps: f64, burst: f64) {
+    let secs = clamped_elapsed(bucket.last, now).as_secs_f64();
     if !secs.is_finite() || secs <= 0.0 {
         bucket.tokens = bucket.tokens.clamp(0.0, burst);
         return;
@@ -175,7 +251,7 @@ pub fn retry_after_secs(tokens: f64, rps: f64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::net::Ipv4Addr;
 
     fn ip(n: u32) -> IpAddr {
         IpAddr::V4(Ipv4Addr::from(n))
@@ -223,8 +299,6 @@ mod tests {
 
     #[test]
     fn monotonic_clock_ignores_wall_jumps() {
-        // Instant arithmetic is monotonic; advancing Instant refills, while the
-        // limiter never consults SystemTime.
         let mut lim = RateLimiter::new(1, 1);
         let t0 = Instant::now();
         let client = ip(3);
@@ -233,7 +307,6 @@ mod tests {
             lim.check_at(client, t0),
             RateLimitDecision::Deny { .. }
         ));
-        // Same Instant → still denied (no wall-clock cheat).
         assert!(matches!(
             lim.check_at(client, t0),
             RateLimitDecision::Deny { .. }
@@ -249,7 +322,6 @@ mod tests {
         let mut lim = RateLimiter::new(100, 100);
         let t0 = Instant::now();
         for n in 0..(MAX_RATE_LIMIT_BUCKETS as u32 + 500) {
-            // Spread last_seen slightly so LRU has a total order.
             let now = t0 + Duration::from_millis(n as u64);
             let _ = lim.check_at(ip(n + 1), now);
             assert!(
@@ -259,36 +331,141 @@ mod tests {
                 n + 1
             );
         }
-        assert_eq!(lim.len(), MAX_RATE_LIMIT_BUCKETS);
+        assert!(lim.len() <= MAX_RATE_LIMIT_BUCKETS);
     }
 
     #[test]
     fn stale_buckets_evicted_before_lru() {
         let mut lim = RateLimiter::new(1, 1);
         let t0 = Instant::now();
-        // Fill the table.
         for n in 0..MAX_RATE_LIMIT_BUCKETS {
             let _ = lim.check_at(ip(n as u32 + 1), t0);
         }
         assert_eq!(lim.len(), MAX_RATE_LIMIT_BUCKETS);
-        // Age every bucket past idle, then insert one more — should not grow.
         let later = t0 + BUCKET_IDLE + Duration::from_secs(1);
         let _ = lim.check_at(ip(9_000_001), later);
         assert!(lim.len() <= MAX_RATE_LIMIT_BUCKETS);
-        assert!(lim.buckets.contains_key(&ip(9_000_001)));
+        assert!(lim.buckets.contains_key(&rate_limit_key(ip(9_000_001))));
     }
 
     #[test]
-    fn ipv6_clients_are_keyed_separately() {
-        let mut lim = RateLimiter::new(1, 1);
+    fn flood_cannot_reset_actively_denied_ip() {
+        // Victim denied (tokens < 1); other slots still have spare tokens so
+        // batch eviction can make room — but must never remove the victim.
+        let mut lim = RateLimiter::new(10, 10);
         let t0 = Instant::now();
-        let a = IpAddr::V6(Ipv6Addr::LOCALHOST);
-        let b = IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 2));
-        assert_eq!(lim.check_at(a, t0), RateLimitDecision::Allow);
-        assert_eq!(lim.check_at(b, t0), RateLimitDecision::Allow);
+        let victim = ip(1);
+        for _ in 0..10 {
+            assert_eq!(lim.check_at(victim, t0), RateLimitDecision::Allow);
+        }
         assert!(matches!(
-            lim.check_at(a, t0),
+            lim.check_at(victim, t0),
             RateLimitDecision::Deny { .. }
         ));
+
+        for n in 2..=MAX_RATE_LIMIT_BUCKETS as u32 {
+            assert_eq!(lim.check_at(ip(n), t0), RateLimitDecision::Allow);
+        }
+        assert_eq!(lim.len(), MAX_RATE_LIMIT_BUCKETS);
+
+        // Keep `now` fixed so victim does not refill mid-flood; eviction still
+        // has a stable last_seen order from insertion sequence.
+        for n in 0..200u32 {
+            let _ = lim.check_at(ip(10_000_000 + n), t0);
+            assert!(
+                matches!(
+                    lim.check_at(victim, t0),
+                    RateLimitDecision::Deny { .. }
+                ),
+                "victim reset after flood step {n}"
+            );
+            assert!(
+                lim.buckets.contains_key(&rate_limit_key(victim)),
+                "victim bucket missing after flood step {n}"
+            );
+        }
+    }
+
+    #[test]
+    fn saturated_denials_fail_closed_without_evicting() {
+        let mut lim = RateLimiter::new(1, 1);
+        let t0 = Instant::now();
+        for n in 1..=MAX_RATE_LIMIT_BUCKETS as u32 {
+            let ip = ip(n);
+            assert_eq!(lim.check_at(ip, t0), RateLimitDecision::Allow);
+            assert!(matches!(
+                lim.check_at(ip, t0),
+                RateLimitDecision::Deny { .. }
+            ));
+        }
+        assert_eq!(lim.len(), MAX_RATE_LIMIT_BUCKETS);
+
+        let newcomer = ip(9_999_999);
+        assert_eq!(
+            lim.check_at(newcomer, t0),
+            RateLimitDecision::Deny {
+                retry_after_secs: 1
+            }
+        );
+        assert!(!lim.buckets.contains_key(&rate_limit_key(newcomer)));
+        assert_eq!(lim.len(), MAX_RATE_LIMIT_BUCKETS);
+
+        // Original denied IP still denied / present.
+        let victim = ip(1);
+        assert!(matches!(
+            lim.check_at(victim, t0),
+            RateLimitDecision::Deny { .. }
+        ));
+        assert!(lim.buckets.contains_key(&rate_limit_key(victim)));
+    }
+
+    #[test]
+    fn ipv6_same_64_shares_bucket_different_64_separate() {
+        let mut lim = RateLimiter::new(1, 1);
+        let t0 = Instant::now();
+        let a = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 1));
+        let b = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 1, 0, 0, 0, 2));
+        let c = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 2, 0, 0, 0, 1));
+
+        assert_eq!(rate_limit_key(a), rate_limit_key(b));
+        assert_ne!(rate_limit_key(a), rate_limit_key(c));
+
+        assert_eq!(lim.check_at(a, t0), RateLimitDecision::Allow);
+        // Same /64 → already consumed.
+        assert!(matches!(
+            lim.check_at(b, t0),
+            RateLimitDecision::Deny { .. }
+        ));
+        // Different /64 → fresh bucket.
+        assert_eq!(lim.check_at(c, t0), RateLimitDecision::Allow);
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_shares_ipv4_bucket() {
+        let mut lim = RateLimiter::new(1, 1);
+        let t0 = Instant::now();
+        let v4 = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1));
+        let mapped = IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0x7f00, 0x0001));
+        assert_eq!(rate_limit_key(v4), rate_limit_key(mapped));
+        assert_eq!(lim.check_at(v4, t0), RateLimitDecision::Allow);
+        assert!(matches!(
+            lim.check_at(mapped, t0),
+            RateLimitDecision::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn rate_limit_key_masks_ipv6_lower_64() {
+        let full = Ipv6Addr::new(0x2001, 0xdb8, 0xabcd, 0x1234, 0x5678, 0x9abc, 0xdef0, 0x1111);
+        let key = rate_limit_key(IpAddr::V6(full));
+        match key {
+            IpAddr::V6(v6) => {
+                assert_eq!(
+                    v6.segments(),
+                    [0x2001, 0xdb8, 0xabcd, 0x1234, 0, 0, 0, 0]
+                );
+            }
+            other => panic!("expected V6 key, got {other:?}"),
+        }
     }
 }

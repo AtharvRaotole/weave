@@ -10,9 +10,11 @@
 //!
 //! Optional per-peer-IP token-bucket rate limiting (`--rate-limit-rps` /
 //! `--rate-limit-burst`) applies to every path **except** `GET /healthz` and
-//! `GET /readyz`, and runs **before** bearer auth so unauthenticated floods
-//! to `/mcp` get `429` instead of burning CPU on token compares. Client IP
-//! comes from the TCP peer address only (never `X-Forwarded-For`).
+//! `GET /readyz` (query string ignored). The check runs **immediately after
+//! the request line** — before headers or body — and before bearer auth, so
+//! unauthenticated / already-limited floods get `429` without tying up a
+//! worker on a declared 1 MiB body. Client IP comes from the TCP peer address
+//! only (never `X-Forwarded-For`).
 //!
 //! Security defaults are fail-closed: non-loopback binds require a bearer
 //! token unless `--allow-unauthenticated-non-loopback` is set. Browser
@@ -390,6 +392,103 @@ impl State {
     }
 }
 
+fn map_read_error(
+    stream: &mut TcpStream,
+    metrics: Option<&Metrics>,
+    err: ReadError,
+) -> Result<(), String> {
+    match err {
+        ReadError::PayloadTooLarge => write_raw(
+            stream,
+            metrics,
+            413,
+            "Payload Too Large",
+            "application/json",
+            br#"{"error":"payload too large"}"#,
+            &[],
+        ),
+        ReadError::UriTooLong => write_raw(
+            stream,
+            metrics,
+            414,
+            "URI Too Long",
+            "application/json",
+            br#"{"error":"request line too long"}"#,
+            &[],
+        ),
+        ReadError::HeaderTooLarge => write_raw(
+            stream,
+            metrics,
+            431,
+            "Request Header Fields Too Large",
+            "application/json",
+            br#"{"error":"header fields too large"}"#,
+            &[],
+        ),
+        ReadError::NotImplemented(msg) => {
+            let body = json!({"error": msg}).to_string();
+            write_raw(
+                stream,
+                metrics,
+                501,
+                "Not Implemented",
+                "application/json",
+                body.as_bytes(),
+                &[],
+            )
+        }
+        ReadError::BadRequest(msg) => {
+            let body = json!({"error": msg}).to_string();
+            write_raw(
+                stream,
+                metrics,
+                400,
+                "Bad Request",
+                "application/json",
+                body.as_bytes(),
+                &[],
+            )
+        }
+        ReadError::Timeout => write_raw(
+            stream,
+            metrics,
+            408,
+            "Request Timeout",
+            "application/json",
+            br#"{"error":"request timed out"}"#,
+            &[],
+        ),
+        ReadError::Io(err) => Err(err),
+        ReadError::RateLimited { retry_after_secs } => write_rate_limited(
+            stream,
+            metrics,
+            retry_after_secs,
+        ),
+    }
+}
+
+fn write_rate_limited(
+    stream: &mut TcpStream,
+    metrics: Option<&Metrics>,
+    retry_after_secs: u64,
+) -> Result<(), String> {
+    if let Some(m) = metrics {
+        m.record_rate_limited();
+    }
+    write_raw(
+        stream,
+        metrics,
+        429,
+        "Too Many Requests",
+        "application/json",
+        br#"{"error":"rate limit exceeded"}"#,
+        &[
+            ("Retry-After", retry_after_secs.to_string()),
+            ("Cache-Control", "no-store".into()),
+        ],
+    )
+}
+
 fn handle_connection(
     mut stream: TcpStream,
     state: &Arc<State>,
@@ -400,105 +499,36 @@ fn handle_connection(
         .map_err(|err| err.to_string())?;
     let metrics = state.metrics();
     let deadline = Deadline::new(state.opts.request_timeout);
-    let request = match read_http_request(&mut stream, state.opts.max_body_bytes, &deadline) {
-        Ok(req) => req,
-        Err(ReadError::PayloadTooLarge) => {
-            // Do not drain the body: reply and close immediately.
-            return write_raw(
-                &mut stream,
-                metrics,
-                413,
-                "Payload Too Large",
-                "application/json",
-                br#"{"error":"payload too large"}"#,
-                &[],
-            );
+
+    // Rate-limit immediately after the request line (before headers/body) so a
+    // denied IP cannot pin a worker on a huge Content-Length. Probe paths stay
+    // exempt. Poisoned mutex recovers rather than panicking the accept worker.
+    let rate_check = |method: &str, path: &str| -> Result<(), u64> {
+        if probe_path_exempt(method, path) {
+            return Ok(());
         }
-        Err(ReadError::UriTooLong) => {
-            return write_raw(
-                &mut stream,
-                metrics,
-                414,
-                "URI Too Long",
-                "application/json",
-                br#"{"error":"request line too long"}"#,
-                &[],
-            );
+        let Some(limiter) = &state.rate_limiter else {
+            return Ok(());
+        };
+        let decision = limiter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .check(peer_ip);
+        match decision {
+            RateLimitDecision::Allow => Ok(()),
+            RateLimitDecision::Deny { retry_after_secs } => Err(retry_after_secs),
         }
-        Err(ReadError::HeaderTooLarge) => {
-            return write_raw(
-                &mut stream,
-                metrics,
-                431,
-                "Request Header Fields Too Large",
-                "application/json",
-                br#"{"error":"header fields too large"}"#,
-                &[],
-            );
-        }
-        Err(ReadError::NotImplemented(msg)) => {
-            let body = json!({"error": msg}).to_string();
-            return write_raw(
-                &mut stream,
-                metrics,
-                501,
-                "Not Implemented",
-                "application/json",
-                body.as_bytes(),
-                &[],
-            );
-        }
-        Err(ReadError::BadRequest(msg)) => {
-            let body = json!({"error": msg}).to_string();
-            return write_raw(
-                &mut stream,
-                metrics,
-                400,
-                "Bad Request",
-                "application/json",
-                body.as_bytes(),
-                &[],
-            );
-        }
-        Err(ReadError::Timeout) => {
-            return write_raw(
-                &mut stream,
-                metrics,
-                408,
-                "Request Timeout",
-                "application/json",
-                br#"{"error":"request timed out"}"#,
-                &[],
-            );
-        }
-        Err(ReadError::Io(err)) => return Err(err),
     };
 
-    // Rate-limit before bearer auth (except Kubernetes probes) so bad-token
-    // floods to /mcp get 429 instead of constant-time compares. Never key on
-    // X-Forwarded-For — only the TCP peer IP.
-    if !probe_path_exempt(&request.method, &request.path) {
-        if let Some(limiter) = &state.rate_limiter {
-            let decision = limiter.lock().unwrap().check(peer_ip);
-            if let RateLimitDecision::Deny { retry_after_secs } = decision {
-                if let Some(m) = metrics {
-                    m.record_rate_limited();
-                }
-                return write_raw(
-                    &mut stream,
-                    metrics,
-                    429,
-                    "Too Many Requests",
-                    "application/json",
-                    br#"{"error":"rate limit exceeded"}"#,
-                    &[
-                        ("Retry-After", retry_after_secs.to_string()),
-                        ("Cache-Control", "no-store".into()),
-                    ],
-                );
-            }
-        }
-    }
+    let request = match read_http_request(
+        &mut stream,
+        state.opts.max_body_bytes,
+        &deadline,
+        rate_check,
+    ) {
+        Ok(req) => req,
+        Err(err) => return map_read_error(&mut stream, metrics, err),
+    };
 
     if let Some(token) = &state.opts.bearer_token {
         if !bearer_authorized(&request.headers, token) {
@@ -1038,7 +1068,8 @@ fn is_loopback(addr: &SocketAddr) -> bool {
 }
 
 /// `GET /healthz` and `GET /readyz` are never rate-limited so kubelet probes
-/// stay healthy during `/mcp` traffic spikes.
+/// stay healthy during `/mcp` traffic spikes. `path` is already stripped of
+/// any query string by the request-line parser.
 fn probe_path_exempt(method: &str, path: &str) -> bool {
     matches!((method, path), ("GET", "/healthz") | ("GET", "/readyz"))
 }
@@ -1100,13 +1131,19 @@ enum ReadError {
     BadRequest(String),
     Timeout,
     Io(String),
+    /// Rate limited after the request line; headers/body were not read.
+    RateLimited { retry_after_secs: u64 },
 }
 
-fn read_http_request(
+fn read_http_request<F>(
     stream: &mut TcpStream,
     max_body: usize,
     deadline: &Deadline,
-) -> Result<HttpRequest, ReadError> {
+    rate_check: F,
+) -> Result<HttpRequest, ReadError>
+where
+    F: FnOnce(&str, &str) -> Result<(), u64>,
+{
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| ReadError::Io(e.to_string()))?);
     let request_line = read_line_limited(&mut reader, stream, deadline, MAX_LINE_BYTES, true)?;
     if request_line.is_empty() {
@@ -1126,6 +1163,11 @@ fn read_http_request(
         .next()
         .unwrap_or(target.as_str())
         .to_string();
+
+    // Fail closed on rate limit before touching headers or the body.
+    if let Err(retry_after_secs) = rate_check(&method, &path) {
+        return Err(ReadError::RateLimited { retry_after_secs });
+    }
 
     let mut headers = Vec::new();
     let mut header_bytes = 0usize;

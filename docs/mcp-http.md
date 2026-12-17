@@ -70,13 +70,16 @@ Security defaults:
   bucket at sustained `N` req/s (`1..=100000`). **`--rate-limit-burst M`**
   sets burst capacity (`1..=1000000`; defaults to `N`). Burst without rps
   fails closed at startup. Keys on the TCP peer `IpAddr` only (never
-  `X-Forwarded-For`). Rate limiting runs **before** bearer auth on every path
-  except `GET /healthz` and `GET /readyz` (so probe traffic never gets `429`,
-  while bad-token floods to `/mcp` do). Exceeded → `429 Too Many Requests` with
+  `X-Forwarded-For`; IPv6 is keyed by `/64`). Rate limiting runs **immediately
+  after the request line** (before headers/body) and before bearer auth on
+  every path except `GET /healthz` and `GET /readyz` (query string ignored), so
+  probe traffic never gets `429` while already-limited floods cannot pin a
+  worker on a declared large body. Exceeded → `429 Too Many Requests` with
   `Retry-After` (≥ 1), `Cache-Control: no-store`, and
   `{"error":"rate limit exceeded"}` (no client IP echo). Counter
   `weave_mcp_http_rate_limited_total` increments on each `429` when
-  `--metrics` is enabled. The IP table is capped (4096) with stale/LRU eviction.
+  `--metrics` is enabled. The IP table is capped (4096); actively denying
+  buckets are never evicted (fail closed for new keys when saturated).
 - **`--probe URL`**: one-shot HTTP/1.1 `GET` for Kubernetes exec probes (no
   `curl`/`wget`). Accepts `http://host:port/path` only (IPv6 as
   `http://[::1]:8080/readyz`). Optional `--auth-token-env VAR` sends

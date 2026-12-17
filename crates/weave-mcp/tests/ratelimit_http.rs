@@ -242,6 +242,51 @@ fn x_forwarded_for_does_not_bypass_peer_ip_limit() {
 }
 
 #[test]
+fn rate_limited_ip_rejected_before_body_read() {
+    use std::time::Instant;
+
+    let server = weave_mcp::http::serve(ServerConfig::default(), opts(1, 1, false)).unwrap();
+    let base = format!("http://{}", server.addr());
+    let host = base.strip_prefix("http://").unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+
+    // Exhaust the burst.
+    assert_eq!(post_mcp(&base, &[]).status, 200);
+    assert_eq!(post_mcp(&base, &[]).status, 429);
+
+    // Declared 1 MiB body, send only the request line + headers, then wait for
+    // the response — must 429 immediately without waiting for the body.
+    let mut stream = TcpStream::connect(host).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: 1048576\r\n\r\n"
+    );
+    let started = Instant::now();
+    stream.write_all(req.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    // Deliberately do NOT write the body.
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "rate-limited reply must not wait for body; took {elapsed:?}"
+    );
+    let head = std::str::from_utf8(&raw).unwrap_or("");
+    assert!(
+        head.starts_with("HTTP/1.1 429"),
+        "expected 429 before body read, got:\n{head}"
+    );
+    assert!(head.contains("Retry-After:"));
+    assert!(head.contains("Cache-Control: no-store"));
+    assert!(head.contains(r#"{"error":"rate limit exceeded"}"#));
+
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
 fn cli_rejects_burst_without_rps_and_bad_values() {
     let bin = env!("CARGO_BIN_EXE_weave-mcp");
     let run = |args: &[&str]| {

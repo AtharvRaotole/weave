@@ -37,7 +37,9 @@ pub use metrics::{ApprovalOutcome, Metrics, PolicyDecisionMetric};
 pub use probe::{
     parse_probe_url, run_probe, validate_probe_bearer_token, ProbeTarget, PROBE_TIMEOUT,
 };
-pub use ratelimit::{RateLimitDecision, RateLimiter, MAX_RATE_LIMIT_BUCKETS};
+pub use ratelimit::{
+    rate_limit_key, RateLimitDecision, RateLimiter, MAX_RATE_LIMIT_BUCKETS,
+};
 pub use schema::{plan_json_from_tool_text, plan_output_schema, validate_plan_json, PLAN_SCHEMA_URI};
 pub use upstream::{Upstream, UpstreamConfig};
 
