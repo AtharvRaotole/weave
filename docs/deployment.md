@@ -248,6 +248,7 @@ Exposed series (low cardinality only):
 | `weave_mcp_approvals_total` | counter | `outcome="accepted\|rejected\|replayed\|error"` |
 | `weave_mcp_audit_write_errors_total` | counter | — |
 | `weave_mcp_http_rate_limited_total` | counter | — |
+| `weave_mcp_policy_reloads_total` | counter | `result="ok\|error"` |
 | `weave_mcp_inflight_requests` | gauge | — |
 
 No tool names, args, session IDs, approver PII, secrets, or signatures appear in
@@ -258,6 +259,8 @@ label values or metric text.
 - [ ] `--auth-token-env WEAVE_MCP_TOKEN` (or `--bearer-token` / env) on every
       non-loopback bind; never commit the token
 - [ ] `--policy` fail-closed at startup; treat missing/invalid policy as deploy failure
+- [ ] Prefer `SIGHUP` (atomic rename of policy file) over pod restart for policy
+      rolls; confirm `weave_mcp_policy_reloads_total` and audit `policy_reload`
 - [ ] `--audit-log` on a durable volume **and** `--audit-fail-closed`
       (optional `--audit-chain`; verify with `weave audit --verify-chain
       --expected-head …` / `--anchor …`, so tail truncation and rollbacks are

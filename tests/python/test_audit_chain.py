@@ -196,3 +196,25 @@ def test_missing_file_is_unreadable_not_directory(tmp_path: Path):
     result = verify_audit_log(missing)
     assert not result.valid
     assert result.failure_reason == "audit log is unreadable"
+
+
+def test_policy_reload_extra_fields_are_accepted():
+    """weave-mcp SIGHUP audit lines must verify in Python (no unknown-field reject)."""
+    entry = {
+        "ts": "2024-01-15T12:00:00Z",
+        "transport": "http",
+        "event": "policy_reload",
+        "decision": "allowed",
+        "duration_ms": 2,
+        "outcome": "ok",
+        "previous_policy_digest": "sha256:" + ("a" * 64),
+        "policy_digest": "sha256:" + ("b" * 64),
+        "seq": 1,
+        "prev_hash": AUDIT_CHAIN_GENESIS_HASH,
+    }
+    entry["entry_hash"] = compute_audit_entry_hash(entry)
+    line = json.dumps(entry, separators=(",", ":"), ensure_ascii=False)
+    result = verify_audit_chain_lines([line])
+    assert result.valid, result.failure_reason
+    assert result.total_events == 1
+    assert result.allowed == 1

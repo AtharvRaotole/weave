@@ -79,6 +79,12 @@ pub struct AuditEvent {
     pub approved_by: Option<String>,
     pub violations: Vec<String>,
     pub duration_ms: u64,
+    /// Present for `policy_reload` (`"ok"` / `"error"`).
+    pub reload_outcome: Option<&'static str>,
+    /// Digest active before a `policy_reload` attempt.
+    pub previous_policy_digest: Option<String>,
+    /// New content digest on successful `policy_reload`.
+    pub policy_digest: Option<String>,
 }
 
 struct AuditInner {
@@ -307,6 +313,15 @@ fn event_json_map(event: &AuditEvent) -> Map<String, Json> {
     }
     if !event.violations.is_empty() {
         obj.insert("violations".into(), json!(event.violations));
+    }
+    if let Some(outcome) = event.reload_outcome {
+        obj.insert("outcome".into(), json!(outcome));
+    }
+    if let Some(prev) = &event.previous_policy_digest {
+        obj.insert("previous_policy_digest".into(), json!(prev));
+    }
+    if let Some(digest) = &event.policy_digest {
+        obj.insert("policy_digest".into(), json!(digest));
     }
     obj
 }
@@ -636,6 +651,9 @@ mod tests {
             approved_by: Some("alice".into()),
             violations: Vec::new(),
             duration_ms: 12,
+            reload_outcome: None,
+            previous_policy_digest: None,
+            policy_digest: None,
         }
     }
 
@@ -775,6 +793,9 @@ mod tests {
                         approved_by: None,
                         violations: Vec::new(),
                         duration_ms: 1,
+                        reload_outcome: None,
+                        previous_policy_digest: None,
+                        policy_digest: None,
                     })
                 }));
             }

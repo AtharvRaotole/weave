@@ -390,6 +390,10 @@ fn parse_audit_event(value: &Json) -> Result<AuditEvent, String> {
         "seq",
         "prev_hash",
         "entry_hash",
+        // Optional `policy_reload` fields from `weave-mcp` SIGHUP hot-reload.
+        "outcome",
+        "previous_policy_digest",
+        "policy_digest",
     ];
     for key in obj.keys() {
         if !KNOWN.contains(&key.as_str()) {
@@ -420,13 +424,52 @@ fn parse_audit_event(value: &Json) -> Result<AuditEvent, String> {
     let _prev_hash = optional_string(obj, "prev_hash")?;
     let _entry_hash = optional_string(obj, "entry_hash")?;
 
+    // Optional SIGHUP policy-reload fields (type-check when present).
+    let outcome = optional_string(obj, "outcome")?;
+    if let Some(ref outcome) = outcome {
+        if outcome != "ok" && outcome != "error" {
+            return Err("invalid outcome".into());
+        }
+    }
+    let previous_policy_digest = optional_string(obj, "previous_policy_digest")?;
+    if let Some(ref digest) = previous_policy_digest {
+        if !is_audit_chain_hash(digest) {
+            return Err("invalid previous_policy_digest".into());
+        }
+    }
+    let policy_digest = optional_string(obj, "policy_digest")?;
+    if let Some(ref digest) = policy_digest {
+        if !is_audit_chain_hash(digest) {
+            return Err("invalid policy_digest".into());
+        }
+    }
+    if event == "policy_reload" {
+        // Fail closed on malformed reload records (never echo values).
+        if outcome.is_none() {
+            return Err("policy_reload missing outcome".into());
+        }
+        if previous_policy_digest.is_none() {
+            return Err("policy_reload missing previous_policy_digest".into());
+        }
+    }
+
     // Transport must be one of the weave-mcp labels when present.
     if transport != "stdio" && transport != "http" {
         return Err("invalid transport".into());
     }
 
     // Validated above for schema fidelity; only summary fields are retained.
-    let _ = (transport, event, duration_ms, session_id, tool, plan_hash);
+    let _ = (
+        transport,
+        event,
+        duration_ms,
+        session_id,
+        tool,
+        plan_hash,
+        outcome,
+        previous_policy_digest,
+        policy_digest,
+    );
 
     Ok(AuditEvent {
         ts,
@@ -773,6 +816,56 @@ mod tests {
         assert!(err.contains("line 1"), "{err}");
         assert!(err.contains("invalid decision"), "{err}");
         assert!(!err.contains("maybe"), "must not echo bad value: {err}");
+    }
+
+    #[test]
+    fn accepts_policy_reload_fields_and_summarizes() {
+        let path = temp_path("policy-reload.jsonl");
+        let digest_a = format!("sha256:{}", "a".repeat(64));
+        let digest_b = format!("sha256:{}", "b".repeat(64));
+        let line = json!({
+            "ts": "2024-01-15T12:00:00Z",
+            "transport": "http",
+            "event": "policy_reload",
+            "decision": "allowed",
+            "duration_ms": 3,
+            "outcome": "ok",
+            "previous_policy_digest": digest_a,
+            "policy_digest": digest_b,
+        });
+        fs::write(&path, format!("{line}\n")).unwrap();
+        let summary = summarize_audit_log(&path, None).unwrap();
+        assert_eq!(summary.total_events, 1);
+        assert_eq!(summary.by_decision["allowed"], 1);
+
+        let err_line = json!({
+            "ts": "2024-01-15T12:00:01Z",
+            "transport": "http",
+            "event": "policy_reload",
+            "decision": "error",
+            "duration_ms": 1,
+            "outcome": "error",
+            "previous_policy_digest": digest_b,
+            "violations": ["invalid policy JSON"],
+        });
+        fs::write(&path, format!("{line}\n{err_line}\n")).unwrap();
+        let summary = summarize_audit_log(&path, None).unwrap();
+        assert_eq!(summary.total_events, 2);
+        assert_eq!(summary.by_decision["error"], 1);
+
+        // Unknown field still rejected.
+        let planted = "PLANTED-UNKNOWN-FIELD-do-not-leak";
+        fs::write(
+            &path,
+            format!(
+                r#"{{"ts":"2024-01-15T12:00:00Z","transport":"stdio","event":"weave_run","decision":"allowed","duration_ms":1,"{planted}":true}}
+"#
+            ),
+        )
+        .unwrap();
+        let err = summarize_audit_log(&path, None).unwrap_err();
+        assert!(err.contains("unknown field"), "{err}");
+        assert!(!err.contains(planted), "{err}");
     }
 
     #[test]

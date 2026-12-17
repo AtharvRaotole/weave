@@ -20,6 +20,8 @@ pub struct Metrics {
     approval_error: AtomicU64,
     audit_write_errors: AtomicU64,
     http_rate_limited: AtomicU64,
+    policy_reload_ok: AtomicU64,
+    policy_reload_error: AtomicU64,
     inflight_requests: AtomicUsize,
 }
 
@@ -62,6 +64,22 @@ impl PolicyDecisionMetric {
         match self {
             Self::Allowed => "allowed",
             Self::Denied => "denied",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// `SIGHUP` policy reload result (`ok` / `error`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolicyReloadMetric {
+    Ok,
+    Error,
+}
+
+impl PolicyReloadMetric {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
             Self::Error => "error",
         }
     }
@@ -125,6 +143,13 @@ impl Metrics {
     /// Incremented once per HTTP `429 Too Many Requests` rate-limit response.
     pub fn record_rate_limited(&self) {
         self.http_rate_limited.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_policy_reload(&self, result: PolicyReloadMetric) {
+        match result {
+            PolicyReloadMetric::Ok => self.policy_reload_ok.fetch_add(1, Ordering::Relaxed),
+            PolicyReloadMetric::Error => self.policy_reload_error.fetch_add(1, Ordering::Relaxed),
+        };
     }
 
     pub fn inflight_inc(&self) {
@@ -220,6 +245,25 @@ impl Metrics {
             self.http_rate_limited.load(Ordering::Relaxed)
         ));
 
+        out.push_str(
+            "# HELP weave_mcp_policy_reloads_total SIGHUP policy hot-reload attempts (ok/error).\n",
+        );
+        out.push_str("# TYPE weave_mcp_policy_reloads_total counter\n");
+        for (label, value) in [
+            (
+                PolicyReloadMetric::Ok.label(),
+                self.policy_reload_ok.load(Ordering::Relaxed),
+            ),
+            (
+                PolicyReloadMetric::Error.label(),
+                self.policy_reload_error.load(Ordering::Relaxed),
+            ),
+        ] {
+            out.push_str(&format!(
+                "weave_mcp_policy_reloads_total{{result=\"{label}\"}} {value}\n"
+            ));
+        }
+
         out.push_str("# HELP weave_mcp_inflight_requests In-flight HTTP requests currently being handled.\n");
         out.push_str("# TYPE weave_mcp_inflight_requests gauge\n");
         out.push_str(&format!(
@@ -245,6 +289,8 @@ mod tests {
         m.record_approval(ApprovalOutcome::Error);
         m.record_audit_write_error();
         m.record_rate_limited();
+        m.record_policy_reload(PolicyReloadMetric::Ok);
+        m.record_policy_reload(PolicyReloadMetric::Error);
         m.inflight_inc();
         let text = m.render();
         assert!(text.contains("# HELP weave_mcp_http_requests_total"));
@@ -259,6 +305,8 @@ mod tests {
         assert!(text.contains("# HELP weave_mcp_http_rate_limited_total"));
         assert!(text.contains("# TYPE weave_mcp_http_rate_limited_total counter"));
         assert!(text.contains("weave_mcp_http_rate_limited_total 1"));
+        assert!(text.contains("weave_mcp_policy_reloads_total{result=\"ok\"} 1"));
+        assert!(text.contains("weave_mcp_policy_reloads_total{result=\"error\"} 1"));
         assert!(text.contains("weave_mcp_inflight_requests 1"));
         assert!(!text.contains("signature"));
         assert!(!text.contains("secret"));

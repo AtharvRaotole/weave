@@ -328,4 +328,24 @@ describe("verifyAuditLog adversarial", () => {
     assert.equal(result.valid, false);
     assert.ok((result.failureReason ?? "").includes("anchor"));
   });
+
+  it("accepts weave-mcp policy_reload extra fields", () => {
+    const entry: Record<string, unknown> = {
+      ts: "2024-01-15T12:00:00Z",
+      transport: "http",
+      event: "policy_reload",
+      decision: "allowed",
+      duration_ms: 2,
+      outcome: "ok",
+      previous_policy_digest: `sha256:${"a".repeat(64)}`,
+      policy_digest: `sha256:${"b".repeat(64)}`,
+      seq: 1,
+      prev_hash: AUDIT_CHAIN_GENESIS_HASH,
+    };
+    entry.entry_hash = computeAuditEntryHash(entry);
+    const result = verifyAuditChainLines([JSON.stringify(entry)]);
+    assert.equal(result.valid, true, result.failureReason ?? "");
+    assert.equal(result.totalEvents, 1);
+    assert.equal(result.allowed, 1);
+  });
 });

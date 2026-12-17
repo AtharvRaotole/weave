@@ -66,6 +66,13 @@ Security defaults:
 - `SIGTERM` / `SIGINT` drain in-flight requests up to `--shutdown-grace-secs`
   (default `10`, must be `1..=86400`, requires `--http`) then exit `0`.
   Non-numeric / `0` / `>86400` values fail closed at startup.
+- **`SIGHUP` policy hot-reload** (Unix; Windows no-op): with `--policy PATH`,
+  reloads the same path atomically without dropping HTTP/stdio sessions.
+  Invalid / missing / FIFO / oversized files **fail closed** (previous policy
+  stays active). Without `--policy`, `SIGHUP` is a safe no-op. Emits
+  `weave_mcp_policy_reloads_total{result="ok|error"}` and an audit
+  `policy_reload` line when `--audit-log` is set. Under `--audit-fail-closed`,
+  a failed audit write aborts the swap.
 - **`--rate-limit-rps N`** (opt-in, requires `--http`): per-client-IP token
   bucket at sustained `N` req/s (`1..=100000`). **`--rate-limit-burst M`**
   sets burst capacity (`1..=1000000`; defaults to `N`). Burst without rps
@@ -124,6 +131,11 @@ holding the plan.v1 object. Clients can generate typed bindings from:
 `require_approval_for_effects`). Missing, unreadable, malformed, unknown-key,
 or invalid-effect policies make `weave-mcp` exit non-zero immediately — it
 never serves without the requested policy.
+
+On Unix, send `SIGHUP` to reload `PATH` live (write temp + `rename`, then
+`kill -HUP <pid>`). Reloads use the same hardened reader + `policy_digest` as
+`weave policy digest`. Failures keep the previous policy; sessions and
+`/healthz` stay up.
 
 Policy fields:
 
