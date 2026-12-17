@@ -216,6 +216,85 @@ describe("verifyAuditLog adversarial", () => {
     }
   });
 
+  it("top-level seq scanner ignores nested keys and uses last duplicate", () => {
+    const hash = `sha256:${"a".repeat(64)}`;
+    const base =
+      `"ts":"2024-01-15T12:00:00Z","decision":"allowed",` +
+      `"prev_hash":"${AUDIT_CHAIN_GENESIS_HASH}","entry_hash":"${hash}"`;
+
+    // Nested {"seq":1} before top-level "seq":1.0 → reject (top-level is 1.0).
+    {
+      const line = `{"meta":{"seq":1},${base},"seq":1.0}`;
+      const result = verifyAuditChainLines([line]);
+      assert.equal(result.valid, false, "nested int + top-level 1.0");
+      assert.ok((result.failureReason ?? "").includes("seq"));
+    }
+
+    // Duplicate top-level "seq":1 then "seq":1.0 → reject (last wins = 1.0).
+    {
+      const line = `{${base},"seq":1,"seq":1.0}`;
+      const result = verifyAuditChainLines([line]);
+      assert.equal(result.valid, false, "dup 1 then 1.0");
+      assert.ok((result.failureReason ?? "").includes("seq"));
+    }
+
+    // Duplicate top-level "seq":1.0 then "seq":1 → last wins = 1 (strict int OK
+    // for the raw check; still fails entry_hash mismatch / etc.).
+    {
+      const line = `{${base},"seq":1.0,"seq":1}`;
+      const result = verifyAuditChainLines([line]);
+      // Raw seq token is strict "1"; must NOT fail for float-looking earlier key.
+      // It may still fail entry_hash — but not solely due to mistaking 1.0 as seq.
+      if (!result.valid) {
+        assert.ok(
+          !(result.failureReason ?? "").includes("wrong-typed seq") &&
+            !(result.failureReason ?? "").includes("missing or wrong-typed seq"),
+          `dup 1.0 then 1 should not fail typed-seq: ${result.failureReason}`,
+        );
+      }
+    }
+
+    // Nested {"seq":1.0} with top-level "seq":1 → accept raw-seq check.
+    {
+      const line = `{"meta":{"seq":1.0},${base},"seq":1}`;
+      const result = verifyAuditChainLines([line]);
+      if (!result.valid) {
+        assert.ok(
+          !(result.failureReason ?? "").includes("missing or wrong-typed seq"),
+          `nested 1.0 + top-level 1: ${result.failureReason}`,
+        );
+      }
+    }
+
+    // Unicode-escaped top-level key "\u0073eq":1 → treat as "seq".
+    {
+      const line = `{${base},"\\u0073eq":1}`;
+      const result = verifyAuditChainLines([line]);
+      // Raw check must see seq=1; failure (if any) is hash/canonical, not missing seq.
+      if (!result.valid) {
+        assert.ok(
+          !(result.failureReason ?? "").includes("missing or wrong-typed seq"),
+          `unicode-escaped seq key: ${result.failureReason}`,
+        );
+      }
+    }
+  });
+
+  it("rejects BOM-prefixed audit log file (parity with Rust/Python)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "weave-audit-"));
+    const path = join(dir, "bom.jsonl");
+    const body = (doc.valid_chain.lines.join("\n") + "\n");
+    const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+    writeFileSync(path, Buffer.concat([bom, Buffer.from(body, "utf8")]));
+    const result = verifyAuditLog(path);
+    assert.equal(result.valid, false);
+    assert.ok(
+      (result.failureReason ?? "").includes("malformed JSON") ||
+        (result.failureReason ?? "").includes("UTF-8"),
+      result.failureReason ?? "",
+    );
+  });
+
   it("rejects lone UTF-16 surrogate in JSON string", () => {
     const line =
       '{"ts":"2024-01-15T12:00:00Z","decision":"allowed","seq":1,' +

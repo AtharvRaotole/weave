@@ -95,17 +95,169 @@ function assertNoLoneSurrogates(value: unknown): void {
   }
 }
 
+/** Skip JSON whitespace; return next index. */
+function skipJsonWs(s: string, i: number): number {
+  while (i < s.length) {
+    const c = s.charCodeAt(i);
+    if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+/**
+ * Read a JSON string literal starting at `i` (must be `"`). Returns end index
+ * exclusive and the raw quoted token (including quotes).
+ */
+function readJsonStringToken(
+  s: string,
+  i: number,
+): { end: number; raw: string } | null {
+  if (s.charCodeAt(i) !== 0x22) return null;
+  let j = i + 1;
+  while (j < s.length) {
+    const c = s.charCodeAt(j);
+    if (c === 0x5c) {
+      // Escape: skip backslash + next code unit (sufficient for scanning).
+      j += 2;
+      continue;
+    }
+    if (c === 0x22) {
+      j += 1;
+      return { end: j, raw: s.slice(i, j) };
+    }
+    j += 1;
+  }
+  return null;
+}
+
+/**
+ * Skip one JSON value starting at `i`. Returns end index exclusive, or null.
+ * Tracks nesting so nested `"seq"` keys are ignored by the top-level walker.
+ */
+function skipJsonValue(s: string, i: number): number | null {
+  i = skipJsonWs(s, i);
+  if (i >= s.length) return null;
+  const c = s.charCodeAt(i);
+  if (c === 0x22) {
+    // string
+    const tok = readJsonStringToken(s, i);
+    return tok ? tok.end : null;
+  }
+  if (c === 0x7b) {
+    // object `{`
+    let depth = 1;
+    let j = i + 1;
+    while (j < s.length && depth > 0) {
+      const ch = s.charCodeAt(j);
+      if (ch === 0x22) {
+        const tok = readJsonStringToken(s, j);
+        if (!tok) return null;
+        j = tok.end;
+        continue;
+      }
+      if (ch === 0x7b) depth += 1;
+      else if (ch === 0x7d) depth -= 1;
+      j += 1;
+    }
+    return depth === 0 ? j : null;
+  }
+  if (c === 0x5b) {
+    // array `[`
+    let depth = 1;
+    let j = i + 1;
+    while (j < s.length && depth > 0) {
+      const ch = s.charCodeAt(j);
+      if (ch === 0x22) {
+        const tok = readJsonStringToken(s, j);
+        if (!tok) return null;
+        j = tok.end;
+        continue;
+      }
+      if (ch === 0x5b) depth += 1;
+      else if (ch === 0x5d) depth -= 1;
+      j += 1;
+    }
+    return depth === 0 ? j : null;
+  }
+  // number / true / false / null — consume until structural delimiter
+  let j = i;
+  while (j < s.length) {
+    const ch = s.charCodeAt(j);
+    if (
+      ch === 0x2c || // ,
+      ch === 0x7d || // }
+      ch === 0x5d || // ]
+      ch === 0x20 ||
+      ch === 0x09 ||
+      ch === 0x0a ||
+      ch === 0x0d
+    ) {
+      break;
+    }
+    j += 1;
+  }
+  return j > i ? j : null;
+}
+
+/**
+ * Extract the raw value token of the last top-level `"seq"` key (JSON.parse
+ * last-wins semantics). Decodes unicode-escaped keys via `JSON.parse`.
+ * Returns null when no top-level seq key is present or the line is not an object.
+ */
+function lastTopLevelSeqRawToken(line: string): string | null {
+  let i = skipJsonWs(line, 0);
+  if (line.charCodeAt(i) !== 0x7b) return null;
+  i += 1;
+  let lastSeq: string | null = null;
+  i = skipJsonWs(line, i);
+  if (line.charCodeAt(i) === 0x7d) return null;
+
+  while (i < line.length) {
+    i = skipJsonWs(line, i);
+    if (line.charCodeAt(i) === 0x7d) break;
+    const keyTok = readJsonStringToken(line, i);
+    if (!keyTok) return null;
+    let key: string;
+    try {
+      key = JSON.parse(keyTok.raw) as string;
+    } catch {
+      return null;
+    }
+    i = skipJsonWs(line, keyTok.end);
+    if (line.charCodeAt(i) !== 0x3a) return null; // :
+    i += 1;
+    i = skipJsonWs(line, i);
+    const valueStart = i;
+    const valueEnd = skipJsonValue(line, i);
+    if (valueEnd === null) return null;
+    if (key === "seq") {
+      lastSeq = line.slice(valueStart, valueEnd).trim();
+    }
+    i = skipJsonWs(line, valueEnd);
+    if (line.charCodeAt(i) === 0x2c) {
+      i += 1;
+      continue;
+    }
+    if (line.charCodeAt(i) === 0x7d) break;
+    // Unexpected token
+    return null;
+  }
+  return lastSeq;
+}
+
 /**
  * True when the raw JSON line encodes top-level `"seq"` as a strict integer
- * token (digits only, optional leading `-`). Rejects `1.0` / `1e0` which
- * `JSON.parse` would coerce to the number `1` in JavaScript.
+ * token (`0` or `[1-9][0-9]*`). Rejects `1.0` / `1e0` / negatives which
+ * `JSON.parse` would coerce in JavaScript.
  */
 function rawSeqIsStrictInteger(line: string): boolean {
-  const match = /"seq"\s*:\s*(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(
-    line,
-  );
-  if (!match) return false;
-  return /^-?(?:0|[1-9]\d*)$/.test(match[1]!);
+  const token = lastTopLevelSeqRawToken(line);
+  if (token === null) return false;
+  return /^(?:0|[1-9][0-9]*)$/.test(token);
 }
 
 /**
@@ -585,7 +737,9 @@ function openRegularAuditFile(path: string): number {
  * Read JSONL lines with a 1 MiB per-line cap. Rejects truncated trailing
  * content (no final newline). Yields line bytes without the trailing `\n`.
  */
-const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true });
+// ignoreBOM: true keeps a leading EF BB BF in the decoded string so BOM-prefixed
+// logs fail closed as malformed JSON (parity with Rust/Python).
+const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function decodeUtf8Line(line: Buffer, lineNo: number): string {
   try {
