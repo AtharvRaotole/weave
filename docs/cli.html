@@ -39,7 +39,16 @@ weave trace PATH
 weave diff TRACE_A TRACE_B [--json]
 weave audit LOG_PATH [--format text|json] [--filter-decision allowed|denied|error]
             [--fail-on-denied] [--verify-chain]
-            [--expected-head sha256:HEX] [--anchor SEQ:sha256:HEX]</pre>
+            [--expected-head sha256:HEX] [--anchor SEQ:sha256:HEX]
+weave receipt sign &lt;plan.wv | -&gt; | --plan-hash sha256:HEX
+            --approved-by APPROVER --secret-env VAR
+            [--ttl-secs N | --expires-at RFC3339]
+            [--policy-id ID] [--allow-write TOOL]... [--tools-file PATH] [--tool ...]
+            [--out PATH]
+weave receipt verify &lt;receipt.json&gt;
+            (--plan &lt;plan.wv | -&gt; | --plan-hash sha256:HEX)
+            --secret-env VAR [--policy-id ID] [--max-ttl-secs N]
+            [--tools-file PATH] [--tool ...] [--format text|json]</pre>
 
     <p><code>FILE</code> may be <code>-</code> to read the Weave script from stdin (hard-capped at 4&nbsp;MiB). <code>--tools-file</code> accepts a JSON array or <code>{ "tools": [...] }</code> with <code>name</code>, <code>effect</code>, and optional <code>arity</code>, <code>reads</code>, <code>writes</code>, <code>behavior</code>, <code>result</code>.</p>
     <p><code>behavior=echo</code> returns the single positional argument. <code>behavior=const</code> returns the <code>result</code> string. Effects are <code>pure</code>, <code>read</code>, <code>reversible</code>, and <code>irreversible</code>.</p>
@@ -57,11 +66,14 @@ weave audit LOG_PATH [--format text|json] [--filter-decision allowed|denied|erro
     <p>Policy fields: <code>policy_id</code>, <code>forbid_writes</code>, <code>deny_effects</code>, <code>require_approval_for_effects</code>, <code>deny_tools</code>, <code>allow_tools</code>, <code>max_calls</code>, <code>max_fan_out</code>, <code>max_stages</code>. Empty/whitespace <code>policy_id</code>, unknown policy keys, and misspelled effects fail closed (exit 1). Unbounded loops fail closed when <code>max_calls</code> / <code>max_fan_out</code> / <code>max_stages</code> are set. When <code>policy_id</code> is set, verified receipts must match; non-empty receipt <code>allowed_writes</code> must cover every write-effect tool.</p>
     <p>When the policy lists <code>require_approval_for_effects</code>, pass both <code>--approval-receipt PATH</code> (JSON <code>ApprovalReceipt</code>, max 1&nbsp;MiB, regular files only) and <code>--approval-secret-env VAR</code> (non-empty HMAC secret). Either flag alone, directories/FIFOs/devices, unreadable/oversized files, invalid JSON, and missing/empty secrets exit 1 without echoing receipt contents or signatures. A valid receipt never bypasses hard denials. Optional <code>--receipt-max-ttl-secs SECS</code> (<code>&gt;= 1</code>) rejects receipts that omit <code>expires_at</code> or exceed <code>now+SECS</code> (requires <code>--approval-receipt</code>). JSON output may include <code>approved_by</code>; text/JSON/SARIF never include the signature. SARIF rule id: <code>weave/gate/require-approval</code>.</p>
 
+    <h2>Receipt mint / verify</h2>
+    <p><code>weave receipt sign</code> and <code>weave receipt verify</code> mint and check the same canonical HMAC-SHA256 <code>ApprovalReceipt</code> used by <code>weave gate</code>, <code>weave-mcp</code>, Python <code>weave.governance</code>, and <code>@weave-lang/sdk</code>. Provide exactly one of a <code>.wv</code> plan (compiled with optional <code>--tools-file</code> / <code>--tool</code> so <code>plan_hash</code> matches <code>weave gate</code>) or <code>--plan-hash sha256:HEX</code>. The HMAC secret is read only from <code>--secret-env</code> (never as a CLI flag). Optional <code>--ttl-secs</code> / <code>--expires-at</code> (mutually exclusive), <code>--policy-id</code>, and repeatable <code>--allow-write</code>. <code>--out PATH</code> writes mode <code>0600</code> on Unix and rejects FIFO/device targets. <code>verify</code> exits <code>0</code> when valid, <code>2</code> when the receipt parses but checks fail, and <code>1</code> for usage/IO/malformed JSON — never echoing the secret or <code>signature</code>.</p>
+
     <h2>Exit codes</h2>
     <ul>
-      <li><code>0</code> — success / identical / policy allowed / audit clean (SARIF with empty <code>results</code>)</li>
-      <li><code>2</code> — <code>gate</code> denied, <code>diff</code> diverged, or <code>audit --fail-on-denied</code> with denied events (SARIF still emitted on stdout for upload)</li>
-      <li><code>1</code> — usage, IO, invalid policy/tools, check/plan error, or malformed audit line (<code>check --format sarif</code> still emits SARIF on stdout when diagnostics fail)</li>
+      <li><code>0</code> — success / identical / policy allowed / audit clean / receipt valid (SARIF with empty <code>results</code>)</li>
+      <li><code>2</code> — <code>gate</code> denied, <code>diff</code> diverged, <code>audit --fail-on-denied</code> with denied events, or <code>receipt verify</code> failed (SARIF still emitted on stdout for upload)</li>
+      <li><code>1</code> — usage, IO, invalid policy/tools, check/plan error, malformed audit line, or malformed receipt (<code>check --format sarif</code> still emits SARIF on stdout when diagnostics fail)</li>
     </ul>
 
     <h2>Reusable GitHub Action</h2>

@@ -25,6 +25,8 @@ cargo build -p weave-cli --release
 | `weave trace PATH` | Print a trace as a table |
 | `weave diff TRACE_A TRACE_B` | Compare two traces |
 | `weave audit LOG_PATH` | Validate + summarize a weave-mcp JSONL audit log |
+| `weave receipt sign …` | Mint a canonical HMAC-SHA256 `ApprovalReceipt` |
+| `weave receipt verify …` | Verify an `ApprovalReceipt` (exit 2 on check failure) |
 
 `FILE` may be `-` to read the Weave script from **stdin** (hard-capped at
 **4 MiB** so hostile input cannot OOM the process).
@@ -160,6 +162,57 @@ the plan must be listed.
 `plan_hash` matches Python `weave.governance.plan_hash` (canonical sorted-key
 JSON + SHA-256). Text, JSON, and SARIF output never include the receipt
 `signature` or the secret.
+
+## `receipt` — mint and verify approval receipts
+
+```bash
+weave receipt sign <plan.wv | -> | --plan-hash sha256:HEX \
+  --approved-by alice --secret-env WEAVE_APPROVAL_SECRET \
+  [--ttl-secs 300 | --expires-at 2099-01-01T00:00:00Z] \
+  [--policy-id prod-v1] [--allow-write close_ticket]... \
+  [--tools-file tools.json] [--tool ...] [--out receipt.json]
+
+weave receipt verify receipt.json \
+  (--plan <plan.wv | -> | --plan-hash sha256:HEX) \
+  --secret-env WEAVE_APPROVAL_SECRET \
+  [--policy-id prod-v1] [--max-ttl-secs 3600] \
+  [--tools-file tools.json] [--tool ...] [--format text|json]
+```
+
+Mints and verifies the same canonical HMAC-SHA256 `ApprovalReceipt` wire format
+used by `weave gate`, `weave-mcp`, Python `weave.governance`, and
+`@weave-lang/sdk` (sorted-key JSON signing payload → lowercase hex). Compiling
+`<plan.wv>` with `--tools-file` / `--tool` produces the same `plan_hash` as
+`weave gate`.
+
+| Flag | Notes |
+| --- | --- |
+| `--approved-by` | Required for `sign`. Non-empty, no leading/trailing whitespace, no control chars (stored as receipt `approver`) |
+| `--secret-env VAR` | Required. Reads the HMAC secret **only** from the environment (never as a CLI flag). Missing/empty → exit 1 |
+| `--ttl-secs N` / `--expires-at` | Mutually exclusive. `N` must be `1..=315360000` (10 years). Omitting both mints a receipt with no expiry |
+| `--policy-id` | Optional on sign; on verify, require an exact match |
+| `--allow-write TOOL` | Repeatable. Deduped + sorted into `allowed_writes` |
+| `--plan-hash sha256:HEX` | Alternative to `<plan.wv>` / `--plan` (exactly one required; fail closed otherwise) |
+| `--out PATH` | Write pretty JSON with mode `0600` on Unix; rejects FIFO/device/`--out` targets. Without `--out`, prints JSON to stdout |
+| `--max-ttl-secs N` | Verify only (`>= 1`): require `expires_at` within `now + N` |
+| `--format text\|json` | Verify only (default `text`). Never includes `signature` |
+
+Fail-closed file safety matches `--approval-receipt`: plan and receipt paths use
+Unix `O_NONBLOCK` + fd `fstat` regular-file checks (directories / FIFOs /
+devices / symlink-to-FIFO exit 1 without hanging). Receipts are capped at
+**1 MiB**.
+
+Exit codes for `receipt verify`:
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Cryptographically valid and all checks pass |
+| `2` | Receipt parsed, but verification failed (bad signature, wrong plan hash, expired, policy mismatch, write tool not allowed, TTL exceeded) |
+| `1` | Usage, missing/empty secret, IO/FIFO, invalid plan, or malformed receipt JSON |
+
+Secrets and receipt `signature` values are **never** echoed on error or
+verification-failure paths. Text output escapes control characters in
+`approved_by` / `policy_id`.
 
 ## `diff` — trace comparison
 

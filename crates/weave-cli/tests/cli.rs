@@ -2183,3 +2183,748 @@ fn audit_expected_head_and_anchor_cli() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn receipt_sign_verify_gate_round_trip() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const SECRET: &str = "PLANTED-CLI-RECEIPT-HMAC-SECRET-do-not-leak";
+    const ENV_VAR: &str = "WEAVE_CLI_TEST_RECEIPT_SECRET";
+
+    let dir = temp_dir();
+    let script = dir.join("close.wv");
+    let policy = dir.join("policy.json");
+    let receipt_path = dir.join("receipt.json");
+    fs::write(&script, "close_ticket(\"T-1\")\n").unwrap();
+    fs::write(
+        &policy,
+        r#"{ "policy_id": "prod-v1", "require_approval_for_effects": ["irreversible"] }"#,
+    )
+    .unwrap();
+
+    // Sign with TTL + policy + allow-write.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "sign",
+                script.to_str().unwrap(),
+                "--approved-by",
+                "alice",
+                "--secret-env",
+                ENV_VAR,
+                "--ttl-secs",
+                "300",
+                "--policy-id",
+                "prod-v1",
+                "--allow-write",
+                "close_ticket",
+                "--tool",
+                "name=close_ticket,effect=irreversible,arity=1",
+                "--out",
+                receipt_path.to_str().unwrap(),
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.is_empty(), "sign --out should be silent: {stdout}");
+    assert!(!stderr.contains(SECRET), "{stderr}");
+
+    let meta = fs::metadata(&receipt_path).unwrap();
+    let mode = meta.permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "expected 0600, got {mode:o}");
+
+    let receipt_body = fs::read_to_string(&receipt_path).unwrap();
+    let receipt_json: serde_json::Value = serde_json::from_str(&receipt_body).unwrap();
+    let signature = receipt_json["signature"].as_str().unwrap().to_string();
+    assert_eq!(signature.len(), 64);
+    assert!(!receipt_body.contains(SECRET));
+
+    // Verify against plan → exit 0.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "verify",
+                receipt_path.to_str().unwrap(),
+                "--plan",
+                script.to_str().unwrap(),
+                "--secret-env",
+                ENV_VAR,
+                "--policy-id",
+                "prod-v1",
+                "--max-ttl-secs",
+                "3600",
+                "--tool",
+                "name=close_ticket,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("valid"), "{stdout}");
+    assert!(stdout.contains("approved_by alice"), "{stdout}");
+    assert!(!stdout.contains(&signature), "{stdout}");
+    assert!(!stdout.contains(SECRET));
+    assert!(!stderr.contains(SECRET));
+    assert!(!stderr.contains(&signature));
+
+    // Accepted by weave gate.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "gate",
+                script.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--approval-receipt",
+                receipt_path.to_str().unwrap(),
+                "--approval-secret-env",
+                ENV_VAR,
+                "--json",
+                "--tool",
+                "name=close_ticket,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let body: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(body["allowed"], true);
+    assert_eq!(body["approved_by"], "alice");
+    assert!(!stdout.contains(&signature));
+    assert!(!stdout.contains(SECRET));
+
+    // Sign via --plan-hash (from gate JSON) also works.
+    let plan_hash = body["plan_hash"].as_str().unwrap();
+    let receipt2 = dir.join("receipt2.json");
+    let (code, _, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "sign",
+                "--plan-hash",
+                &format!("sha256:{plan_hash}"),
+                "--approved-by",
+                "bob",
+                "--secret-env",
+                ENV_VAR,
+                "--expires-at",
+                "2099-01-01T00:00:00Z",
+                "--policy-id",
+                "prod-v1",
+                "--allow-write",
+                "close_ticket",
+                "--out",
+                receipt2.to_str().unwrap(),
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 0, "{stderr}");
+
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "verify",
+                receipt2.to_str().unwrap(),
+                "--plan-hash",
+                &format!("sha256:{plan_hash}"),
+                "--secret-env",
+                ENV_VAR,
+                "--format",
+                "json",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 0, "{stderr}");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["valid"], true);
+    assert_eq!(v["approved_by"], "bob");
+    assert!(v.get("signature").is_none());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn receipt_verify_adversarial_fail_closed_zero_echo() {
+    const SECRET: &str = "PLANTED-ADV-RECEIPT-SECRET-do-not-leak-99";
+    const ENV_VAR: &str = "WEAVE_CLI_TEST_RECEIPT_ADV_SECRET";
+    const WRONG: &str = "WRONG-ADV-RECEIPT-SECRET-do-not-leak-00";
+
+    let dir = temp_dir();
+    let script = dir.join("w.wv");
+    fs::write(&script, "close(\"T-1\")\n").unwrap();
+
+    // Mint a valid receipt via library (fixed expiry) then verify via CLI.
+    let (code, stdout, stderr) = weave(&[
+        "plan",
+        script.to_str().unwrap(),
+        "--json",
+        "--tool",
+        "name=close,effect=irreversible,arity=1",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let plan: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let digest = weave::plan_hash_json(&plan).unwrap();
+
+    let mut receipt = weave::ApprovalReceipt {
+        plan_hash: digest.clone(),
+        approved_at: "2024-06-01T00:00:00Z".into(),
+        approver: Some("alice".into()),
+        policy_id: Some("prod-v1".into()),
+        allowed_writes: vec!["close".into()],
+        signature: None,
+        expires_at: Some("2099-01-01T00:00:00Z".into()),
+    };
+    receipt.sign(SECRET.as_bytes()).unwrap();
+    let signature = receipt.signature.clone().unwrap();
+    let receipt_path = dir.join("ok.json");
+    fs::write(
+        &receipt_path,
+        serde_json::json!({
+            "plan_hash": receipt.plan_hash,
+            "approved_at": receipt.approved_at,
+            "approver": receipt.approver,
+            "policy_id": receipt.policy_id,
+            "allowed_writes": receipt.allowed_writes,
+            "signature": signature,
+            "expires_at": receipt.expires_at,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    fn assert_no_leak(stdout: &str, stderr: &str, secret: &str, sig: &str) {
+        let blob = format!("{stdout}{stderr}");
+        assert!(!blob.contains(secret), "leaked secret: {blob}");
+        assert!(!blob.contains(sig), "leaked signature: {blob}");
+    }
+
+    // Tampered signature → exit 2.
+    let mut bad = receipt.clone();
+    bad.signature = Some("ab".repeat(32));
+    let bad_path = dir.join("bad-sig.json");
+    fs::write(
+        &bad_path,
+        serde_json::json!({
+            "plan_hash": bad.plan_hash,
+            "approved_at": bad.approved_at,
+            "approver": bad.approver,
+            "policy_id": bad.policy_id,
+            "allowed_writes": bad.allowed_writes,
+            "signature": bad.signature,
+            "expires_at": bad.expires_at,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "verify",
+                bad_path.to_str().unwrap(),
+                "--plan",
+                script.to_str().unwrap(),
+                "--secret-env",
+                ENV_VAR,
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(stdout.contains("invalid"), "{stdout}");
+    assert_no_leak(&stdout, &stderr, SECRET, &signature);
+    assert_no_leak(&stdout, &stderr, SECRET, bad.signature.as_deref().unwrap());
+
+    // Wrong secret → exit 2.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "verify",
+                receipt_path.to_str().unwrap(),
+                "--plan-hash",
+                &format!("sha256:{digest}"),
+                "--secret-env",
+                ENV_VAR,
+            ])
+            .env(ENV_VAR, WRONG)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert_no_leak(&stdout, &stderr, SECRET, &signature);
+    assert_no_leak(&stdout, &stderr, WRONG, &signature);
+
+    // Wrong plan hash → exit 2.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "verify",
+                receipt_path.to_str().unwrap(),
+                "--plan-hash",
+                &format!("sha256:{}", "0".repeat(64)),
+                "--secret-env",
+                ENV_VAR,
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert_no_leak(&stdout, &stderr, SECRET, &signature);
+
+    // Expired receipt → exit 2.
+    let mut expired = receipt.clone();
+    expired.expires_at = Some("2020-01-01T00:00:00Z".into());
+    expired.sign(SECRET.as_bytes()).unwrap();
+    let exp_sig = expired.signature.clone().unwrap();
+    let exp_path = dir.join("expired.json");
+    fs::write(
+        &exp_path,
+        serde_json::json!({
+            "plan_hash": expired.plan_hash,
+            "approved_at": expired.approved_at,
+            "approver": expired.approver,
+            "policy_id": expired.policy_id,
+            "allowed_writes": expired.allowed_writes,
+            "signature": exp_sig,
+            "expires_at": expired.expires_at,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "verify",
+                exp_path.to_str().unwrap(),
+                "--plan-hash",
+                &format!("sha256:{digest}"),
+                "--secret-env",
+                ENV_VAR,
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(stdout.to_lowercase().contains("expir"), "{stdout}");
+    assert_no_leak(&stdout, &stderr, SECRET, &exp_sig);
+
+    // Wrong policy_id → exit 2.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "verify",
+                receipt_path.to_str().unwrap(),
+                "--plan-hash",
+                &format!("sha256:{digest}"),
+                "--secret-env",
+                ENV_VAR,
+                "--policy-id",
+                "other-policy",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(stdout.contains("policy_id"), "{stdout}");
+    assert_no_leak(&stdout, &stderr, SECRET, &signature);
+
+    // TTL exceeds --max-ttl-secs → exit 2.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "verify",
+                receipt_path.to_str().unwrap(),
+                "--plan-hash",
+                &format!("sha256:{digest}"),
+                "--secret-env",
+                ENV_VAR,
+                "--max-ttl-secs",
+                "1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(stdout.to_lowercase().contains("ttl") || stdout.contains("expires"), "{stdout}");
+    assert_no_leak(&stdout, &stderr, SECRET, &signature);
+
+    // Unapproved write tool → exit 2.
+    // Keep matching plan_hash for close, but set allowed_writes to a
+    // non-matching tool and verify against the close plan.
+    let mut writes = receipt.clone();
+    writes.allowed_writes = vec!["send_email".into()];
+    writes.sign(SECRET.as_bytes()).unwrap();
+    let wsig = writes.signature.clone().unwrap();
+    let wpath = dir.join("writes.json");
+    fs::write(
+        &wpath,
+        serde_json::json!({
+            "plan_hash": writes.plan_hash,
+            "approved_at": writes.approved_at,
+            "approver": writes.approver,
+            "policy_id": writes.policy_id,
+            "allowed_writes": writes.allowed_writes,
+            "signature": wsig,
+            "expires_at": writes.expires_at,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "verify",
+                wpath.to_str().unwrap(),
+                "--plan",
+                script.to_str().unwrap(),
+                "--secret-env",
+                ENV_VAR,
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 2, "{stdout}{stderr}");
+    assert!(stdout.contains("allowed_writes") || stdout.contains("close"), "{stdout}");
+    assert_no_leak(&stdout, &stderr, SECRET, &wsig);
+
+    // Malformed JSON with planted secret → exit 1, zero echo.
+    let planted = SECRET;
+    let malformed = dir.join("malformed.json");
+    fs::write(
+        &malformed,
+        format!(r#"{{"not":"a receipt","secret":"{planted}"}}"#,),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "verify",
+                malformed.to_str().unwrap(),
+                "--plan-hash",
+                &format!("sha256:{digest}"),
+                "--secret-env",
+                ENV_VAR,
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_no_leak(&stdout, &stderr, planted, &signature);
+
+    // Mutually exclusive flags → exit 1.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "sign",
+                script.to_str().unwrap(),
+                "--plan-hash",
+                &format!("sha256:{digest}"),
+                "--approved-by",
+                "alice",
+                "--secret-env",
+                ENV_VAR,
+                "--tool",
+                "name=close,effect=irreversible,arity=1",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stderr.contains("exactly one") || stderr.contains("mutually"), "{stderr}");
+    assert_no_leak(&stdout, &stderr, SECRET, &signature);
+
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "sign",
+                "--plan-hash",
+                &format!("sha256:{digest}"),
+                "--approved-by",
+                "alice",
+                "--secret-env",
+                ENV_VAR,
+                "--ttl-secs",
+                "60",
+                "--expires-at",
+                "2099-01-01T00:00:00Z",
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stderr.contains("mutually exclusive"), "{stderr}");
+    assert_no_leak(&stdout, &stderr, SECRET, &signature);
+
+    // Missing / empty secret env → exit 1.
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "verify",
+                receipt_path.to_str().unwrap(),
+                "--plan-hash",
+                &format!("sha256:{digest}"),
+                "--secret-env",
+                ENV_VAR,
+            ])
+            .env_remove(ENV_VAR)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stderr.contains("unset"), "{stderr}");
+    assert_no_leak(&stdout, &stderr, SECRET, &signature);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn receipt_rejects_fifo_and_device_without_hanging() {
+    use std::time::{Duration, Instant};
+
+    const SECRET: &str = "PLANTED-FIFO-RECEIPT-SECRET";
+    const ENV_VAR: &str = "WEAVE_CLI_TEST_RECEIPT_FIFO_SECRET";
+
+    let dir = temp_dir();
+    let fifo = dir.join("pipe.fifo");
+    mkfifo_cli(&fifo);
+
+    let started = Instant::now();
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "verify",
+                fifo.to_str().unwrap(),
+                "--plan-hash",
+                &format!("sha256:{}", "a".repeat(64)),
+                "--secret-env",
+                ENV_VAR,
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "hung on FIFO: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains("not a regular file") || stderr.contains("unreadable"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(SECRET));
+
+    // /dev/zero as plan for sign.
+    let started = Instant::now();
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "sign",
+                "/dev/zero",
+                "--approved-by",
+                "alice",
+                "--secret-env",
+                ENV_VAR,
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "hung on /dev/zero: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(!stderr.contains(SECRET));
+
+    // Symlink-to-FIFO as --out.
+    let out_fifo = dir.join("out.fifo");
+    mkfifo_cli(&out_fifo);
+    let started = Instant::now();
+    let (code, stdout, stderr) = {
+        let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args([
+                "receipt",
+                "sign",
+                "--plan-hash",
+                &format!("sha256:{}", "a".repeat(64)),
+                "--approved-by",
+                "alice",
+                "--secret-env",
+                ENV_VAR,
+                "--out",
+                out_fifo.to_str().unwrap(),
+            ])
+            .env(ENV_VAR, SECRET)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(1),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "hung on FIFO --out: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(!stderr.contains(SECRET));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+fn mkfifo_cli(path: &std::path::Path) {
+    use std::ffi::CString;
+    let c_path = CString::new(path.to_str().unwrap()).unwrap();
+    unsafe extern "C" {
+        fn mkfifo(path: *const i8, mode: u32) -> i32;
+    }
+    let rc = unsafe { mkfifo(c_path.as_ptr(), 0o644) };
+    assert_eq!(rc, 0, "mkfifo failed for {}", path.display());
+}
+
+#[test]
+fn receipt_help_lists_sign_and_verify() {
+    let (code, stdout, stderr) = weave(&["--help"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("receipt sign"), "{stdout}");
+    assert!(stdout.contains("receipt verify"), "{stdout}");
+    assert!(stdout.contains("--secret-env"), "{stdout}");
+
+    let (code, stdout, stderr) = weave(&["receipt", "--help"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("receipt sign"), "{stdout}");
+    assert!(stdout.contains("receipt verify"), "{stdout}");
+}

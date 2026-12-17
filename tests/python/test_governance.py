@@ -33,6 +33,7 @@ from weave.governance import (
 
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 _RFC3339_VECTORS = _FIXTURES / "rfc3339_vectors.json"
+_CLI_SIGNED_RECEIPT = _FIXTURES / "cli_signed_receipt.json"
 
 CALLS: list = []
 
@@ -318,6 +319,30 @@ def test_cross_language_golden_hmac_vector():
         expires_at=None,
     )
     assert verify_receipt(signed, receipt.plan_hash, secret)
+
+
+def test_cli_signed_receipt_fixture_verifies():
+    """Receipt shaped like `weave receipt sign` verifies in Python (Rust/TS parity)."""
+    doc = json.loads(_CLI_SIGNED_RECEIPT.read_text(encoding="utf-8"))
+    secret = doc.pop("_meta")["secret"]
+    receipt = ApprovalReceipt(
+        plan_hash=doc["plan_hash"],
+        approved_at=doc["approved_at"],
+        approver=doc.get("approver"),
+        policy_id=doc.get("policy_id"),
+        allowed_writes=tuple(doc.get("allowed_writes") or ()),
+        signature=doc.get("signature"),
+        expires_at=doc.get("expires_at"),
+    )
+    assert verify_receipt(
+        receipt,
+        receipt.plan_hash,
+        secret,
+        expected_policy_id="prod-v1",
+        plan_write_tools=["close_ticket"],
+        max_ttl_secs=10_000_000_000,
+        now="2024-01-15T12:00:00Z",
+    )
 
 
 def test_unsigned_receipt_verifies_by_hash_only():

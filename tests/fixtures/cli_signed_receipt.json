@@ -1,0 +1,13 @@
+{
+  "plan_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "approved_at": "2024-01-15T12:00:00Z",
+  "approver": "alice",
+  "policy_id": "prod-v1",
+  "allowed_writes": ["close_ticket"],
+  "signature": "1e77e40463506b09cd9df39351726985397bbc838e19818f95899aa5a890180f",
+  "expires_at": "2099-01-01T00:00:00Z",
+  "_meta": {
+    "secret": "cross-lang-golden-secret-v1",
+    "note": "Receipt shaped like `weave receipt sign --policy-id prod-v1 --allow-write close_ticket --expires-at …` (fixed approved_at for determinism). Verified by Rust sign_approval_receipt, Python ApprovalReceipt.verify, and TypeScript verifyApprovalReceipt."
+  }
+}

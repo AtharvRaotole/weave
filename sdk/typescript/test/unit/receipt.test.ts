@@ -79,6 +79,41 @@ describe("ApprovalReceipt canonical / mint / verify", () => {
     );
   });
 
+  it("verifies the shared CLI-shaped signed receipt fixture (Rust/Python parity)", () => {
+    const fixturePath = join(
+      dirname(fileURLToPath(import.meta.url)),
+      "../../../../tests/fixtures/cli_signed_receipt.json",
+    );
+    const doc = JSON.parse(readFileSync(fixturePath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const meta = doc._meta as { secret: string };
+    delete doc._meta;
+    assert.equal(
+      verifyApprovalReceipt(doc, {
+        expectedPlanHash: doc.plan_hash as string,
+        secret: meta.secret,
+        expectedPolicyId: "prod-v1",
+        planWriteTools: ["close_ticket"],
+        maxTtlSecs: 10_000_000_000,
+        now: "2024-01-15T12:00:00Z",
+      }),
+      true,
+    );
+    // Remint with the same fields must match the fixture signature.
+    const reminted = mintApprovalReceipt({
+      planHash: doc.plan_hash as string,
+      approvedAt: doc.approved_at as string,
+      approver: doc.approver as string,
+      policyId: doc.policy_id as string,
+      allowedWrites: doc.allowed_writes as string[],
+      expiresAt: doc.expires_at as string,
+      secret: meta.secret,
+    });
+    assert.equal(reminted.signature, doc.signature);
+  });
+
   it("round-trips mint and verify", () => {
     const minted = mintApprovalReceipt({
       planHash: "b".repeat(64),

@@ -6,6 +6,7 @@
 //! require a regular file — never trusting the path's pre-open metadata alone.
 
 use std::fs::File;
+use std::io::Write;
 use std::path::Path;
 
 /// Why [`open_regular_file`] rejected a path. Callers map these to UX messages.
@@ -66,6 +67,73 @@ fn open_regular_file_fallback(path: &Path) -> Result<File, RegularFileError> {
         return Err(RegularFileError::NotRegular);
     }
     Ok(file)
+}
+
+/// Create/truncate `path` as a regular file and write `bytes`.
+///
+/// On Unix, opens with `O_NONBLOCK` + mode `0600`, then `fstat`s the fd so an
+/// existing FIFO / device / symlink-to-FIFO cannot hang `open(2)` or receive
+/// the payload. Rejects directories and non-regular files fail closed.
+pub fn write_regular_file_0600(path: &Path, bytes: &[u8]) -> Result<(), RegularFileError> {
+    #[cfg(unix)]
+    {
+        write_regular_file_0600_unix(path, bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        write_regular_file_0600_fallback(path, bytes)
+    }
+}
+
+#[cfg(unix)]
+fn write_regular_file_0600_unix(path: &Path, bytes: &[u8]) -> Result<(), RegularFileError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(o_nonblock())
+        .open(path)
+        .map_err(|_| RegularFileError::Unreadable)?;
+    let meta = file
+        .metadata()
+        .map_err(|_| RegularFileError::Unreadable)?;
+    if meta.is_dir() {
+        return Err(RegularFileError::Directory);
+    }
+    if !meta.is_file() {
+        return Err(RegularFileError::NotRegular);
+    }
+    file.write_all(bytes)
+        .map_err(|_| RegularFileError::Unreadable)?;
+    file.flush().map_err(|_| RegularFileError::Unreadable)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_regular_file_0600_fallback(path: &Path, bytes: &[u8]) -> Result<(), RegularFileError> {
+    // Best-effort: create/truncate then re-check metadata before writing.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|_| RegularFileError::Unreadable)?;
+    let meta = file
+        .metadata()
+        .map_err(|_| RegularFileError::Unreadable)?;
+    if meta.is_dir() {
+        return Err(RegularFileError::Directory);
+    }
+    if !meta.is_file() {
+        return Err(RegularFileError::NotRegular);
+    }
+    file.write_all(bytes)
+        .map_err(|_| RegularFileError::Unreadable)?;
+    file.flush().map_err(|_| RegularFileError::Unreadable)?;
+    Ok(())
 }
 
 /// `O_NONBLOCK` without depending on the `libc` crate.
