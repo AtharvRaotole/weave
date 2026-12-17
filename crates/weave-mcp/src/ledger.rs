@@ -45,7 +45,8 @@ impl std::fmt::Debug for LedgerInner {
 impl ReceiptLedger {
     /// Open or create `path`. Fail closed on directories, non-regular files,
     /// unwritable paths, **or any non-empty unparseable ledger line**.
-    /// Uses `fs::metadata` before open so FIFOs never hang in `open(2)`.
+    /// Uses `O_NONBLOCK` + fd `fstat` (`open_regular_file_private`) so FIFOs /
+    /// devices never hang in `open(2)`, and tightens mode to `0600` on Unix.
     pub fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
