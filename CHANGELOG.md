@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+- CI cross-language governance end-to-end job (`e2e-cross-language` in
+  `.github/workflows/ci.yml`) plus
+  [`tests/e2e/test_cross_language_governance.py`](tests/e2e/test_cross_language_governance.py):
+  one live roundtrip across real `weave` / `weave-mcp` binaries, Python
+  `weave.governance`, and built `@weave-lang/sdk` — 3-way `policy_digest`
+  parity, HMAC `ApprovalReceipt` sign/verify interop, live `--http` MCP
+  `weave_gate` allow/deny + receipt acceptance, atomic `SIGHUP` policy
+  hot-reload with `/metrics` `policy_reload` ok==1, graceful `SIGTERM`,
+  and 3-way audit-chain verify including tamper rejection.
+
 - Python / TypeScript SDK parity for strict `policy.json` validation and
   content `policy_digest` (exact UTF-8 byte SHA-256, same as
   `weave policy digest` / weave-mcp `policy_reload`):
