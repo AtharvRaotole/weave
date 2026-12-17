@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+- Audit-chain external anchors + blank-line / tail-anchor hardening (no new
+  runtime deps):
+  - `weave audit --expected-head sha256:…` and `--anchor SEQ:sha256:…` (both
+    require `--verify-chain`): pin the verified final head and/or a checkpoint
+    `entry_hash` during constant-memory streaming verify; fail closed on
+    mismatch, malformed digests/seq, empty/truncated logs below the anchor, or
+    flags used without `--verify-chain`. JSON adds `chain_last_seq` plus
+    `anchor_verified` / `expected_head_verified` when those flags are used.
+  - Chained logs reject blank/whitespace-only lines in both
+    `weave audit --verify-chain` and `weave-mcp --audit-chain` (startup +
+    under-lock catch-up). Unchained audit logs stay blank-tolerant.
+  - `weave-mcp --audit-chain` now fingerprints the last verified entry's exact
+    on-disk bytes (`last_entry_offset` + `last_line_sha256`) and re-checks them
+    under `File::lock` before trusting `last_known_len`, so truncate-to-0 +
+    blank/junk pad past the old length (and same-length tail overwrite) fail
+    closed without appending.
+  - Docs: [cli.md](docs/cli.md) / `cli.html`, [mcp-http.md](docs/mcp-http.md),
+    [deployment.md](docs/deployment.md).
+
 - Tamper-evident SHA-256 hash-chained audit logs (no new runtime deps):
   - Shared primitives in `weave::governance` (`AUDIT_CHAIN_GENESIS_HASH`,
     `compute_audit_entry_hash`, `verify_audit_chain_entry`) reuse canonical JSON

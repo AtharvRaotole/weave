@@ -18,7 +18,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value as Json};
 use weave::{
-    compute_audit_entry_hash, next_audit_seq, verify_audit_chain_value, AUDIT_CHAIN_GENESIS_HASH,
+    compute_audit_entry_hash, next_audit_seq, sha256_hex_prefixed, verify_audit_chain_value,
+    AUDIT_CHAIN_GENESIS_HASH,
 };
 
 /// Max bytes per JSONL line (exclusive of trailing newline), matching `weave audit`.
@@ -89,7 +90,15 @@ struct AuditInner {
     /// Byte length of the file last known to be fully verified / durably written.
     /// Catch-up and truncation detection compare against live `metadata().len()`.
     last_known_len: u64,
-    /// Physical lines (including empties) verified through `last_known_len`.
+    /// Start byte offset of the most recently verified/written JSONL entry
+    /// (inclusive). Together with `last_known_len` this bounds the exact on-disk
+    /// bytes of that entry (including its trailing newline).
+    last_entry_offset: u64,
+    /// SHA-256 (`sha256:<hex>`) of the exact bytes at
+    /// `last_entry_offset..last_known_len`. Empty when `last_known_len == 0`.
+    last_line_sha256: String,
+    /// Physical lines verified through `last_known_len` (blank lines are rejected
+    /// in chain mode, so this equals the number of chained entries).
     physical_line_count: u64,
 }
 
@@ -107,6 +116,7 @@ impl std::fmt::Debug for AuditInner {
             .field("next_seq", &self.next_seq)
             .field("prev_hash", &self.prev_hash)
             .field("last_known_len", &self.last_known_len)
+            .field("last_entry_offset", &self.last_entry_offset)
             .field("physical_line_count", &self.physical_line_count)
             .finish_non_exhaustive()
     }
@@ -171,6 +181,8 @@ impl AuditLog {
             next_seq: 1,
             prev_hash: AUDIT_CHAIN_GENESIS_HASH.to_string(),
             last_known_len: 0,
+            last_entry_offset: 0,
+            last_line_sha256: String::new(),
             physical_line_count: 0,
         };
 
@@ -255,11 +267,13 @@ impl AuditLog {
 
             // Advance ONLY after durable write succeeds.
             let line_no = inner.next_seq;
+            let entry_start = inner.last_known_len;
             inner.next_seq =
                 next_audit_seq(inner.next_seq, line_no).map_err(|err| err.to_string())?;
             inner.prev_hash = entry_hash;
-            inner.last_known_len = inner
-                .last_known_len
+            inner.last_entry_offset = entry_start;
+            inner.last_line_sha256 = sha256_hex_prefixed(text.as_bytes());
+            inner.last_known_len = entry_start
                 .checked_add(written)
                 .ok_or_else(|| "audit log length overflow".to_string())?;
             inner.physical_line_count = inner
@@ -374,10 +388,11 @@ fn reject_non_regular_audit_path(path: &Path) -> Result<(), String> {
 
 /// Ingest and verify any bytes from `last_known_len` to EOF under the file lock.
 ///
-/// Fail closed on external truncation (`current_len < last_known_len`), a
+/// Fail closed on external truncation (`current_len < last_known_len`), last-entry
+/// overwrite (tail-anchor SHA-256 mismatch), blank/whitespace-only lines, a
 /// truncated trailing line (no final `\n`), oversized lines, or any chain
 /// mismatch. On success advances `(next_seq, prev_hash, last_known_len,
-/// physical_line_count)`.
+/// last_entry_offset, last_line_sha256, physical_line_count)`.
 fn refresh_chain_locked(inner: &mut AuditInner, path: &Path) -> Result<(), String> {
     let end = inner
         .file
@@ -389,16 +404,27 @@ fn refresh_chain_locked(inner: &mut AuditInner, path: &Path) -> Result<(), Strin
             path.display()
         ));
     }
+
+    // Before trusting `last_known_len`, re-read the last verified entry's exact
+    // on-disk bytes. Catches truncate-to-0 + blank/junk pad past `last_known_len`
+    // and same-length in-place overwrite of the tail (where `end == last_known_len`
+    // would otherwise short-circuit catch-up).
+    if inner.last_known_len > 0 {
+        verify_last_entry_tail(inner, path)?;
+    }
+
     if end == inner.last_known_len {
+        let _ = inner.file.seek(SeekFrom::End(0));
         return Ok(());
     }
 
+    let catchup_start = inner.last_known_len;
     inner
         .file
-        .seek(SeekFrom::Start(inner.last_known_len))
+        .seek(SeekFrom::Start(catchup_start))
         .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
 
-    let span = end - inner.last_known_len;
+    let span = end - catchup_start;
     let mut limited = (&mut inner.file).take(span);
     let mut reader = BufReader::with_capacity(64 * 1024, &mut limited);
 
@@ -406,6 +432,8 @@ fn refresh_chain_locked(inner: &mut AuditInner, path: &Path) -> Result<(), Strin
     let mut expected_prev = inner.prev_hash.clone();
     let mut line_no = inner.physical_line_count;
     let mut consumed: u64 = 0;
+    let mut last_entry_offset = inner.last_entry_offset;
+    let mut last_line_sha256 = inner.last_line_sha256.clone();
 
     loop {
         let next_line = line_no + 1;
@@ -418,6 +446,9 @@ fn refresh_chain_locked(inner: &mut AuditInner, path: &Path) -> Result<(), Strin
             };
         // Include the trailing `\n` in consumed when present.
         let line_bytes = raw.len() as u64 + u64::from(terminated);
+        let entry_start = catchup_start
+            .checked_add(consumed)
+            .ok_or_else(|| format!("--audit-log `{}`: length overflow", path.display()))?;
         consumed = consumed
             .checked_add(line_bytes)
             .ok_or_else(|| format!("--audit-log `{}`: length overflow", path.display()))?;
@@ -430,12 +461,23 @@ fn refresh_chain_locked(inner: &mut AuditInner, path: &Path) -> Result<(), Strin
             ));
         }
 
+        // Exact on-disk bytes for this entry = content + trailing `\n`.
+        let mut on_disk = Vec::with_capacity(raw.len() + 1);
+        on_disk.extend_from_slice(&raw);
+        on_disk.push(b'\n');
+
         let mut bytes = raw;
         if bytes.last() == Some(&b'\r') {
             bytes.pop();
         }
-        if bytes.is_empty() {
-            continue;
+        // Blank / whitespace-only lines are a chain/format error (fail closed).
+        // Skipping them previously allowed truncate-to-0 + blank-pad past
+        // `last_known_len` to look like a clean catch-up region.
+        if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+            return Err(format!(
+                "--audit-log `{}` line {line_no}: blank line in chained audit log",
+                path.display()
+            ));
         }
 
         let text = std::str::from_utf8(&bytes).map_err(|_| {
@@ -456,6 +498,9 @@ fn refresh_chain_locked(inner: &mut AuditInner, path: &Path) -> Result<(), Strin
         expected_prev = entry_hash;
         expected_seq = next_audit_seq(expected_seq, line_no)
             .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
+
+        last_entry_offset = entry_start;
+        last_line_sha256 = sha256_hex_prefixed(&on_disk);
     }
 
     if consumed != span {
@@ -487,8 +532,47 @@ fn refresh_chain_locked(inner: &mut AuditInner, path: &Path) -> Result<(), Strin
     inner.next_seq = expected_seq;
     inner.prev_hash = expected_prev;
     inner.last_known_len = end;
+    inner.last_entry_offset = last_entry_offset;
+    inner.last_line_sha256 = last_line_sha256;
     inner.physical_line_count = line_no;
     let _ = inner.file.seek(SeekFrom::End(0));
+    Ok(())
+}
+
+/// Re-read and fingerprint the last verified entry's on-disk bytes.
+fn verify_last_entry_tail(inner: &mut AuditInner, path: &Path) -> Result<(), String> {
+    if inner.last_known_len <= inner.last_entry_offset {
+        return Err(format!(
+            "--audit-log `{}` last entry bounds are corrupt",
+            path.display()
+        ));
+    }
+    let span = inner.last_known_len - inner.last_entry_offset;
+    let max = (MAX_AUDIT_LINE_BYTES as u64).saturating_add(1);
+    if span > max {
+        return Err(format!(
+            "--audit-log `{}` last entry exceeds line size limit",
+            path.display()
+        ));
+    }
+    let mut buf = vec![0u8; span as usize];
+    inner
+        .file
+        .seek(SeekFrom::Start(inner.last_entry_offset))
+        .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
+    inner.file.read_exact(&mut buf).map_err(|_| {
+        format!(
+            "--audit-log `{}` last entry was modified or truncated",
+            path.display()
+        )
+    })?;
+    let digest = sha256_hex_prefixed(&buf);
+    if digest != inner.last_line_sha256 {
+        return Err(format!(
+            "--audit-log `{}` last entry was modified",
+            path.display()
+        ));
+    }
     Ok(())
 }
 
@@ -773,6 +857,123 @@ mod tests {
             err.contains("shrank") || err.contains("truncated"),
             "{err}"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chain_truncate_blank_pad_fails_closed() {
+        let dir = tmp("blank-pad");
+        let path = dir.join("audit.jsonl");
+        let log = AuditLog::open_with_chain(&path, true).unwrap();
+        log.write(&sample_event(AuditDecision::Allowed)).unwrap();
+        log.write(&sample_event(AuditDecision::Denied)).unwrap();
+        let meta_len = fs::metadata(&path).unwrap().len();
+        assert!(meta_len > 0);
+
+        // Truncate to 0, then pad with blank lines past last_known_len.
+        // Without the tail-anchor + blank rejection, catch-up would skip blanks
+        // and append seq N with the stale prev_hash.
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(0)
+            .unwrap();
+        let pad = "\n".repeat((meta_len as usize) + 64);
+        fs::write(&path, pad.as_bytes()).unwrap();
+        assert!(fs::metadata(&path).unwrap().len() > meta_len);
+
+        let before = fs::read(&path).unwrap();
+        let err = log.write(&sample_event(AuditDecision::Error)).unwrap_err();
+        assert!(
+            err.contains("modified")
+                || err.contains("blank")
+                || err.contains("shrank")
+                || err.contains("corrupt"),
+            "{err}"
+        );
+        let after = fs::read(&path).unwrap();
+        assert_eq!(before, after, "must not append after truncate+blank-pad");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chain_truncate_junk_pad_fails_closed() {
+        let dir = tmp("junk-pad");
+        let path = dir.join("audit.jsonl");
+        let log = AuditLog::open_with_chain(&path, true).unwrap();
+        log.write(&sample_event(AuditDecision::Allowed)).unwrap();
+        let meta_len = fs::metadata(&path).unwrap().len();
+
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(0)
+            .unwrap();
+        let mut pad = vec![b' '; meta_len as usize + 32];
+        for (i, b) in pad.iter_mut().enumerate() {
+            if i % 17 == 16 {
+                *b = b'\n';
+            } else {
+                *b = b'x';
+            }
+        }
+        if pad.last() != Some(&b'\n') {
+            pad.push(b'\n');
+        }
+        fs::write(&path, &pad).unwrap();
+
+        let before = fs::read(&path).unwrap();
+        let err = log.write(&sample_event(AuditDecision::Denied)).unwrap_err();
+        assert!(
+            err.contains("modified")
+                || err.contains("blank")
+                || err.contains("malformed")
+                || err.contains("UTF-8")
+                || err.contains("mismatch")
+                || err.contains("corrupt"),
+            "{err}"
+        );
+        let after = fs::read(&path).unwrap();
+        assert_eq!(before, after, "must not append after truncate+junk-pad");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chain_startup_rejects_blank_lines() {
+        let dir = tmp("startup-blank");
+        let path = dir.join("audit.jsonl");
+        fs::write(&path, "\n\n").unwrap();
+        let err = AuditLog::open_with_chain(&path, true).unwrap_err();
+        assert!(err.contains("blank"), "{err}");
+
+        // Unchained open still tolerates blank lines.
+        let log = AuditLog::open(&path).unwrap();
+        log.write(&sample_event(AuditDecision::Allowed)).unwrap();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chain_same_length_tail_overwrite_fails_closed() {
+        let dir = tmp("tail-overwrite");
+        let path = dir.join("audit.jsonl");
+        let log = AuditLog::open_with_chain(&path, true).unwrap();
+        log.write(&sample_event(AuditDecision::Allowed)).unwrap();
+        let original = fs::read(&path).unwrap();
+        assert!(!original.is_empty());
+
+        // Overwrite the entire file in place with same-length junk (no length change).
+        let mut junk = vec![b'A'; original.len()];
+        junk[original.len() - 1] = b'\n';
+        fs::write(&path, &junk).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), original.len() as u64);
+
+        let before = fs::read(&path).unwrap();
+        let err = log.write(&sample_event(AuditDecision::Denied)).unwrap_err();
+        assert!(err.contains("modified"), "{err}");
+        let after = fs::read(&path).unwrap();
+        assert_eq!(before, after, "must not append after same-length overwrite");
         let _ = fs::remove_dir_all(dir);
     }
 

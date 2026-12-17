@@ -175,6 +175,7 @@ result, effect/status, and related field differences.
 ```bash
 weave audit LOG_PATH [--format text|json] [--filter-decision allowed|denied|error]
             [--fail-on-denied] [--verify-chain]
+            [--expected-head sha256:HEX] [--anchor SEQ:sha256:HEX]
 ```
 
 Validates and summarizes a JSONL audit log written by `weave-mcp --audit-log`
@@ -184,6 +185,8 @@ Validates and summarizes a JSONL audit log written by `weave-mcp --audit-log`
 from `weave-mcp --audit-chain`). Every non-empty line must be a valid event
 object; malformed, truncated, unknown-field, or invalid-`decision` lines exit
 **1** with the **1-based line number** and **never echo raw line contents**.
+With `--verify-chain`, blank/whitespace-only lines also fail closed (unchained
+logs still skip blanks for backwards compatibility).
 
 Fail-closed file safety (same spirit as `--approval-receipt`):
 
@@ -198,17 +201,33 @@ Flags:
 | `--format text\|json` | Default `text`. Unknown formats exit 1. `--json` is shorthand for `--format json`. |
 | `--filter-decision allowed\|denied\|error` | Optional; unknown values exit 1. Summary counters apply to the matching set; `total_events` stays unfiltered. |
 | `--fail-on-denied` | After successful validation, exit **2** when the matching set contains ≥1 `denied` event (same convention as `weave gate` policy denial); otherwise exit 0. |
-| `--verify-chain` | Verify the full SHA-256 hash chain (`seq` / `prev_hash` / `entry_hash`) across **every** JSONL line (independent of `--filter-decision`). Empty logs verify as an empty chain. Failures name the 1-based line and never echo raw contents. |
+| `--verify-chain` | Verify the full SHA-256 hash chain (`seq` / `prev_hash` / `entry_hash`) across **every** JSONL line (independent of `--filter-decision`). Empty logs verify as an empty chain whose `chain_head` is the genesis sentinel. Failures name the 1-based line and never echo raw contents. |
+| `--expected-head sha256:HEX` | Requires `--verify-chain`. After a successful chain verify, require the final `chain_head` equal this digest (strict `sha256:` + 64 lowercase hex). Empty logs match only the genesis sentinel. Mismatch exits 1 naming expected vs actual. |
+| `--anchor SEQ:sha256:HEX` | Requires `--verify-chain`. During streaming verify, require entry `SEQ` (`u64 >= 1`, no leading zeros) to have this `entry_hash`. If the log never reaches `SEQ` (truncated/rolled back/empty), exit 1. May be combined with `--expected-head`. |
+
+Examples:
+
+```bash
+# Pin the final head (detects silent tail truncation between runs).
+weave audit /var/log/weave/audit.jsonl --verify-chain \
+  --expected-head sha256:0123...cdef
+
+# Pin a checkpoint mid-chain while the log continues to grow.
+weave audit /var/log/weave/audit.jsonl --verify-chain \
+  --anchor 42:sha256:abcd...ef01 --format json
+```
 
 Summary (text and JSON) includes total events (and filtered count when filtered),
 breakdown by `decision`, breakdown by `approved_by` (sorted by approver name),
 top denial `violations` (count desc, then reason asc), and first/last `ts`
 (`null` when the log is empty). Empty logs exit 0. With `--verify-chain`, text
-reports `chain: verified (N entries, head sha256:...)` and JSON adds
-`chain_verified` / `chain_entries` / `chain_head` (omitted when the flag is not
-passed so existing JSON consumers stay compatible). `--verify-chain` detects
-in-log edits, deletions, and reordering; operators should record/anchor the
-latest `chain_head` externally to detect silent tail truncation.
+reports `chain: verified (N entries, last_seq K, head sha256:...)` and JSON adds
+`chain_verified` / `chain_entries` / `chain_head` / `chain_last_seq` (plus
+`anchor_verified` / `expected_head_verified` when those flags were used; chain
+keys are omitted when `--verify-chain` is not passed so existing JSON consumers
+stay compatible). `--verify-chain` detects in-log edits, deletions, reordering,
+and blank-line padding; `--expected-head` / `--anchor` detect silent tail
+truncation and rollbacks against an external checkpoint.
 
 ## Exit codes
 

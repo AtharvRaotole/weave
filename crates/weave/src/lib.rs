@@ -62,7 +62,8 @@ pub mod governance;
 
 pub use governance::{
     compute_audit_entry_hash, compute_audit_entry_hash_value, is_audit_chain_hash, next_audit_seq,
-    verify_audit_chain_entry, verify_audit_chain_value, AuditChainError, AUDIT_CHAIN_GENESIS_HASH,
+    sha256_hex_prefixed, verify_audit_chain_entry, verify_audit_chain_value, AuditChainError,
+    AUDIT_CHAIN_GENESIS_HASH,
 };
 #[cfg(weave_vt)]
 pub use rt::vclock;

@@ -1928,6 +1928,7 @@ fn audit_verify_chain_empty_valid_and_json_schema() {
     let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(parsed["chain_verified"], true);
     assert_eq!(parsed["chain_entries"], 0);
+    assert_eq!(parsed["chain_last_seq"], 0);
     assert_eq!(
         parsed["chain_head"],
         weave::AUDIT_CHAIN_GENESIS_HASH
@@ -2019,4 +2020,166 @@ fn audit_help_mentions_verify_chain() {
     let (code, stdout, stderr) = weave(&["--help"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains("--verify-chain"), "{stdout}");
+    assert!(stdout.contains("--expected-head"), "{stdout}");
+    assert!(stdout.contains("--anchor"), "{stdout}");
+}
+
+#[test]
+fn audit_expected_head_and_anchor_cli() {
+    let dir = temp_dir();
+    let log = dir.join("chained.jsonl");
+    let head = write_chained_audit_log(&log);
+    let original = fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = original.lines().collect();
+    let entry1: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+    let h1 = entry1["entry_hash"].as_str().unwrap().to_string();
+    let entry2: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
+    let h2 = entry2["entry_hash"].as_str().unwrap().to_string();
+
+    // Matching expected-head + mid-chain anchor.
+    let (code, stdout, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--verify-chain",
+        "--expected-head",
+        &head,
+        "--anchor",
+        &format!("1:{h1}"),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{stderr}\n{stdout}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(parsed["chain_verified"], true);
+    assert_eq!(parsed["chain_last_seq"], 3);
+    assert_eq!(parsed["expected_head_verified"], true);
+    assert_eq!(parsed["anchor_verified"], true);
+    assert!(stdout.contains("\"chain_head\""), "{stdout}");
+
+    // Growing-log checkpoint: anchor on seq 2 while head is seq 3.
+    let (code, stdout, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--verify-chain",
+        "--anchor",
+        &format!("2:{h2}"),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("anchor: verified"), "{stdout}");
+
+    // Head mismatch.
+    let (code, stdout, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--verify-chain",
+        "--expected-head",
+        &h1,
+    ]);
+    assert_eq!(code, 1);
+    let blob = format!("{stdout}{stderr}");
+    assert!(blob.contains("head mismatch"), "{blob}");
+    assert!(blob.contains(&h1) && blob.contains(&head), "{blob}");
+
+    // Anchor hash mismatch at seq.
+    let (code, stdout, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--verify-chain",
+        "--anchor",
+        &format!("2:{h1}"),
+    ]);
+    assert_eq!(code, 1);
+    let blob = format!("{stdout}{stderr}");
+    assert!(blob.contains("anchor hash mismatch"), "{blob}");
+
+    // Truncated below anchor seq (rollback).
+    fs::write(&log, format!("{}\n", lines[0])).unwrap();
+    let (code, stdout, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--verify-chain",
+        "--anchor",
+        &format!("2:{h2}"),
+    ]);
+    assert_eq!(code, 1);
+    let blob = format!("{stdout}{stderr}");
+    assert!(blob.contains("does not reach anchor seq 2"), "{blob}");
+
+    // Empty file: genesis expected-head ok; non-genesis / anchor fail.
+    let empty = dir.join("empty.jsonl");
+    fs::write(&empty, "").unwrap();
+    let (code, _stdout, stderr) = weave(&[
+        "audit",
+        empty.to_str().unwrap(),
+        "--verify-chain",
+        "--expected-head",
+        weave::AUDIT_CHAIN_GENESIS_HASH,
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let (code, stdout, stderr) = weave(&[
+        "audit",
+        empty.to_str().unwrap(),
+        "--verify-chain",
+        "--expected-head",
+        &head,
+    ]);
+    assert_eq!(code, 1);
+    assert!(format!("{stdout}{stderr}").contains("head mismatch"));
+    let (code, stdout, stderr) = weave(&[
+        "audit",
+        empty.to_str().unwrap(),
+        "--verify-chain",
+        "--anchor",
+        &format!("1:{h1}"),
+    ]);
+    assert_eq!(code, 1);
+    assert!(format!("{stdout}{stderr}").contains("does not reach anchor seq 1"));
+
+    // Malformed + require --verify-chain.
+    fs::write(&log, &original).unwrap();
+    let (code, _, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--expected-head",
+        &head,
+    ]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("--verify-chain"), "{stderr}");
+    let (code, _, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--verify-chain",
+        "--expected-head",
+        "sha256:not-hex",
+    ]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("malformed --expected-head"), "{stderr}");
+    for bad in [
+        format!("0:{h1}"),
+        format!("abc:{h1}"),
+        format!("1:sha256:{}", "A".repeat(64)),
+        "1".to_string(),
+    ] {
+        let (code, _, stderr) = weave(&[
+            "audit",
+            log.to_str().unwrap(),
+            "--verify-chain",
+            "--anchor",
+            &bad,
+        ]);
+        assert_eq!(code, 1, "bad={bad}");
+        assert!(stderr.contains("malformed --anchor"), "{stderr}");
+    }
+
+    // Blank lines rejected under --verify-chain.
+    fs::write(&log, format!("{}\n\n{}\n", lines[0], lines[1])).unwrap();
+    let (code, stdout, stderr) =
+        weave(&["audit", log.to_str().unwrap(), "--verify-chain"]);
+    assert_eq!(code, 1);
+    assert!(
+        format!("{stdout}{stderr}").contains("blank"),
+        "{stdout}{stderr}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
 }

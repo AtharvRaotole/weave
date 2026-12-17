@@ -104,6 +104,7 @@ weave trace PATH
 weave diff TRACE_A TRACE_B [--json]
 weave audit LOG_PATH [--format text|json] [--filter-decision allowed|denied|error]
             [--fail-on-denied] [--verify-chain]
+            [--expected-head sha256:HEX] [--anchor SEQ:sha256:HEX]
 
 FILE may be `-` to read the Weave script from stdin (max 4 MiB).
 --tools-file is a JSON array or { \"tools\": [...] } with name, effect, and
@@ -125,7 +126,9 @@ weave audit validates a weave-mcp JSONL --audit-log (regular files only; max
 1 MiB per line). Malformed lines fail closed with the 1-based line number and
 never echo raw contents. --fail-on-denied exits 2 when the matching set has
 any denied event. --verify-chain checks the full SHA-256 hash chain from
-`weave-mcp --audit-chain` across every line (independent of --filter-decision).
+`weave-mcp --audit-chain` across every line (independent of --filter-decision),
+rejecting blank lines. --expected-head / --anchor require --verify-chain and
+pin the final chain head or a checkpoint (seq, entry_hash).
 
 Exit codes: 0 success / identical / policy allowed / audit clean; 2 policy
 denied, traces diverged, or audit --fail-on-denied; 1 usage, IO, parse, or
@@ -637,6 +640,8 @@ fn cmd_audit(args: &[String]) -> Outcome {
     let mut filter: Option<audit::DecisionFilter> = None;
     let mut fail_on_denied = false;
     let mut verify_chain = false;
+    let mut expected_head: Option<String> = None;
+    let mut anchor: Option<(u64, String)> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -679,6 +684,36 @@ fn cmd_audit(args: &[String]) -> Outcome {
                 verify_chain = true;
                 i += 1;
             }
+            "--expected-head" => {
+                let value = match args.get(i + 1) {
+                    Some(v) => v,
+                    None => return Outcome::Err("--expected-head needs a value".into()),
+                };
+                let parsed = match audit::parse_expected_head(value) {
+                    Ok(v) => v,
+                    Err(err) => return Outcome::Err(err),
+                };
+                if expected_head.is_some() && expected_head.as_ref() != Some(&parsed) {
+                    return Outcome::Err("conflicting --expected-head values".into());
+                }
+                expected_head = Some(parsed);
+                i += 2;
+            }
+            "--anchor" => {
+                let value = match args.get(i + 1) {
+                    Some(v) => v,
+                    None => return Outcome::Err("--anchor needs a value".into()),
+                };
+                let parsed = match audit::parse_anchor(value) {
+                    Ok(v) => v,
+                    Err(err) => return Outcome::Err(err),
+                };
+                if anchor.is_some() && anchor.as_ref() != Some(&parsed) {
+                    return Outcome::Err("conflicting --anchor values".into());
+                }
+                anchor = Some(parsed);
+                i += 2;
+            }
             "--json" => {
                 // Shorthand for --format json (same convention as check/gate).
                 if saw_format && format != audit::AuditFormat::Json {
@@ -702,8 +737,18 @@ fn cmd_audit(args: &[String]) -> Outcome {
         return Outcome::Err("audit needs a LOG_PATH".into());
     };
 
+    if (expected_head.is_some() || anchor.is_some()) && !verify_chain {
+        return Outcome::Err(
+            "--expected-head / --anchor require --verify-chain".into(),
+        );
+    }
+
+    let anchors = audit::ChainAnchorOpts {
+        expected_head,
+        anchor,
+    };
     let summary = if verify_chain {
-        audit::summarize_audit_log_with_chain(Path::new(&path), filter, true)
+        audit::summarize_audit_log_with_chain(Path::new(&path), filter, true, anchors)
     } else {
         audit::summarize_audit_log(Path::new(&path), filter)
     };
