@@ -1,0 +1,7 @@
+{
+  "forbid_writes": true,
+  "deny_effects": ["irreversible"],
+  "max_calls": 32,
+  "max_fan_out": 16,
+  "max_stages": 8
+}

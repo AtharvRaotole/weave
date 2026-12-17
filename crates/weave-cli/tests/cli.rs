@@ -609,3 +609,386 @@ fn diff_identical_diverged_and_malformed() {
     assert_eq!(code, 1, "{stderr}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn assert_sarif_structure(doc: &serde_json::Value) {
+    assert_eq!(
+        doc["$schema"],
+        "https://json.schemastore.org/sarif-2.1.0.json"
+    );
+    assert_eq!(doc["version"], "2.1.0");
+    let runs = doc["runs"].as_array().expect("runs");
+    assert_eq!(runs.len(), 1);
+    let driver = &runs[0]["tool"]["driver"];
+    assert_eq!(driver["name"], "weave");
+    assert_eq!(driver["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        driver["informationUri"],
+        "https://github.com/AtharvRaotole/weave"
+    );
+    let rules = driver["rules"].as_array().expect("rules");
+    assert!(!rules.is_empty());
+    let rule_ids: std::collections::BTreeSet<&str> = rules
+        .iter()
+        .map(|r| r["id"].as_str().expect("rule id"))
+        .collect();
+    let results = runs[0]["results"].as_array().expect("results");
+    for result in results {
+        assert_eq!(result["level"], "error");
+        assert!(result["message"]["text"].as_str().is_some());
+        let rule_id = result["ruleId"].as_str().expect("ruleId");
+        assert!(
+            rule_ids.contains(rule_id),
+            "ruleId {rule_id} missing from driver.rules"
+        );
+        let uri = result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+            .as_str()
+            .expect("uri");
+        assert!(!uri.is_empty());
+    }
+}
+
+#[test]
+fn check_format_sarif_clean_and_failing() {
+    let dir = temp_dir();
+    let ok = dir.join("ok.weave");
+    let bad = dir.join("bad.weave");
+    fs::write(&ok, "temp = weather(\"Paris\")\nprint(temp)\n").unwrap();
+    fs::write(&bad, "temp = missing(\"x\")\nprint(temp)\n").unwrap();
+
+    let (code, stdout, stderr) = weave(&[
+        "check",
+        ok.to_str().unwrap(),
+        "--format",
+        "sarif",
+        "--tool",
+        "name=weather,effect=read,arity=1",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let doc: serde_json::Value = serde_json::from_str(&stdout).expect("sarif json");
+    assert_sarif_structure(&doc);
+    assert!(doc["runs"][0]["results"].as_array().unwrap().is_empty());
+
+    let (code, stdout, stderr) = weave(&[
+        "check",
+        bad.to_str().unwrap(),
+        "--format",
+        "sarif",
+        "--tool",
+        "name=weather,effect=read,arity=1",
+    ]);
+    assert_eq!(code, 1, "{stderr}");
+    let doc: serde_json::Value = serde_json::from_str(&stdout).expect("sarif json");
+    assert_sarif_structure(&doc);
+    let results = doc["runs"][0]["results"].as_array().unwrap();
+    assert!(!results.is_empty());
+    assert_eq!(results[0]["ruleId"], "weave/check/diagnostic");
+    assert!(!results[0]["message"]["text"].as_str().unwrap().is_empty());
+    let uri = results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+        .as_str()
+        .unwrap();
+    assert!(uri.ends_with("bad.weave") || uri.contains("bad.weave"), "{uri}");
+    let region = &results[0]["locations"][0]["physicalLocation"]["region"];
+    assert!(region["startLine"].as_u64().unwrap_or(0) >= 1, "{region}");
+    assert!(region["startColumn"].as_u64().unwrap_or(0) >= 1, "{region}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn gate_format_sarif_allowed_and_denied_rule_ids() {
+    let dir = temp_dir();
+    let script = dir.join("s.weave");
+    let write_script = dir.join("w.weave");
+    let allow = dir.join("allow.json");
+    let forbid = dir.join("forbid.json");
+    fs::write(&script, "temp = weather(\"Paris\")\nprint(temp)\n").unwrap();
+    fs::write(&write_script, "close(\"T-1\")\n").unwrap();
+    fs::write(&allow, r#"{ "deny_effects": ["irreversible"], "max_calls": 5 }"#).unwrap();
+    fs::write(&forbid, r#"{ "forbid_writes": true }"#).unwrap();
+
+    let (code, stdout, stderr) = weave(&[
+        "gate",
+        script.to_str().unwrap(),
+        "--policy",
+        allow.to_str().unwrap(),
+        "--format",
+        "sarif",
+        "--tool",
+        "name=weather,effect=read,arity=1",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_sarif_structure(&doc);
+    assert!(doc["runs"][0]["results"].as_array().unwrap().is_empty());
+
+    let (code, stdout, stderr) = weave(&[
+        "gate",
+        write_script.to_str().unwrap(),
+        "--policy",
+        forbid.to_str().unwrap(),
+        "--format",
+        "sarif",
+        "--tool",
+        "name=close,effect=irreversible,arity=1",
+    ]);
+    assert_eq!(code, 2, "{stderr}");
+    let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_sarif_structure(&doc);
+    let results = doc["runs"][0]["results"].as_array().unwrap();
+    assert!(results.iter().any(|r| r["ruleId"] == "weave/gate/forbid-writes"));
+
+    // Every gate rule id for the remaining policy knobs, including unbounded loop.
+    let close = "name=close,effect=irreversible,arity=1";
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            r#"{ "deny_effects": ["irreversible"] }"#,
+            "weave/gate/deny-effect",
+            "w.weave",
+        ),
+        (
+            r#"{ "deny_tools": ["close"] }"#,
+            "weave/gate/deny-tool",
+            "w.weave",
+        ),
+        (
+            r#"{ "allow_tools": ["open"] }"#,
+            "weave/gate/allow-tools",
+            "w.weave",
+        ),
+        (r#"{ "max_stages": 0 }"#, "weave/gate/max-stages", "w.weave"),
+    ];
+    for (policy_json, rule_id, file_name) in cases {
+        let safe = rule_id.replace('/', "_");
+        let policy = dir.join(format!("{safe}.json"));
+        fs::write(&policy, policy_json).unwrap();
+        let file = dir.join(file_name);
+        let (code, stdout, stderr) = weave(&[
+            "gate",
+            file.to_str().unwrap(),
+            "--policy",
+            policy.to_str().unwrap(),
+            "--format",
+            "sarif",
+            "--tool",
+            close,
+        ]);
+        assert_eq!(code, 2, "{rule_id}: {stderr}");
+        let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_sarif_structure(&doc);
+        assert!(
+            doc["runs"][0]["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["ruleId"] == *rule_id),
+            "{rule_id} missing in {stdout}"
+        );
+    }
+
+    let bounded = dir.join("bounded.weave");
+    fs::write(&bounded, "for t in [\"T-1\", \"T-2\"]:\n    close(t)\n").unwrap();
+    let rev = "name=close,effect=reversible,arity=1";
+    for (policy_json, rule_id) in [
+        (r#"{ "max_calls": 1 }"#, "weave/gate/max-calls"),
+        (r#"{ "max_fan_out": 1 }"#, "weave/gate/max-fan-out"),
+    ] {
+        let safe = rule_id.replace('/', "_");
+        let policy = dir.join(format!("{safe}-bounded.json"));
+        fs::write(&policy, policy_json).unwrap();
+        let (code, stdout, stderr) = weave(&[
+            "gate",
+            bounded.to_str().unwrap(),
+            "--policy",
+            policy.to_str().unwrap(),
+            "--format",
+            "sarif",
+            "--tool",
+            rev,
+        ]);
+        assert_eq!(code, 2, "{rule_id}: {stderr}");
+        let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert!(
+            doc["runs"][0]["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["ruleId"] == rule_id),
+            "{stdout}"
+        );
+    }
+
+    let unbounded = dir.join("unbounded.weave");
+    fs::write(
+        &unbounded,
+        "xs = [\"a\"]\nfor x in xs:\n    get(x)\n    xs.append(x)\n",
+    )
+    .unwrap();
+    let read = "name=get,effect=read,arity=1";
+    for (policy_json, rule_id) in [
+        (r#"{ "max_calls": 100 }"#, "weave/gate/max-calls"),
+        (r#"{ "max_fan_out": 100 }"#, "weave/gate/max-fan-out"),
+    ] {
+        let safe = rule_id.replace('/', "_");
+        let policy = dir.join(format!("{safe}-unbounded.json"));
+        fs::write(&policy, policy_json).unwrap();
+        let (code, stdout, stderr) = weave(&[
+            "gate",
+            unbounded.to_str().unwrap(),
+            "--policy",
+            policy.to_str().unwrap(),
+            "--format",
+            "sarif",
+            "--tool",
+            read,
+        ]);
+        assert_eq!(code, 2, "{rule_id}: {stderr}");
+        let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        assert_sarif_structure(&doc);
+        let results = doc["runs"][0]["results"].as_array().unwrap();
+        assert!(results.iter().any(|r| r["ruleId"] == rule_id), "{stdout}");
+        assert!(
+            results
+                .iter()
+                .any(|r| r["message"]["text"].as_str().unwrap().contains("unbounded")),
+            "{stdout}"
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn format_conflicts_and_unknown_rejected() {
+    let dir = temp_dir();
+    let script = dir.join("s.weave");
+    let policy = dir.join("p.json");
+    fs::write(&script, "print(1)\n").unwrap();
+    fs::write(&policy, "{}").unwrap();
+
+    let (code, _, stderr) = weave(&[
+        "check",
+        script.to_str().unwrap(),
+        "--json",
+        "--format",
+        "sarif",
+    ]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("conflicting"), "{stderr}");
+
+    let (code, _, stderr) = weave(&[
+        "gate",
+        script.to_str().unwrap(),
+        "--policy",
+        policy.to_str().unwrap(),
+        "--json",
+        "--format",
+        "sarif",
+    ]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("conflicting"), "{stderr}");
+
+    let (code, _, stderr) = weave(&["check", script.to_str().unwrap(), "--format", "xml"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("unknown --format"), "{stderr}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn sarif_out_writes_file_keeps_text_or_json_stdout() {
+    let dir = temp_dir();
+    let script = dir.join("s.weave");
+    let policy = dir.join("p.json");
+    let sarif_path = dir.join("out").join("report.sarif");
+    fs::write(&script, "close(\"T-1\")\n").unwrap();
+    fs::write(&policy, r#"{ "forbid_writes": true }"#).unwrap();
+
+    let (code, stdout, stderr) = weave(&[
+        "gate",
+        script.to_str().unwrap(),
+        "--policy",
+        policy.to_str().unwrap(),
+        "--tool",
+        "name=close,effect=irreversible,arity=1",
+        "--sarif-out",
+        sarif_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stdout.contains("denied"), "{stdout}");
+    assert!(!stdout.trim_start().starts_with('{'), "{stdout}");
+    let text = fs::read_to_string(&sarif_path).unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_sarif_structure(&doc);
+    assert!(!doc["runs"][0]["results"].as_array().unwrap().is_empty());
+
+    let sarif_path2 = dir.join("out2").join("check.sarif");
+    let (code, stdout, stderr) = weave(&[
+        "check",
+        script.to_str().unwrap(),
+        "--json",
+        "--tool",
+        "name=close,effect=irreversible,arity=1",
+        "--sarif-out",
+        sarif_path2.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let body: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(body["ok"], true);
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&sarif_path2).unwrap()).unwrap();
+    assert_sarif_structure(&doc);
+    assert!(doc["runs"][0]["results"].as_array().unwrap().is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn json_flag_is_shorthand_for_format_json() {
+    let dir = temp_dir();
+    let script = dir.join("s.weave");
+    let policy = dir.join("p.json");
+    fs::write(&script, "temp = weather(\"Paris\")\nprint(temp)\n").unwrap();
+    fs::write(&policy, r#"{ "max_calls": 5 }"#).unwrap();
+    let (code, via_json, stderr) = weave(&[
+        "gate",
+        script.to_str().unwrap(),
+        "--policy",
+        policy.to_str().unwrap(),
+        "--json",
+        "--tool",
+        "name=weather,effect=read,arity=1",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let (code, via_format, stderr) = weave(&[
+        "gate",
+        script.to_str().unwrap(),
+        "--policy",
+        policy.to_str().unwrap(),
+        "--format",
+        "json",
+        "--tool",
+        "name=weather,effect=read,arity=1",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(via_json, via_format);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_sarif_stdin_uri() {
+    let (code, stdout, stderr) = weave_stdin(
+        &[
+            "check",
+            "-",
+            "--format",
+            "sarif",
+            "--tool",
+            "name=weather,effect=read,arity=1",
+        ],
+        b"temp = missing(\"x\")\n",
+    );
+    assert_eq!(code, 1, "{stderr}");
+    let doc: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_sarif_structure(&doc);
+    assert_eq!(
+        doc["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]
+            ["uri"],
+        "<stdin>"
+    );
+}

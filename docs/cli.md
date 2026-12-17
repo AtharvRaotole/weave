@@ -59,6 +59,45 @@ reads and writes (templates separated by `;`, e.g. writes=ticket:{0})
 `echo` returns its single positional argument. `const` returns the `result`
 string.
 
+## Output formats (`check` / `gate`)
+
+```bash
+weave check FILE [--format text|json|sarif] [--json] [--sarif-out PATH]
+weave gate FILE --policy POLICY.json [--format text|json|sarif] [--json] [--sarif-out PATH]
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--format text` | Human-readable stdout (default) |
+| `--format json` | Machine-readable JSON on stdout |
+| `--format sarif` | [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html) JSON on stdout |
+| `--json` | Shorthand for `--format json` (identical output) |
+| `--sarif-out PATH` | Also write SARIF 2.1.0 to `PATH` while keeping the selected stdout format |
+
+Conflicting combinations such as `--json --format sarif`, or an unknown
+`--format` value, exit `1`. Parent-directory / IO failures for `--sarif-out`
+also exit `1`.
+
+SARIF documents set `"$schema": "https://json.schemastore.org/sarif-2.1.0.json"`,
+`"version": "2.1.0"`, and `runs[0].tool.driver` with `name: "weave"`,
+`version` from the CLI crate, and
+`informationUri: "https://github.com/AtharvRaotole/weave"`. Stable rule IDs
+include:
+
+- `weave/check/diagnostic`
+- `weave/gate/forbid-writes`
+- `weave/gate/deny-effect`
+- `weave/gate/deny-tool`
+- `weave/gate/allow-tools`
+- `weave/gate/max-calls`
+- `weave/gate/max-fan-out`
+- `weave/gate/max-stages`
+
+Each result uses `level: "error"`, `message.text`, and
+`locations[0].physicalLocation.artifactLocation.uri` (a normalized relative
+path, or `"<stdin>"` when reading `-`). When a diagnostic has line/column
+spans, SARIF also emits `region.startLine` / `startColumn`.
+
 ## `plan.v1`
 
 `weave plan FILE --json` emits the same `plan.v1` object as `Engine::plan` /
@@ -107,9 +146,73 @@ result, effect/status, and related field differences.
 | `2` | `gate` denied (check passed); `diff` diverged |
 | `1` | Usage, IO, invalid policy/tools JSON, script check/plan error, malformed trace |
 
-## GitHub Actions snippet
+With `--format sarif`:
 
-Pin the CLI into a workflow as a static gate before any side effects:
+- `weave check --format sarif` exits `0` when clean (`results: []`) and `1` when
+  diagnostics fail, still writing valid SARIF to stdout so CI can upload it.
+- `weave gate --format sarif` exits `0` when allowed (`results: []`), `2` when
+  policy denies (valid SARIF with every violation in `results`), and `1` on
+  usage / IO / invalid-policy / check errors.
+
+## Reusable GitHub Action
+
+This repository ships a composite action at the root [`action.yml`](../action.yml)
+so any repo can gate Weave scripts before side effects:
+
+```yaml
+name: weave-gate
+on: [push, pull_request]
+permissions:
+  contents: read
+  # needed only when uploading SARIF to code scanning:
+  # security-events: write
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: AtharvRaotole/weave@v1.4.0
+        id: weave
+        with:
+          files: scripts/*.weave
+          command: gate
+          policy: policies/ci.json
+          tools-file: tools/catalog.json
+          sarif-file: weave.sarif
+          fail-on-violation: true
+      # Optional: upload SARIF for GitHub code scanning
+      - if: always() && steps.weave.outputs.sarif-file != ''
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
+        with:
+          sarif_file: ${{ steps.weave.outputs.sarif-file }}
+```
+
+### Action inputs / outputs
+
+| Input | Default | Notes |
+| --- | --- | --- |
+| `files` | (required) | Whitespace/newline-separated paths or globs |
+| `command` | `gate` | `gate` or `check` |
+| `policy` | | Required for `gate` |
+| `tools-file` | | Optional tools JSON |
+| `sarif-file` | | Optional merged SARIF 2.1.0 path |
+| `fail-on-violation` | `true` | When `false`, still sets outputs but exits 0 |
+| `weave-bin` | | Pre-built binary; otherwise builds `weave-cli` |
+
+| Output | Meaning |
+| --- | --- |
+| `passed` | `true` / `false` |
+| `sarif-file` | Written SARIF path (empty when omitted) |
+| `violations-count` | Number of SARIF results |
+
+Untrusted inputs are passed only through `env:` into a `bash` script that quotes
+every variable (`"$INPUT_POLICY"`, …). Third-party actions used inside
+`action.yml` are pinned to full 40-character commit SHAs (same pins as
+[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)).
+
+## Manual GitHub Actions snippet
+
+Pin the CLI into a workflow without the composite action:
 
 ```yaml
 name: weave-gate
@@ -120,16 +223,17 @@ jobs:
   gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
       - name: Build weave CLI
-        run: cargo build -p weave-cli --release
+        run: cargo build -p weave-cli --release --locked
       - name: Pre-execution policy gate
         run: |
           ./target/release/weave gate scripts/agent.weave \
             --policy policies/ci.json \
             --tools-file tools/catalog.json \
-            --json
+            --format sarif \
+            --sarif-out weave.sarif
 ```
 
 Example `policies/ci.json`:

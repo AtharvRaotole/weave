@@ -331,7 +331,7 @@ stops when a proposed write is still ambiguous. See the
 - [Getting started](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md): recipes for each stack, chat assistants, MCP servers.
 - [TypeScript SDK](sdk/typescript) and [Streamable HTTP transport](docs/mcp-http.md): typed `WeaveClient` for `weave-mcp --http` (MCP 2025-06-18) with pre-execution plan gates.
 - [Pre-execution governance](https://github.com/AtharvRaotole/weave/blob/main/docs/governance.md): plan-level Rule / OPA / Cedar policy, approval receipts, write ledger.
-- [Rust CLI (`docs/cli.md`)](docs/cli.md): `check` / `plan` / `gate` / `run` / `replay` / `trace` / `diff`, `--tools-file`, stdin piping, and CI gate exit codes.
+- [Rust CLI (`docs/cli.md`)](docs/cli.md): `check` / `plan` / `gate` / `run` / `replay` / `trace` / `diff`, `--tools-file`, stdin piping, SARIF 2.1.0 (`--format sarif` / `--sarif-out`), and the reusable [`action.yml`](action.yml) composite action.
 - [OpenTelemetry tracing](https://github.com/AtharvRaotole/weave/blob/main/docs/observability.md): optional spans, attributes, privacy guarantees.
 - [Running in production](https://github.com/AtharvRaotole/weave/blob/main/docs/production.md): guarantees with their tests, isolation, budgets, privacy.
 - [Benchmarks](https://github.com/AtharvRaotole/weave/blob/main/docs/benchmarks.md) and the [paper](https://github.com/AtharvRaotole/weave/blob/main/docs/paper/weave.md): every round, every loss, pre-registrations.

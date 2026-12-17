@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Local smoke test for scripts/ci/weave-action.sh (composite action runner).
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
+
+if [[ -z "${WEAVE_BIN:-}" ]]; then
+  cargo build -p weave-cli --quiet
+  WEAVE_BIN="$root/target/debug/weave"
+fi
+
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "$tmpdir"' EXIT
+github_output="$tmpdir/github_output"
+: >"$github_output"
+
+export GITHUB_OUTPUT="$github_output"
+export INPUT_WEAVE_BIN="$WEAVE_BIN"
+export INPUT_COMMAND=gate
+export INPUT_POLICY="$root/tests/fixtures/weave-cli/policy-readonly.json"
+export INPUT_TOOLS_FILE="$root/tests/fixtures/weave-cli/tools-weather.json"
+export INPUT_FILES="$root/tests/fixtures/weave-cli/ok.weave"
+export INPUT_SARIF_FILE="$tmpdir/ok.sarif"
+export INPUT_FAIL_ON_VIOLATION=true
+
+bash "$root/scripts/ci/weave-action.sh"
+
+grep -q '^passed=true$' "$github_output"
+grep -q '^violations-count=0$' "$github_output"
+grep -q "^sarif-file=$tmpdir/ok.sarif\$" "$github_output"
+python3 - "$tmpdir/ok.sarif" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc["version"] == "2.1.0"
+assert doc["runs"][0]["results"] == []
+PY
+
+: >"$github_output"
+export INPUT_FILES="$root/tests/fixtures/weave-cli/bad.weave"
+export INPUT_COMMAND=check
+export INPUT_POLICY=""
+export INPUT_TOOLS_FILE=""
+export INPUT_SARIF_FILE="$tmpdir/bad.sarif"
+export INPUT_FAIL_ON_VIOLATION=false
+
+bash "$root/scripts/ci/weave-action.sh"
+
+grep -q '^passed=false$' "$github_output"
+violations="$(grep '^violations-count=' "$github_output" | cut -d= -f2)"
+[[ "$violations" -gt 0 ]]
+python3 - "$tmpdir/bad.sarif" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc["version"] == "2.1.0"
+assert doc["runs"][0]["results"]
+assert doc["runs"][0]["results"][0]["ruleId"] == "weave/check/diagnostic"
+rule_ids = {r["id"] for r in doc["runs"][0]["tool"]["driver"]["rules"]}
+for result in doc["runs"][0]["results"]:
+    assert result["ruleId"] in rule_ids
+PY
+
+echo "weave-action.sh ok"
