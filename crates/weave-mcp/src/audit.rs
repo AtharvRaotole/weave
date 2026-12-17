@@ -18,8 +18,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value as Json};
 use weave::{
-    compute_audit_entry_hash, next_audit_seq, sha256_hex_prefixed, verify_audit_chain_value,
-    AUDIT_CHAIN_GENESIS_HASH,
+    compute_audit_entry_hash, format_audit_anchor, next_audit_seq, sha256_hex_prefixed,
+    verify_audit_chain_value, AUDIT_CHAIN_GENESIS_HASH,
 };
 
 /// Max bytes per JSONL line (exclusive of trailing newline), matching `weave audit`.
@@ -113,6 +113,12 @@ struct AuditInner {
 pub struct AuditLog {
     path: PathBuf,
     chain: bool,
+    /// Optional external head-anchor file rewritten after every chained append.
+    head_anchor_path: Option<PathBuf>,
+    /// Optional checkpoint-anchor JSONL file; a pin is appended every
+    /// `checkpoint_every` chained entries (requires `checkpoint_path`).
+    checkpoint_path: Option<PathBuf>,
+    checkpoint_every: u64,
     inner: Mutex<AuditInner>,
 }
 
@@ -145,6 +151,31 @@ impl AuditLog {
     /// - Streams and verifies every existing line (1 MiB cap, full chain).
     /// - Resumes at `last_seq + 1` / `last_entry_hash`, or genesis if empty.
     pub fn open_with_chain(path: &Path, chain: bool) -> Result<Self, String> {
+        Self::open_with_anchors(path, chain, None, None, 1)
+    }
+
+    /// Open a chained audit log with optional external head / checkpoint anchors.
+    ///
+    /// `head_anchor` is atomically rewritten after every durable chained append.
+    /// `checkpoint` receives an appended JSONL pin whenever the written `seq` is
+    /// a multiple of `checkpoint_every` (`>= 1`). Both require `chain == true`.
+    pub fn open_with_anchors(
+        path: &Path,
+        chain: bool,
+        head_anchor: Option<&Path>,
+        checkpoint: Option<&Path>,
+        checkpoint_every: u64,
+    ) -> Result<Self, String> {
+        if (head_anchor.is_some() || checkpoint.is_some()) && !chain {
+            return Err("--audit-head-anchor / --audit-checkpoint require --audit-chain".into());
+        }
+        if checkpoint.is_some() && checkpoint_every < 1 {
+            return Err("--audit-checkpoint-every must be >= 1".into());
+        }
+        if checkpoint_every >= 1 && checkpoint.is_none() {
+            // Allowed: every is ignored unless a checkpoint path is set.
+        }
+
         // Parent must exist before create; missing parent is a clean startup
         // error (never hang probing a FIFO under a missing directory).
         if let Some(parent) = path.parent() {
@@ -177,6 +208,29 @@ impl AuditLog {
             return Err("--audit-log path is unreadable or not writable".into());
         }
 
+        if let Some(p) = head_anchor {
+            prepare_anchor_parent(p, "--audit-head-anchor")?;
+        }
+        if let Some(p) = checkpoint {
+            prepare_anchor_parent(p, "--audit-checkpoint")?;
+            // Touch/create as private appendable regular file.
+            let mut opts = OpenOptions::new();
+            opts.read(true).create(true).append(true);
+            let _ = crate::fsutil::open_regular_file_private(p, opts).map_err(|err| {
+                match err {
+                    crate::fsutil::RegularFileError::Directory => {
+                        "--audit-checkpoint path is a directory".to_string()
+                    }
+                    crate::fsutil::RegularFileError::NotRegular => {
+                        "--audit-checkpoint path is not a regular file".to_string()
+                    }
+                    crate::fsutil::RegularFileError::Unreadable => {
+                        "--audit-checkpoint path is unreadable or not writable".to_string()
+                    }
+                }
+            })?;
+        }
+
         let mut inner = AuditInner {
             file,
             next_seq: 1,
@@ -196,11 +250,34 @@ impl AuditLog {
             load?;
         }
 
-        Ok(Self {
+        let log = Self {
             path: path.to_path_buf(),
             chain,
+            head_anchor_path: head_anchor.map(|p| p.to_path_buf()),
+            checkpoint_path: checkpoint.map(|p| p.to_path_buf()),
+            checkpoint_every: checkpoint_every.max(1),
             inner: Mutex::new(inner),
-        })
+        };
+
+        // Seed head anchor for an already-non-empty resumed chain (or genesis
+        // when empty) so verifiers have a pin before the next append.
+        if chain {
+            if let Some(head_path) = &log.head_anchor_path {
+                let inner = log
+                    .inner
+                    .lock()
+                    .map_err(|_| "audit log lock poisoned".to_string())?;
+                let seq = inner.next_seq.saturating_sub(1);
+                let hash = if seq == 0 {
+                    AUDIT_CHAIN_GENESIS_HASH
+                } else {
+                    inner.prev_hash.as_str()
+                };
+                write_head_anchor_atomic(head_path, seq, hash)?;
+            }
+        }
+
+        Ok(log)
     }
 
     pub fn path(&self) -> &Path {
@@ -240,7 +317,7 @@ impl AuditLog {
             return Ok(());
         }
 
-        with_file_lock(&mut inner, &self.path, |inner| {
+        let written_seq = with_file_lock(&mut inner, &self.path, |inner| {
             let mut obj = event_json_map(event);
             obj.insert("seq".into(), json!(inner.next_seq));
             obj.insert("prev_hash".into(), json!(inner.prev_hash));
@@ -271,7 +348,7 @@ impl AuditLog {
             let entry_start = inner.last_known_len;
             inner.next_seq =
                 next_audit_seq(inner.next_seq, line_no).map_err(|err| err.to_string())?;
-            inner.prev_hash = entry_hash;
+            inner.prev_hash = entry_hash.clone();
             inner.last_entry_offset = entry_start;
             inner.last_line_sha256 = sha256_hex_prefixed(text.as_bytes());
             inner.last_known_len = entry_start
@@ -281,9 +358,108 @@ impl AuditLog {
                 .physical_line_count
                 .checked_add(1)
                 .ok_or_else(|| "audit log line count overflow".to_string())?;
-            Ok(())
-        })
+            Ok((line_no, entry_hash))
+        })?;
+
+        let (seq, entry_hash) = written_seq;
+        if let Some(head_path) = &self.head_anchor_path {
+            write_head_anchor_atomic(head_path, seq, &entry_hash)?;
+        }
+        if let Some(checkpoint_path) = &self.checkpoint_path {
+            if seq.is_multiple_of(self.checkpoint_every) {
+                append_checkpoint_anchor(checkpoint_path, seq, &entry_hash)?;
+            }
+        }
+        Ok(())
     }
+}
+
+fn prepare_anchor_parent(path: &Path, flag: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            return Err(format!("{flag} parent directory does not exist"));
+        }
+    }
+    if path.is_dir() {
+        return Err(format!("{flag} path is a directory"));
+    }
+    Ok(())
+}
+
+/// Atomically rewrite a head-anchor file as `{"seq":N,"hash":"sha256:…"}`.
+fn write_head_anchor_atomic(path: &Path, seq: u64, hash: &str) -> Result<(), String> {
+    let body = format!("{}\n", format_audit_anchor(seq, hash));
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let dir = parent.unwrap_or_else(|| Path::new("."));
+    let tmp_name = format!(
+        ".{}.tmp.{}-{}",
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("head-anchor"),
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let tmp = dir.join(tmp_name);
+
+    {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        let mut file = crate::fsutil::open_regular_file_private(&tmp, opts).map_err(|err| {
+            match err {
+                crate::fsutil::RegularFileError::Directory => {
+                    "--audit-head-anchor path is a directory".to_string()
+                }
+                crate::fsutil::RegularFileError::NotRegular => {
+                    "--audit-head-anchor path is not a regular file".to_string()
+                }
+                crate::fsutil::RegularFileError::Unreadable => {
+                    "--audit-head-anchor path is unreadable or not writable".to_string()
+                }
+            }
+        })?;
+        file.write_all(body.as_bytes())
+            .map_err(|err| format!("audit head anchor write: {err}"))?;
+        file.flush()
+            .map_err(|err| format!("audit head anchor flush: {err}"))?;
+        file.sync_data()
+            .map_err(|err| format!("audit head anchor sync: {err}"))?;
+    }
+
+    std::fs::rename(&tmp, path).map_err(|err| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("audit head anchor rename: {err}")
+    })?;
+    Ok(())
+}
+
+fn append_checkpoint_anchor(path: &Path, seq: u64, hash: &str) -> Result<(), String> {
+    let mut line = format_audit_anchor(seq, hash);
+    line.push('\n');
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).append(true);
+    let mut file = crate::fsutil::open_regular_file_private(path, opts).map_err(|err| {
+        match err {
+            crate::fsutil::RegularFileError::Directory => {
+                "--audit-checkpoint path is a directory".to_string()
+            }
+            crate::fsutil::RegularFileError::NotRegular => {
+                "--audit-checkpoint path is not a regular file".to_string()
+            }
+            crate::fsutil::RegularFileError::Unreadable => {
+                "--audit-checkpoint path is unreadable or not writable".to_string()
+            }
+        }
+    })?;
+    file.write_all(line.as_bytes())
+        .map_err(|err| format!("audit checkpoint write: {err}"))?;
+    file.flush()
+        .map_err(|err| format!("audit checkpoint flush: {err}"))?;
+    file.sync_data()
+        .map_err(|err| format!("audit checkpoint sync: {err}"))?;
+    Ok(())
 }
 
 fn event_json(event: &AuditEvent) -> Json {

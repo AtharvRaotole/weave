@@ -1,0 +1,307 @@
+{
+  "description": "Shared external audit-chain head/checkpoint anchor file vectors for Rust / Python / TypeScript. Head files are a single {seq,hash} JSON object; checkpoint files are JSONL of the same shape with seq >= 1 and strictly increasing seq. Failures must be structural (never echo planted secrets).",
+  "genesis": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "valid_chain_ref": {
+    "note": "Hashes below match tests/fixtures/audit_chain_vectors.json valid_chain",
+    "entry_hashes": [
+      "sha256:08b1e28f984c640a1889e8214b1a956e5c936a2720d8b42f1e18ce552886594d",
+      "sha256:37d6fe710c965da18e3fc6fab63edce5a99468ad3692f094f6d55202f1ec7639",
+      "sha256:a08c72a153c3af8280eec7b2724917df8d1159aac927250313b517c81abff4aa"
+    ],
+    "chain_head": "sha256:a08c72a153c3af8280eec7b2724917df8d1159aac927250313b517c81abff4aa",
+    "chain_last_seq": 3
+  },
+  "parse_cases": [
+    {
+      "id": "valid-head-tip",
+      "kind": "head",
+      "valid": true,
+      "text": "{\"seq\":3,\"hash\":\"sha256:a08c72a153c3af8280eec7b2724917df8d1159aac927250313b517c81abff4aa\"}",
+      "expected": {
+        "seq": 3,
+        "hash": "sha256:a08c72a153c3af8280eec7b2724917df8d1159aac927250313b517c81abff4aa"
+      }
+    },
+    {
+      "id": "valid-head-genesis",
+      "kind": "head",
+      "valid": true,
+      "text": "{\"seq\":0,\"hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\"}",
+      "expected": {
+        "seq": 0,
+        "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "id": "valid-head-key-order-swapped",
+      "kind": "head",
+      "valid": true,
+      "text": "{\"hash\":\"sha256:08b1e28f984c640a1889e8214b1a956e5c936a2720d8b42f1e18ce552886594d\",\"seq\":1}",
+      "expected": {
+        "seq": 1,
+        "hash": "sha256:08b1e28f984c640a1889e8214b1a956e5c936a2720d8b42f1e18ce552886594d"
+      }
+    },
+    {
+      "id": "valid-multi-checkpoint",
+      "kind": "checkpoint",
+      "valid": true,
+      "lines": [
+        "{\"seq\":1,\"hash\":\"sha256:08b1e28f984c640a1889e8214b1a956e5c936a2720d8b42f1e18ce552886594d\"}",
+        "{\"seq\":2,\"hash\":\"sha256:37d6fe710c965da18e3fc6fab63edce5a99468ad3692f094f6d55202f1ec7639\"}"
+      ],
+      "expected": [
+        {
+          "seq": 1,
+          "hash": "sha256:08b1e28f984c640a1889e8214b1a956e5c936a2720d8b42f1e18ce552886594d"
+        },
+        {
+          "seq": 2,
+          "hash": "sha256:37d6fe710c965da18e3fc6fab63edce5a99468ad3692f094f6d55202f1ec7639"
+        }
+      ]
+    },
+    {
+      "id": "valid-empty-checkpoint",
+      "kind": "checkpoint",
+      "valid": true,
+      "text": "",
+      "expected": []
+    },
+    {
+      "id": "head-bom",
+      "kind": "head",
+      "valid": false,
+      "bytes_hex": "efbbbf7b22736571223a312c2268617368223a227368613235363a3030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030227d",
+      "expect": {
+        "reason_substrings": ["BOM"]
+      },
+      "must_not_echo": ["PLANTED-ANCHOR-SECRET-leak-zz42"]
+    },
+    {
+      "id": "head-empty",
+      "kind": "head",
+      "valid": false,
+      "text": "",
+      "expect": {
+        "reason_substrings": ["empty"]
+      }
+    },
+    {
+      "id": "head-oversize",
+      "kind": "head",
+      "valid": false,
+      "bytes_hex": "7b22736571223a312c2268617368223a227368613235363a3030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030222c22706164223a22",
+      "note": "Starts a valid object then pads past 4096 with 'a' — constructed in tests via oversize helper when bytes_hex alone is short; SDKs also synthesize oversize.",
+      "synthesize_oversize": 5000,
+      "expect": {
+        "reason_substrings": ["size limit"]
+      }
+    },
+    {
+      "id": "head-negative-seq",
+      "kind": "head",
+      "valid": false,
+      "text": "{\"seq\":-1,\"hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\"}",
+      "expect": {
+        "reason_substrings": ["seq"]
+      },
+      "must_not_echo": ["\"seq\":-1"]
+    },
+    {
+      "id": "head-leading-zero-seq",
+      "kind": "head",
+      "valid": false,
+      "text": "{\"seq\":01,\"hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\"}",
+      "expect": {
+        "reason_substrings": ["seq"]
+      }
+    },
+    {
+      "id": "head-float-seq",
+      "kind": "head",
+      "valid": false,
+      "text": "{\"seq\":1.0,\"hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\"}",
+      "expect": {
+        "reason_substrings": ["seq"]
+      }
+    },
+    {
+      "id": "head-scientific-seq",
+      "kind": "head",
+      "valid": false,
+      "text": "{\"seq\":1e2,\"hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\"}",
+      "expect": {
+        "reason_substrings": ["seq"]
+      }
+    },
+    {
+      "id": "head-out-of-range-seq",
+      "kind": "head",
+      "valid": false,
+      "text": "{\"seq\":18446744073709551616,\"hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\"}",
+      "expect": {
+        "reason_substrings": ["seq"]
+      },
+      "must_not_echo": ["18446744073709551616"]
+    },
+    {
+      "id": "head-bad-hash",
+      "kind": "head",
+      "valid": false,
+      "text": "{\"seq\":1,\"hash\":\"sha256:ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789\"}",
+      "expect": {
+        "reason_substrings": ["hash"]
+      },
+      "must_not_echo": ["ABCDEF"]
+    },
+    {
+      "id": "head-unknown-field",
+      "kind": "head",
+      "valid": false,
+      "text": "{\"seq\":1,\"hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"extra\":true}",
+      "expect": {
+        "reason_substrings": ["unknown"]
+      }
+    },
+    {
+      "id": "head-duplicate-seq",
+      "kind": "head",
+      "valid": false,
+      "text": "{\"seq\":1,\"seq\":2,\"hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\"}",
+      "expect": {
+        "reason_substrings": ["duplicate"]
+      }
+    },
+    {
+      "id": "head-secret-canary",
+      "kind": "head",
+      "valid": false,
+      "text": "{\"seq\":\"PLANTED-ANCHOR-SECRET-leak-zz42\",\"hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\"}",
+      "expect": {
+        "reason_substrings": ["seq"]
+      },
+      "must_not_echo": ["PLANTED-ANCHOR-SECRET-leak-zz42"]
+    },
+    {
+      "id": "checkpoint-seq-zero",
+      "kind": "checkpoint",
+      "valid": false,
+      "lines": [
+        "{\"seq\":0,\"hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\"}"
+      ],
+      "expect": {
+        "reason_substrings": ["seq", ">= 1"]
+      }
+    },
+    {
+      "id": "checkpoint-non-monotonic",
+      "kind": "checkpoint",
+      "valid": false,
+      "lines": [
+        "{\"seq\":2,\"hash\":\"sha256:08b1e28f984c640a1889e8214b1a956e5c936a2720d8b42f1e18ce552886594d\"}",
+        "{\"seq\":2,\"hash\":\"sha256:37d6fe710c965da18e3fc6fab63edce5a99468ad3692f094f6d55202f1ec7639\"}"
+      ],
+      "expect": {
+        "reason_substrings": ["increasing"]
+      }
+    },
+    {
+      "id": "checkpoint-blank-line",
+      "kind": "checkpoint",
+      "valid": false,
+      "lines": [
+        "{\"seq\":1,\"hash\":\"sha256:08b1e28f984c640a1889e8214b1a956e5c936a2720d8b42f1e18ce552886594d\"}",
+        "",
+        "{\"seq\":2,\"hash\":\"sha256:37d6fe710c965da18e3fc6fab63edce5a99468ad3692f094f6d55202f1ec7639\"}"
+      ],
+      "expect": {
+        "reason_substrings": ["blank"]
+      }
+    },
+    {
+      "id": "checkpoint-mismatched-hash-record",
+      "kind": "checkpoint",
+      "valid": true,
+      "note": "Parse succeeds; verification against the audit log fails (covered by verify_cases).",
+      "lines": [
+        "{\"seq\":1,\"hash\":\"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}"
+      ],
+      "expected": [
+        {
+          "seq": 1,
+          "hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        }
+      ]
+    }
+  ],
+  "verify_cases": [
+    {
+      "id": "verify-head-and-checkpoints-ok",
+      "audit_lines_from": "valid_chain",
+      "head": {"seq": 3, "hash": "sha256:a08c72a153c3af8280eec7b2724917df8d1159aac927250313b517c81abff4aa"},
+      "checkpoints": [
+        {"seq": 1, "hash": "sha256:08b1e28f984c640a1889e8214b1a956e5c936a2720d8b42f1e18ce552886594d"},
+        {"seq": 2, "hash": "sha256:37d6fe710c965da18e3fc6fab63edce5a99468ad3692f094f6d55202f1ec7639"}
+      ],
+      "valid": true
+    },
+    {
+      "id": "verify-truncated-caught-by-head",
+      "audit_lines": [
+        "{\"ts\":\"2024-01-15T12:00:00Z\",\"transport\":\"http\",\"event\":\"weave_run\",\"decision\":\"allowed\",\"duration_ms\":12,\"session_id\":\"sess-1\",\"tool\":\"close\",\"plan_hash\":\"abc123\",\"approved_by\":\"alice\",\"violations\":[],\"meta\":{\"nested\":{\"café\":\"ok\",\"esc\":\"line1\\nline2\\t\\\"quoted\\\"\\\\slash\"},\"arr\":[1,null,true,false,1.5]},\"seq\":1,\"prev_hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"entry_hash\":\"sha256:08b1e28f984c640a1889e8214b1a956e5c936a2720d8b42f1e18ce552886594d\"}",
+        "{\"ts\":\"2024-01-15T12:00:01Z\",\"transport\":\"http\",\"event\":\"weave_gate\",\"decision\":\"denied\",\"duration_ms\":3,\"violations\":[\"irreversible_denied\",\"tool:shell\"],\"approved_by\":null,\"seq\":2,\"prev_hash\":\"sha256:08b1e28f984c640a1889e8214b1a956e5c936a2720d8b42f1e18ce552886594d\",\"entry_hash\":\"sha256:37d6fe710c965da18e3fc6fab63edce5a99468ad3692f094f6d55202f1ec7639\"}"
+      ],
+      "head": {"seq": 3, "hash": "sha256:a08c72a153c3af8280eec7b2724917df8d1159aac927250313b517c81abff4aa"},
+      "valid": false,
+      "expect": {
+        "reason_substrings": ["head", "mismatch"]
+      }
+    },
+    {
+      "id": "verify-rewrite-from-genesis-caught-by-checkpoint",
+      "note": "Attacker replaces the log with a fresh valid chain starting at seq 1 but with different content/hashes; checkpoint at seq 1 still pins the original hash.",
+      "audit_lines": [
+        "{\"ts\":\"2024-01-15T12:00:00Z\",\"transport\":\"http\",\"event\":\"weave_run\",\"decision\":\"allowed\",\"duration_ms\":99,\"seq\":1,\"prev_hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"entry_hash\":\"REPLACE_ME\"}"
+      ],
+      "compute_rewritten": true,
+      "checkpoints": [
+        {"seq": 1, "hash": "sha256:08b1e28f984c640a1889e8214b1a956e5c936a2720d8b42f1e18ce552886594d"}
+      ],
+      "valid": false,
+      "expect": {
+        "reason_substrings": ["anchor", "mismatch"]
+      }
+    },
+    {
+      "id": "verify-truncated-below-checkpoint",
+      "audit_lines": [
+        "{\"ts\":\"2024-01-15T12:00:00Z\",\"transport\":\"http\",\"event\":\"weave_run\",\"decision\":\"allowed\",\"duration_ms\":12,\"session_id\":\"sess-1\",\"tool\":\"close\",\"plan_hash\":\"abc123\",\"approved_by\":\"alice\",\"violations\":[],\"meta\":{\"nested\":{\"café\":\"ok\",\"esc\":\"line1\\nline2\\t\\\"quoted\\\"\\\\slash\"},\"arr\":[1,null,true,false,1.5]},\"seq\":1,\"prev_hash\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"entry_hash\":\"sha256:08b1e28f984c640a1889e8214b1a956e5c936a2720d8b42f1e18ce552886594d\"}"
+      ],
+      "checkpoints": [
+        {"seq": 2, "hash": "sha256:37d6fe710c965da18e3fc6fab63edce5a99468ad3692f094f6d55202f1ec7639"}
+      ],
+      "valid": false,
+      "expect": {
+        "reason_substrings": ["reach", "anchor"]
+      }
+    },
+    {
+      "id": "verify-empty-log-genesis-head",
+      "audit_lines": [],
+      "head": {"seq": 0, "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"},
+      "valid": true
+    },
+    {
+      "id": "verify-empty-log-checkpoint-fails",
+      "audit_lines": [],
+      "checkpoints": [
+        {"seq": 1, "hash": "sha256:08b1e28f984c640a1889e8214b1a956e5c936a2720d8b42f1e18ce552886594d"}
+      ],
+      "valid": false,
+      "expect": {
+        "reason_substrings": ["reach", "anchor"]
+      }
+    }
+  ]
+}

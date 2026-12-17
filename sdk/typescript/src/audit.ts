@@ -16,17 +16,44 @@ import { canonicalJson, parseRfc3339Secs } from "./receipt.js";
 export const AUDIT_CHAIN_GENESIS_HASH =
   "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
+/** Max bytes for a head-anchor file (parity with Rust `MAX_HEAD_ANCHOR_BYTES`). */
+export const MAX_HEAD_ANCHOR_BYTES = 4096;
+
+/** Max bytes for a checkpoint-anchor JSONL file. */
+export const MAX_CHECKPOINT_ANCHOR_BYTES = 1024 * 1024;
+
+/** Max bytes per checkpoint JSONL line (exclusive of trailing newline). */
+export const MAX_CHECKPOINT_LINE_BYTES = 4096;
+
 const MAX_LINE_BYTES = 1_048_576;
 const DECISIONS = new Set(["allowed", "denied", "error"]);
+const U64_MAX = 18446744073709551615n;
+const U64_TOKEN_RE = /^(?:0|[1-9][0-9]*)$/;
+const UTF8_BOM = [0xef, 0xbb, 0xbf] as const;
+// ignoreBOM: true keeps a leading EF BB BF in the decoded string so BOM-prefixed
+// inputs fail closed (parity with Rust/Python). Callers must reject BOM bytes first.
+const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export interface AuditChainAnchor {
   seq: number;
   hash: string;
 }
 
+/** One external anchor pin: chain `seq` + verified `entry_hash` / head. */
+export type AuditAnchor = AuditChainAnchor;
+
 export interface VerifyAuditChainOptions {
   expectedHead?: string;
+  /** Legacy single mid-chain pin (`seq >= 1`). */
   anchor?: AuditChainAnchor;
+  /** Path to a head-anchor JSON file (loaded via hardened bounded reads). */
+  headAnchorPath?: string;
+  /** Path to a checkpoint-anchor JSONL file. */
+  checkpointPath?: string;
+  /** In-memory head pin; `seq` may be `0` (empty-log / genesis). */
+  headAnchor?: AuditChainAnchor;
+  /** In-memory checkpoint pins (`seq >= 1`, strictly increasing). */
+  checkpoints?: AuditChainAnchor[];
 }
 
 export interface AuditChainResult {
@@ -339,13 +366,703 @@ function isBlank(text: string): boolean {
   return true;
 }
 
-function isSafeSeqInteger(value: unknown): value is number {
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function isSafeSeqInteger(value: unknown, min: number): value is number {
   return (
     typeof value === "number" &&
     Number.isInteger(value) &&
     Number.isSafeInteger(value) &&
-    value >= 1
+    value >= min
   );
+}
+
+function isAsciiWhitespaceOnly(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    // ASCII whitespace: space, tab, LF, VT, FF, CR
+    if (!(c === 0x20 || (c >= 0x09 && c <= 0x0d))) return false;
+  }
+  return true;
+}
+
+function anchorFail(message: string): never {
+  throw new Error(message);
+}
+
+/** Serialize one anchor record as compact JSON (canonical writer form). */
+export function formatAuditAnchor(seq: number, hash: string): string {
+  return `{"seq":${seq},"hash":"${hash}"}`;
+}
+
+function skipAnchorWs(bytes: Uint8Array, i: number): number {
+  while (i < bytes.length) {
+    const b = bytes[i]!;
+    if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function readAnchorJsonString(
+  bytes: Uint8Array,
+  i: number,
+): { value: string; end: number } {
+  if (i >= bytes.length || bytes[i] !== 0x22) {
+    anchorFail("malformed anchor JSON");
+  }
+  let j = i + 1;
+  let out = "";
+  while (j < bytes.length) {
+    const b = bytes[j]!;
+    if (b === 0x5c) {
+      j += 1;
+      if (j >= bytes.length) anchorFail("malformed anchor JSON");
+      const esc = bytes[j]!;
+      if (esc === 0x22 || esc === 0x5c || esc === 0x2f) {
+        out += String.fromCharCode(esc);
+      } else if (esc === 0x62) {
+        out += "\b";
+      } else if (esc === 0x66) {
+        out += "\f";
+      } else if (esc === 0x6e) {
+        out += "\n";
+      } else if (esc === 0x72) {
+        out += "\r";
+      } else if (esc === 0x74) {
+        out += "\t";
+      } else if (esc === 0x75) {
+        if (j + 4 >= bytes.length) anchorFail("malformed anchor JSON");
+        const hex = String.fromCharCode(
+          bytes[j + 1]!,
+          bytes[j + 2]!,
+          bytes[j + 3]!,
+          bytes[j + 4]!,
+        );
+        if (!/^[0-9a-fA-F]{4}$/.test(hex)) anchorFail("malformed anchor JSON");
+        const code = Number.parseInt(hex, 16);
+        // Reject lone surrogates (parity with Rust `char::from_u32`).
+        if (code >= 0xd800 && code <= 0xdfff) {
+          anchorFail("malformed anchor JSON");
+        }
+        out += String.fromCharCode(code);
+        j += 4;
+      } else {
+        anchorFail("malformed anchor JSON");
+      }
+      j += 1;
+      continue;
+    }
+    if (b === 0x22) {
+      return { value: out, end: j + 1 };
+    }
+    if (b < 0x20) anchorFail("malformed anchor JSON");
+    // Consume one UTF-8 scalar from the remaining bytes.
+    const rest = bytes.subarray(j);
+    let ch: string;
+    try {
+      ch = UTF8_FATAL.decode(rest);
+    } catch {
+      anchorFail("anchor file is not valid UTF-8");
+    }
+    if (ch.length === 0) anchorFail("anchor file is not valid UTF-8");
+    // Take only the first code point (may be multi-byte UTF-8).
+    const first = ch.codePointAt(0);
+    if (first === undefined) anchorFail("anchor file is not valid UTF-8");
+    const scalar = String.fromCodePoint(first);
+    out += scalar;
+    j += Buffer.byteLength(scalar, "utf8");
+  }
+  return anchorFail("malformed anchor JSON");
+}
+
+function readU64Token(
+  bytes: Uint8Array,
+  i: number,
+): { value: number; end: number } {
+  const malformed =
+    "malformed anchor seq (expected unsigned decimal integer with no leading zeros)";
+  if (i >= bytes.length) anchorFail(malformed);
+  const start = i;
+  let j = i;
+  while (j < bytes.length) {
+    const b = bytes[j]!;
+    if (b < 0x30 || b > 0x39) break;
+    j += 1;
+  }
+  if (j === start) anchorFail(malformed);
+  if (j < bytes.length) {
+    const next = bytes[j]!;
+    if (
+      next === 0x2e || // .
+      next === 0x65 || // e
+      next === 0x45 || // E
+      next === 0x2b || // +
+      next === 0x2d // -
+    ) {
+      anchorFail(malformed);
+    }
+  }
+  let token: string;
+  try {
+    token = Buffer.from(bytes.subarray(start, j)).toString("ascii");
+  } catch {
+    anchorFail(malformed);
+  }
+  if (!U64_TOKEN_RE.test(token)) anchorFail(malformed);
+  let value: bigint;
+  try {
+    value = BigInt(token);
+  } catch {
+    anchorFail(malformed);
+  }
+  if (value > U64_MAX) anchorFail(malformed);
+  return { value: Number(value), end: j };
+}
+
+/** Parse one `{"seq":…,"hash":…}` object (optional surrounding WS). */
+export function parseAnchorObject(text: string): AuditAnchor {
+  const bytes = Buffer.from(text, "utf8");
+  let i = skipAnchorWs(bytes, 0);
+  if (i >= bytes.length || bytes[i] !== 0x7b) {
+    anchorFail("malformed anchor JSON");
+  }
+  i += 1;
+
+  let seq: number | undefined;
+  let hash: string | undefined;
+
+  i = skipAnchorWs(bytes, i);
+  if (i < bytes.length && bytes[i] === 0x7d) {
+    anchorFail("anchor missing seq");
+  }
+
+  for (;;) {
+    i = skipAnchorWs(bytes, i);
+    const keyTok = readAnchorJsonString(bytes, i);
+    i = skipAnchorWs(bytes, keyTok.end);
+    if (i >= bytes.length || bytes[i] !== 0x3a) {
+      anchorFail("malformed anchor JSON");
+    }
+    i = skipAnchorWs(bytes, i + 1);
+
+    if (keyTok.value === "seq") {
+      if (seq !== undefined) anchorFail("anchor has duplicate field");
+      const tok = readU64Token(bytes, i);
+      seq = tok.value;
+      i = tok.end;
+    } else if (keyTok.value === "hash") {
+      if (hash !== undefined) anchorFail("anchor has duplicate field");
+      const tok = readAnchorJsonString(bytes, i);
+      if (!isAuditChainHash(tok.value)) {
+        anchorFail(
+          "malformed anchor hash (expected sha256: followed by 64 lowercase hex digits)",
+        );
+      }
+      hash = tok.value;
+      i = tok.end;
+    } else {
+      anchorFail("anchor has unknown field");
+    }
+
+    i = skipAnchorWs(bytes, i);
+    if (i >= bytes.length) anchorFail("malformed anchor JSON");
+    if (bytes[i] === 0x7d) {
+      i += 1;
+      break;
+    }
+    if (bytes[i] !== 0x2c) anchorFail("malformed anchor JSON");
+    i += 1;
+  }
+
+  i = skipAnchorWs(bytes, i);
+  if (i !== bytes.length) anchorFail("anchor has trailing garbage");
+  if (seq === undefined) anchorFail("anchor missing seq");
+  if (hash === undefined) anchorFail("anchor missing hash");
+  return { seq, hash };
+}
+
+/**
+ * Parse a head-anchor file body (single JSON object). Empty input fails.
+ * `seq` may be `0` (empty-log / genesis pin).
+ */
+export function parseHeadAnchorBytes(data: Uint8Array): AuditAnchor {
+  if (!(data instanceof Uint8Array)) anchorFail("malformed anchor JSON");
+  if (data.byteLength > MAX_HEAD_ANCHOR_BYTES) {
+    anchorFail("anchor file exceeds size limit");
+  }
+  if (data.byteLength === 0) anchorFail("anchor file is empty");
+  if (
+    data.byteLength >= 3 &&
+    data[0] === UTF8_BOM[0] &&
+    data[1] === UTF8_BOM[1] &&
+    data[2] === UTF8_BOM[2]
+  ) {
+    anchorFail("anchor file must not begin with a UTF-8 BOM");
+  }
+  let text: string;
+  try {
+    text = UTF8_FATAL.decode(data);
+  } catch {
+    anchorFail("anchor file is not valid UTF-8");
+  }
+  if (containsLoneSurrogate(text)) anchorFail("malformed anchor JSON");
+  return parseAnchorObject(text);
+}
+
+/** Split `text` into lines, reporting whether each was newline-terminated. */
+function splitLinesKeepEmpty(text: string): Array<{ content: string; terminated: boolean }> {
+  const out: Array<{ content: string; terminated: boolean }> = [];
+  let start = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (text.charCodeAt(i) === 0x0a) {
+      let end = i;
+      if (end > start && text.charCodeAt(end - 1) === 0x0d) end -= 1;
+      out.push({ content: text.slice(start, end), terminated: true });
+      i += 1;
+      start = i;
+      continue;
+    }
+    i += 1;
+  }
+  if (start < text.length) {
+    let end = text.length;
+    if (end > start && text.charCodeAt(end - 1) === 0x0d) end -= 1;
+    out.push({ content: text.slice(start, end), terminated: false });
+  }
+  return out;
+}
+
+/**
+ * Parse a checkpoint-anchor JSONL body into ordered pins (`seq >= 1`, strict ↑).
+ * An empty file yields an empty list (no checkpoints to enforce).
+ */
+export function parseCheckpointAnchorBytes(data: Uint8Array): AuditAnchor[] {
+  if (!(data instanceof Uint8Array)) anchorFail("malformed anchor JSON");
+  if (data.byteLength > MAX_CHECKPOINT_ANCHOR_BYTES) {
+    anchorFail("anchor file exceeds size limit");
+  }
+  if (
+    data.byteLength >= 3 &&
+    data[0] === UTF8_BOM[0] &&
+    data[1] === UTF8_BOM[1] &&
+    data[2] === UTF8_BOM[2]
+  ) {
+    anchorFail("anchor file must not begin with a UTF-8 BOM");
+  }
+  if (data.byteLength === 0) return [];
+  let text: string;
+  try {
+    text = UTF8_FATAL.decode(data);
+  } catch {
+    anchorFail("anchor file is not valid UTF-8");
+  }
+  if (containsLoneSurrogate(text)) anchorFail("malformed anchor JSON");
+
+  const out: AuditAnchor[] = [];
+  let lastSeq: number | undefined;
+  let lineNo = 0;
+  let sawContent = false;
+  let lastByteWasNewline = true;
+
+  for (const { content, terminated } of splitLinesKeepEmpty(text)) {
+    lineNo += 1;
+    sawContent = true;
+    lastByteWasNewline = terminated;
+    if (Buffer.byteLength(content, "utf8") > MAX_CHECKPOINT_LINE_BYTES) {
+      anchorFail(`checkpoint line ${lineNo}: line exceeds size limit`);
+    }
+    if (isAsciiWhitespaceOnly(content)) {
+      anchorFail(`checkpoint line ${lineNo}: blank line`);
+    }
+    let anchor: AuditAnchor;
+    try {
+      anchor = parseAnchorObject(content);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "malformed anchor JSON";
+      anchorFail(`checkpoint line ${lineNo}: ${msg}`);
+    }
+    if (anchor.seq < 1) {
+      anchorFail(
+        `checkpoint line ${lineNo}: malformed anchor seq (checkpoint seq must be >= 1)`,
+      );
+    }
+    if (lastSeq !== undefined && anchor.seq <= lastSeq) {
+      anchorFail(`checkpoint line ${lineNo}: seq not strictly increasing`);
+    }
+    lastSeq = anchor.seq;
+    out.push(anchor);
+  }
+
+  if (sawContent && !lastByteWasNewline) {
+    anchorFail(`checkpoint line ${lineNo}: truncated line`);
+  }
+  return out;
+}
+
+function openRegularAnchorFile(path: string, label: string): number {
+  const flags =
+    fs.constants.O_RDONLY |
+    (fs.constants.O_NONBLOCK !== undefined ? fs.constants.O_NONBLOCK : 0);
+  let fd: number;
+  try {
+    fd = fs.openSync(path, flags);
+  } catch {
+    return anchorFail(`${label} is unreadable`);
+  }
+  try {
+    const st = fs.fstatSync(fd);
+    if (st.isDirectory()) {
+      fs.closeSync(fd);
+      return anchorFail(`${label} is a directory`);
+    }
+    if (!st.isFile()) {
+      fs.closeSync(fd);
+      return anchorFail(`${label} is not a regular file`);
+    }
+    return fd;
+  } catch (err) {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // ignore
+    }
+    if (err instanceof Error && err.message.startsWith(label)) throw err;
+    if (err instanceof Error && err.message.startsWith("anchor ")) throw err;
+    if (err instanceof Error && err.message.startsWith("checkpoint ")) throw err;
+    return anchorFail(`${label} is unreadable`);
+  }
+}
+
+function readAnchorFdBounded(fd: number, maxBytes: number): Buffer {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  const scratch = Buffer.alloc(64 * 1024);
+  for (;;) {
+    const n = fs.readSync(fd, scratch, 0, scratch.length, null);
+    if (n === 0) break;
+    total += n;
+    if (total > maxBytes) anchorFail("anchor file exceeds size limit");
+    chunks.push(Buffer.from(scratch.subarray(0, n)));
+  }
+  return Buffer.concat(chunks, total);
+}
+
+function loadAnchorFileBytes(
+  path: string,
+  maxBytes: number,
+  label: string,
+): Buffer {
+  const fd = openRegularAnchorFile(path, label);
+  try {
+    try {
+      const size = fs.fstatSync(fd).size;
+      if (size > maxBytes) return anchorFail("anchor file exceeds size limit");
+    } catch (err) {
+      if (err instanceof Error && err.message.includes("size limit")) throw err;
+      // ignore fstat size races; bounded read still enforces the cap
+    }
+    try {
+      return readAnchorFdBounded(fd, maxBytes);
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("anchor ")) throw err;
+      if (err instanceof Error && err.message.startsWith("checkpoint ")) throw err;
+      return anchorFail(`${label} is unreadable`);
+    }
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function loadHeadAnchorFile(path: string): AuditAnchor {
+  const data = loadAnchorFileBytes(path, MAX_HEAD_ANCHOR_BYTES, "head anchor");
+  return parseHeadAnchorBytes(data);
+}
+
+function loadCheckpointAnchorFile(path: string): AuditAnchor[] {
+  const data = loadAnchorFileBytes(
+    path,
+    MAX_CHECKPOINT_ANCHOR_BYTES,
+    "checkpoint anchor",
+  );
+  return parseCheckpointAnchorBytes(data);
+}
+
+type PinOrFail = AuditChainAnchor | AuditChainResult;
+
+function normalizePinObject(
+  pin: unknown,
+  opts: { allowZero: boolean; label: string },
+): PinOrFail {
+  if (pin === null || typeof pin !== "object" || Array.isArray(pin)) {
+    return fail({
+      line: null,
+      reason: `malformed ${opts.label} (expected { seq, hash } object)`,
+    });
+  }
+  const obj = pin as Record<string, unknown>;
+  if (!hasOwn(obj, "seq") || !hasOwn(obj, "hash")) {
+    return fail({
+      line: null,
+      reason: `malformed ${opts.label} (expected { seq, hash } object)`,
+    });
+  }
+  const seq = obj["seq"];
+  const hash = obj["hash"];
+  const min = opts.allowZero ? 0 : 1;
+  if (!isSafeSeqInteger(seq, min)) {
+    return fail({
+      line: null,
+      reason: `malformed ${opts.label} seq (expected safe integer >= ${min})`,
+    });
+  }
+  if (!isAuditChainHash(hash)) {
+    return fail({
+      line: null,
+      reason: `malformed ${opts.label} hash (expected sha256: followed by 64 lowercase hex digits)`,
+    });
+  }
+  return { seq, hash };
+}
+
+function isFailResult(value: PinOrFail): value is AuditChainResult {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    hasOwn(value, "valid") &&
+    (value as AuditChainResult).valid === false &&
+    hasOwn(value, "failureReason")
+  );
+}
+
+function resolveExternalAnchors(options: VerifyAuditChainOptions): {
+  expectedHead: string | undefined;
+  resolvedHead: AuditChainAnchor | undefined;
+  checkpointPins: AuditChainAnchor[];
+  hadLegacyAnchor: boolean;
+  early: AuditChainResult | undefined;
+} {
+  const expectedHead = hasOwn(options, "expectedHead")
+    ? options.expectedHead
+    : undefined;
+  if (expectedHead !== undefined && !isAuditChainHash(expectedHead)) {
+    return {
+      expectedHead: undefined,
+      resolvedHead: undefined,
+      checkpointPins: [],
+      hadLegacyAnchor: false,
+      early: fail({
+        line: null,
+        reason:
+          "malformed expectedHead (expected sha256: followed by 64 lowercase hex digits)",
+      }),
+    };
+  }
+
+  let resolvedHead: AuditChainAnchor | undefined;
+  if (hasOwn(options, "headAnchorPath") && options.headAnchorPath !== undefined) {
+    try {
+      resolvedHead = loadHeadAnchorFile(options.headAnchorPath);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "head anchor is unreadable";
+      return {
+        expectedHead: undefined,
+        resolvedHead: undefined,
+        checkpointPins: [],
+        hadLegacyAnchor: false,
+        early: fail({ line: null, reason: msg }),
+      };
+    }
+  }
+
+  if (hasOwn(options, "headAnchor") && options.headAnchor !== undefined) {
+    const normalized = normalizePinObject(options.headAnchor, {
+      allowZero: true,
+      label: "headAnchor",
+    });
+    if (isFailResult(normalized)) {
+      return {
+        expectedHead: undefined,
+        resolvedHead: undefined,
+        checkpointPins: [],
+        hadLegacyAnchor: false,
+        early: normalized,
+      };
+    }
+    if (
+      resolvedHead !== undefined &&
+      (resolvedHead.seq !== normalized.seq ||
+        resolvedHead.hash !== normalized.hash)
+    ) {
+      return {
+        expectedHead: undefined,
+        resolvedHead: undefined,
+        checkpointPins: [],
+        hadLegacyAnchor: false,
+        early: fail({
+          line: null,
+          reason: "conflicting headAnchor and headAnchorPath",
+        }),
+      };
+    }
+    resolvedHead = normalized;
+  }
+
+  if (
+    expectedHead !== undefined &&
+    resolvedHead !== undefined &&
+    expectedHead !== resolvedHead.hash
+  ) {
+    return {
+      expectedHead: undefined,
+      resolvedHead: undefined,
+      checkpointPins: [],
+      hadLegacyAnchor: false,
+      early: fail({
+        line: null,
+        reason: "conflicting expectedHead and headAnchor hash",
+      }),
+    };
+  }
+
+  const checkpointPins: AuditChainAnchor[] = [];
+  if (
+    hasOwn(options, "checkpointPath") &&
+    options.checkpointPath !== undefined
+  ) {
+    try {
+      const loaded = loadCheckpointAnchorFile(options.checkpointPath);
+      for (const pin of loaded) checkpointPins.push(pin);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "checkpoint anchor is unreadable";
+      return {
+        expectedHead: undefined,
+        resolvedHead: undefined,
+        checkpointPins: [],
+        hadLegacyAnchor: false,
+        early: fail({ line: null, reason: msg }),
+      };
+    }
+  }
+
+  if (hasOwn(options, "checkpoints") && options.checkpoints !== undefined) {
+    if (!Array.isArray(options.checkpoints)) {
+      return {
+        expectedHead: undefined,
+        resolvedHead: undefined,
+        checkpointPins: [],
+        hadLegacyAnchor: false,
+        early: fail({
+          line: null,
+          reason: "malformed checkpoints (expected array of { seq, hash })",
+        }),
+      };
+    }
+    for (const pin of options.checkpoints) {
+      const normalized = normalizePinObject(pin, {
+        allowZero: false,
+        label: "checkpoint",
+      });
+      if (isFailResult(normalized)) {
+        return {
+          expectedHead: undefined,
+          resolvedHead: undefined,
+          checkpointPins: [],
+          hadLegacyAnchor: false,
+          early: normalized,
+        };
+      }
+      const existing = checkpointPins.find((p) => p.seq === normalized.seq);
+      if (existing !== undefined) {
+        if (existing.hash !== normalized.hash) {
+          return {
+            expectedHead: undefined,
+            resolvedHead: undefined,
+            checkpointPins: [],
+            hadLegacyAnchor: false,
+            early: fail({
+              line: null,
+              reason: `conflicting checkpoint pin at seq ${normalized.seq}`,
+            }),
+          };
+        }
+      } else {
+        checkpointPins.push(normalized);
+      }
+    }
+    checkpointPins.sort((a, b) => a.seq - b.seq);
+  }
+
+  const hadLegacyAnchor =
+    hasOwn(options, "anchor") && options.anchor !== undefined;
+  if (hadLegacyAnchor) {
+    const normalized = normalizePinObject(options.anchor, {
+      allowZero: false,
+      label: "anchor",
+    });
+    if (isFailResult(normalized)) {
+      return {
+        expectedHead: undefined,
+        resolvedHead: undefined,
+        checkpointPins: [],
+        hadLegacyAnchor: false,
+        early: normalized,
+      };
+    }
+    const existing = checkpointPins.find((p) => p.seq === normalized.seq);
+    if (existing !== undefined) {
+      if (existing.hash !== normalized.hash) {
+        return {
+          expectedHead: undefined,
+          resolvedHead: undefined,
+          checkpointPins: [],
+          hadLegacyAnchor: false,
+          early: fail({
+            line: null,
+            reason: `conflicting anchor / checkpoint pin at seq ${normalized.seq}`,
+          }),
+        };
+      }
+    } else {
+      checkpointPins.push(normalized);
+      checkpointPins.sort((a, b) => a.seq - b.seq);
+    }
+  }
+
+  for (let i = 1; i < checkpointPins.length; i++) {
+    if (checkpointPins[i]!.seq <= checkpointPins[i - 1]!.seq) {
+      return {
+        expectedHead: undefined,
+        resolvedHead: undefined,
+        checkpointPins: [],
+        hadLegacyAnchor: false,
+        early: fail({
+          line: null,
+          reason: "checkpoint seq not strictly increasing",
+        }),
+      };
+    }
+  }
+
+  return {
+    expectedHead,
+    resolvedHead,
+    checkpointPins,
+    hadLegacyAnchor,
+    early: undefined,
+  };
 }
 
 /**
@@ -356,45 +1073,16 @@ export function verifyAuditChainLines(
   lines: Iterable<string>,
   options: VerifyAuditChainOptions = {},
 ): AuditChainResult {
-  const expectedHead = options.expectedHead;
-  if (expectedHead !== undefined && !isAuditChainHash(expectedHead)) {
-    return fail({
-      line: null,
-      reason:
-        "malformed expectedHead (expected sha256: followed by 64 lowercase hex digits)",
-    });
-  }
+  const resolved = resolveExternalAnchors(options);
+  if (resolved.early !== undefined) return resolved.early;
 
-  let anchorSeq: number | undefined;
-  let anchorHash: string | undefined;
-  if (options.anchor !== undefined) {
-    if (
-      options.anchor === null ||
-      typeof options.anchor !== "object" ||
-      Array.isArray(options.anchor)
-    ) {
-      return fail({
-        line: null,
-        reason: "malformed anchor (expected { seq, hash } object)",
-      });
-    }
-    const { seq, hash } = options.anchor;
-    if (!isSafeSeqInteger(seq)) {
-      return fail({
-        line: null,
-        reason: "malformed anchor seq (expected safe integer >= 1)",
-      });
-    }
-    if (!isAuditChainHash(hash)) {
-      return fail({
-        line: null,
-        reason:
-          "malformed anchor hash (expected sha256: followed by 64 lowercase hex digits)",
-      });
-    }
-    anchorSeq = seq;
-    anchorHash = hash;
-  }
+  const expectedHead = resolved.expectedHead;
+  const resolvedHead = resolved.resolvedHead;
+  const checkpointPins = resolved.checkpointPins;
+  const hadLegacyAnchor = resolved.hadLegacyAnchor;
+  const hadCheckpointPins = checkpointPins.length > 0;
+  const hadExpectedHead =
+    expectedHead !== undefined || resolvedHead !== undefined;
 
   let expectedSeq = 1;
   let expectedPrev = AUDIT_CHAIN_GENESIS_HASH;
@@ -404,7 +1092,7 @@ export function verifyAuditChainLines(
   let error = 0;
   let lastSeq = 0;
   let chainHead = AUDIT_CHAIN_GENESIS_HASH;
-  let anchorSeen = false;
+  let checkpointIdx = 0;
   let lineNo = 0;
 
   for (const raw of lines) {
@@ -622,11 +1310,15 @@ export function verifyAuditChainLines(
       });
     }
 
-    if (anchorSeq !== undefined && expectedSeq === anchorSeq) {
-      if (entryHash !== anchorHash) {
+    while (
+      checkpointIdx < checkpointPins.length &&
+      checkpointPins[checkpointIdx]!.seq === expectedSeq
+    ) {
+      const pin = checkpointPins[checkpointIdx]!;
+      if (entryHash !== pin.hash) {
         return fail({
           line: lineNo,
-          reason: `audit chain line ${lineNo}: anchor hash mismatch`,
+          reason: `audit chain line ${lineNo}: anchor hash mismatch at seq ${pin.seq}`,
           totalEvents,
           allowed,
           denied,
@@ -635,7 +1327,7 @@ export function verifyAuditChainLines(
           chainLastSeq: lastSeq,
         });
       }
-      anchorSeen = true;
+      checkpointIdx += 1;
     }
 
     totalEvents += 1;
@@ -661,7 +1353,7 @@ export function verifyAuditChainLines(
     expectedSeq += 1;
   }
 
-  if (anchorSeq !== undefined && !anchorSeen) {
+  if (checkpointIdx < checkpointPins.length) {
     return fail({
       line: null,
       reason: "audit log does not reach anchor seq",
@@ -675,7 +1367,27 @@ export function verifyAuditChainLines(
     });
   }
 
-  if (expectedHead !== undefined && chainHead !== expectedHead) {
+  let anchorVerified: boolean | null = null;
+  if (hadCheckpointPins || hadLegacyAnchor) {
+    anchorVerified = true;
+  }
+
+  if (resolvedHead !== undefined) {
+    if (lastSeq !== resolvedHead.seq || chainHead !== resolvedHead.hash) {
+      return fail({
+        line: null,
+        reason: "audit chain head mismatch",
+        totalEvents,
+        allowed,
+        denied,
+        error,
+        chainHead,
+        chainLastSeq: lastSeq,
+        anchorVerified,
+        expectedHeadVerified: false,
+      });
+    }
+  } else if (expectedHead !== undefined && chainHead !== expectedHead) {
     return fail({
       line: null,
       reason: "audit chain head mismatch",
@@ -685,7 +1397,7 @@ export function verifyAuditChainLines(
       error,
       chainHead,
       chainLastSeq: lastSeq,
-      anchorVerified: anchorSeq !== undefined ? true : null,
+      anchorVerified,
       expectedHeadVerified: false,
     });
   }
@@ -697,8 +1409,8 @@ export function verifyAuditChainLines(
     error,
     chainHead,
     chainLastSeq: lastSeq,
-    anchorVerified: anchorSeq !== undefined ? true : null,
-    expectedHeadVerified: expectedHead !== undefined ? true : null,
+    anchorVerified,
+    expectedHeadVerified: hadExpectedHead ? true : null,
   });
 }
 
@@ -737,10 +1449,6 @@ function openRegularAuditFile(path: string): number {
  * Read JSONL lines with a 1 MiB per-line cap. Rejects truncated trailing
  * content (no final newline). Yields line bytes without the trailing `\n`.
  */
-// ignoreBOM: true keeps a leading EF BB BF in the decoded string so BOM-prefixed
-// logs fail closed as malformed JSON (parity with Rust/Python).
-const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
 function decodeUtf8Line(line: Buffer, lineNo: number): string {
   try {
     return UTF8_FATAL.decode(line);
@@ -807,11 +1515,27 @@ function* readBoundedLines(fd: number): Generator<string, void, unknown> {
 /**
  * Stream-verify a weave-mcp audit JSONL file (constant memory, 1 MiB/line).
  * Rejects non-regular files safely on Unix (`O_RDONLY|O_NONBLOCK` + `isFile()`).
+ * Path anchors are loaded first so structural failures never depend on audit IO.
  */
 export function verifyAuditLog(
   path: string,
   options: VerifyAuditChainOptions = {},
 ): AuditChainResult {
+  // Parse external anchor files first (parity with Python `verify_audit_log`).
+  const resolved = resolveExternalAnchors(options);
+  if (resolved.early !== undefined) return resolved.early;
+
+  const resolvedOptions: VerifyAuditChainOptions = {};
+  if (resolved.expectedHead !== undefined) {
+    resolvedOptions.expectedHead = resolved.expectedHead;
+  }
+  if (resolved.resolvedHead !== undefined) {
+    resolvedOptions.headAnchor = resolved.resolvedHead;
+  }
+  if (resolved.checkpointPins.length > 0) {
+    resolvedOptions.checkpoints = resolved.checkpointPins;
+  }
+
   let fd: number;
   try {
     fd = openRegularAuditFile(path);
@@ -821,7 +1545,7 @@ export function verifyAuditLog(
   }
   try {
     try {
-      return verifyAuditChainLines(readBoundedLines(fd), options);
+      return verifyAuditChainLines(readBoundedLines(fd), resolvedOptions);
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "audit log read error";

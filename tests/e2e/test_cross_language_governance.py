@@ -30,7 +30,9 @@ from pathlib import Path
 import pytest
 
 from weave.governance import (
+    AUDIT_CHAIN_GENESIS_HASH,
     ApprovalReceipt,
+    compute_audit_entry_hash,
     issue_receipt,
     load_policy_file,
     policy_digest,
@@ -203,14 +205,28 @@ process.stdout.write(ok ? "true" : "false");
     return _ts_eval(script, env={SECRET_ENV: SECRET}) == "true"
 
 
-def _ts_verify_audit(path: Path) -> dict:
+def _ts_verify_audit(
+    path: Path,
+    *,
+    head_anchor_path: Path | None = None,
+    checkpoint_path: Path | None = None,
+) -> dict:
+    opts: dict = {}
+    if head_anchor_path is not None:
+        opts["headAnchorPath"] = str(head_anchor_path)
+    if checkpoint_path is not None:
+        opts["checkpointPath"] = str(checkpoint_path)
+    opts_js = json.dumps(opts)
     script = f"""
 import {{ pathToFileURL }} from "node:url";
 const sdk = await import(pathToFileURL(process.env.WEAVE_TS_SDK).href);
-const result = sdk.verifyAuditLog({json.dumps(str(path))});
+const result = sdk.verifyAuditLog({json.dumps(str(path))}, {opts_js});
 process.stdout.write(JSON.stringify({{
   valid: result.valid,
   totalEvents: result.totalEvents,
+  chainLastSeq: result.chainLastSeq,
+  expectedHeadVerified: result.expectedHeadVerified,
+  anchorVerified: result.anchorVerified,
   failureReason: result.failureReason,
 }}));
 """
@@ -440,6 +456,8 @@ def test_cross_language_governance_roundtrip():
         base = f"http://{bind}"
         env = os.environ.copy()
         env[SECRET_ENV] = SECRET
+        head_anchor_path = tmp_path / "head.anchor.json"
+        checkpoint_path = tmp_path / "checkpoints.anchor.jsonl"
 
         proc = subprocess.Popen(
             [
@@ -451,6 +469,12 @@ def test_cross_language_governance_roundtrip():
                 "--audit-log",
                 str(audit_path),
                 "--audit-chain",
+                "--audit-head-anchor",
+                str(head_anchor_path),
+                "--audit-checkpoint",
+                str(checkpoint_path),
+                "--audit-checkpoint-every",
+                "1",
                 "--metrics",
                 "--rate-limit-rps",
                 "100",
@@ -557,9 +581,11 @@ def test_cross_language_governance_roundtrip():
                     proc.wait(timeout=5)
 
         # ------------------------------------------------------------------
-        # 4) 3-way audit-chain verification + tamper rejection
+        # 4) 3-way audit-chain + external anchor verification + attack tests
         # ------------------------------------------------------------------
         assert audit_path.is_file()
+        assert head_anchor_path.is_file(), "weave-mcp did not write head anchor"
+        assert checkpoint_path.is_file(), "weave-mcp did not write checkpoint anchors"
         audit_text = audit_path.read_text(encoding="utf-8")
         assert audit_text.strip()
         entries = [json.loads(line) for line in audit_text.splitlines() if line.strip()]
@@ -571,19 +597,56 @@ def test_cross_language_governance_roundtrip():
         assert ok_reload.get("previous_policy_digest") == digest_a, ok_reload
         assert ok_reload.get("policy_digest") == digest_b, ok_reload
 
+        head_doc = json.loads(head_anchor_path.read_text(encoding="utf-8"))
+        assert head_doc["seq"] == len(entries), head_doc
+        assert head_doc["hash"] == entries[-1]["entry_hash"], head_doc
+        checkpoint_lines = [
+            json.loads(line)
+            for line in checkpoint_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert len(checkpoint_lines) == len(entries), checkpoint_lines
+        assert checkpoint_lines[0]["seq"] == 1
+        assert checkpoint_lines[-1]["seq"] == len(entries)
+
         cli_audit = _run(
-            [str(WEAVE_BIN), "audit", str(audit_path), "--verify-chain", "--format", "json"]
+            [
+                str(WEAVE_BIN),
+                "audit",
+                str(audit_path),
+                "--verify-chain",
+                "--head-anchor",
+                str(head_anchor_path),
+                "--checkpoint",
+                str(checkpoint_path),
+                "--format",
+                "json",
+            ]
         )
         assert cli_audit.returncode == 0, cli_audit.stderr or cli_audit.stdout
         cli_doc = json.loads(cli_audit.stdout)
         assert cli_doc.get("chain_verified") is True, cli_doc
+        assert cli_doc.get("expected_head_verified") is True, cli_doc
+        assert cli_doc.get("anchor_verified") is True, cli_doc
 
-        py_audit = verify_audit_log(audit_path)
+        py_audit = verify_audit_log(
+            audit_path,
+            head_anchor_path=head_anchor_path,
+            checkpoint_path=checkpoint_path,
+        )
         assert py_audit.valid, py_audit.failure_reason
         assert py_audit.total_events >= 1
+        assert py_audit.expected_head_verified is True
+        assert py_audit.anchor_verified is True
 
-        ts_audit = _ts_verify_audit(audit_path)
+        ts_audit = _ts_verify_audit(
+            audit_path,
+            head_anchor_path=head_anchor_path,
+            checkpoint_path=checkpoint_path,
+        )
         assert ts_audit["valid"] is True, ts_audit
+        assert ts_audit.get("expectedHeadVerified") is True, ts_audit
+        assert ts_audit.get("anchorVerified") is True, ts_audit
 
         # Negative tamper: flip one byte and assert all three reject.
         tampered = tmp_path / "tampered.jsonl"
@@ -600,14 +663,100 @@ def test_cross_language_governance_roundtrip():
         tampered.write_bytes(raw)
 
         cli_bad = _run(
-            [str(WEAVE_BIN), "audit", str(tampered), "--verify-chain", "--format", "json"]
+            [
+                str(WEAVE_BIN),
+                "audit",
+                str(tampered),
+                "--verify-chain",
+                "--head-anchor",
+                str(head_anchor_path),
+                "--checkpoint",
+                str(checkpoint_path),
+                "--format",
+                "json",
+            ]
         )
         assert cli_bad.returncode != 0, cli_bad.stdout
 
-        py_bad = verify_audit_log(tampered)
+        py_bad = verify_audit_log(
+            tampered,
+            head_anchor_path=head_anchor_path,
+            checkpoint_path=checkpoint_path,
+        )
         assert py_bad.valid is False, "Python verifier accepted tampered audit log"
         assert py_bad.failure_reason
 
-        ts_bad = _ts_verify_audit(tampered)
+        ts_bad = _ts_verify_audit(
+            tampered,
+            head_anchor_path=head_anchor_path,
+            checkpoint_path=checkpoint_path,
+        )
         assert ts_bad["valid"] is False, ts_bad
         assert ts_bad.get("failureReason")
+
+        # Truncation attack: drop the tip; head anchor must fail closed.
+        truncated = tmp_path / "truncated.jsonl"
+        truncated.write_text("\n".join(audit_text.splitlines()[:-1]) + "\n", encoding="utf-8")
+        cli_trunc = _run(
+            [
+                str(WEAVE_BIN),
+                "audit",
+                str(truncated),
+                "--verify-chain",
+                "--head-anchor",
+                str(head_anchor_path),
+                "--format",
+                "json",
+            ]
+        )
+        assert cli_trunc.returncode != 0, cli_trunc.stdout
+        py_trunc = verify_audit_log(truncated, head_anchor_path=head_anchor_path)
+        assert py_trunc.valid is False
+        assert "head" in (py_trunc.failure_reason or "").lower()
+        ts_trunc = _ts_verify_audit(truncated, head_anchor_path=head_anchor_path)
+        assert ts_trunc["valid"] is False
+
+        # Rewrite-from-genesis attack: a fresh internally-valid one-entry chain
+        # whose seq=1 hash differs from the externally pinned original.
+        rewritten = tmp_path / "rewritten.jsonl"
+        forged = {
+            "ts": "2024-01-15T12:00:00Z",
+            "transport": "http",
+            "event": "weave_run",
+            "decision": "allowed",
+            "duration_ms": 999,
+            "seq": 1,
+            "prev_hash": AUDIT_CHAIN_GENESIS_HASH,
+        }
+        forged["entry_hash"] = compute_audit_entry_hash(forged)
+        assert forged["entry_hash"] != entries[0]["entry_hash"]
+        rewritten.write_text(
+            json.dumps(forged, separators=(",", ":"), ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        ckpt_only = tmp_path / "ckpt-seq1.jsonl"
+        ckpt_only.write_text(
+            json.dumps(
+                {"seq": 1, "hash": entries[0]["entry_hash"]},
+                separators=(",", ":"),
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        cli_rw = _run(
+            [
+                str(WEAVE_BIN),
+                "audit",
+                str(rewritten),
+                "--verify-chain",
+                "--checkpoint",
+                str(ckpt_only),
+                "--format",
+                "json",
+            ]
+        )
+        assert cli_rw.returncode != 0, cli_rw.stdout
+        py_rw = verify_audit_log(rewritten, checkpoint_path=ckpt_only)
+        assert py_rw.valid is False
+        ts_rw = _ts_verify_audit(rewritten, checkpoint_path=ckpt_only)
+        assert ts_rw["valid"] is False

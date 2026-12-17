@@ -11,10 +11,12 @@ use std::path::Path;
 
 use serde_json::{json, Map, Value as Json};
 use weave::{
-    is_audit_chain_hash, next_audit_seq, verify_audit_chain_value, AUDIT_CHAIN_GENESIS_HASH,
+    is_audit_chain_hash, next_audit_seq, parse_checkpoint_anchor_bytes, parse_head_anchor_bytes,
+    verify_audit_chain_value, AuditAnchor, AUDIT_CHAIN_GENESIS_HASH, MAX_CHECKPOINT_ANCHOR_BYTES,
+    MAX_HEAD_ANCHOR_BYTES,
 };
 
-use crate::fsutil::{self, RegularFileError};
+use crate::fsutil::{self, BoundedReadError, RegularFileError};
 
 /// Max bytes per JSONL line (exclusive of trailing newline).
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -81,9 +83,9 @@ pub struct AuditSummary {
     pub chain_entries: Option<usize>,
     /// Last verified `seq` when chain verified (`0` when the log is empty).
     pub chain_last_seq: Option<u64>,
-    /// Set to `true` when `--anchor` was given and verified.
+    /// Set to `true` when `--anchor` / `--checkpoint` was given and verified.
     pub anchor_verified: Option<bool>,
-    /// Set to `true` when `--expected-head` was given and matched.
+    /// Set to `true` when `--expected-head` / `--head-anchor` was given and matched.
     pub expected_head_verified: Option<bool>,
 }
 
@@ -92,8 +94,12 @@ pub struct AuditSummary {
 pub struct ChainAnchorOpts {
     /// Require the verified final `chain_head` equal this digest.
     pub expected_head: Option<String>,
+    /// Require final `(chain_last_seq, chain_head)` equal this pin (from `--head-anchor`).
+    pub head_anchor: Option<(u64, String)>,
     /// Require entry `seq` to have this verified `entry_hash` (and that the log reaches it).
     pub anchor: Option<(u64, String)>,
+    /// Mid-chain pins from `--checkpoint` JSONL (strictly increasing `seq >= 1`).
+    pub checkpoints: Vec<(u64, String)>,
 }
 
 /// Parse `--expected-head sha256:<64 lowercase hex>`.
@@ -106,6 +112,46 @@ pub fn parse_expected_head(value: &str) -> Result<String, String> {
                 .into(),
         )
     }
+}
+
+/// Load a head-anchor file (`{"seq":N,"hash":"sha256:…"}`) via hardened IO.
+pub fn load_head_anchor_file(path: &Path) -> Result<AuditAnchor, String> {
+    let bytes = fsutil::read_regular_file_bounded(path, MAX_HEAD_ANCHOR_BYTES as u64).map_err(
+        |err| match err {
+            BoundedReadError::Directory => {
+                format!("head anchor `{}` is a directory", path.display())
+            }
+            BoundedReadError::NotRegular => {
+                format!("head anchor `{}` is not a regular file", path.display())
+            }
+            BoundedReadError::Unreadable => {
+                format!("head anchor `{}` is unreadable", path.display())
+            }
+            BoundedReadError::TooLarge => "head anchor file exceeds size limit".into(),
+        },
+    )?;
+    parse_head_anchor_bytes(&bytes).map_err(|err| err.to_string())
+}
+
+/// Load a checkpoint-anchor JSONL file via hardened IO.
+pub fn load_checkpoint_anchor_file(path: &Path) -> Result<Vec<AuditAnchor>, String> {
+    let bytes = fsutil::read_regular_file_bounded(path, MAX_CHECKPOINT_ANCHOR_BYTES as u64)
+        .map_err(|err| match err {
+            BoundedReadError::Directory => {
+                format!("checkpoint anchor `{}` is a directory", path.display())
+            }
+            BoundedReadError::NotRegular => {
+                format!(
+                    "checkpoint anchor `{}` is not a regular file",
+                    path.display()
+                )
+            }
+            BoundedReadError::Unreadable => {
+                format!("checkpoint anchor `{}` is unreadable", path.display())
+            }
+            BoundedReadError::TooLarge => "checkpoint anchor file exceeds size limit".into(),
+        })?;
+    parse_checkpoint_anchor_bytes(&bytes).map_err(|err| err.to_string())
 }
 
 /// Parse `--anchor <seq>:<sha256:64-lowercase-hex>`.
@@ -218,6 +264,21 @@ pub fn summarize_audit_log_with_chain(
     let mut saw_content = false;
     let mut last_byte_was_newline = true;
     let mut anchor_seen = false;
+    // Merge single `--anchor` with `--checkpoint` pins; reject conflicting seq.
+    let mut checkpoint_pins: Vec<(u64, String)> = anchors.checkpoints.clone();
+    if let Some((seq, hash)) = &anchors.anchor {
+        if let Some((_, existing)) = checkpoint_pins.iter().find(|(s, _)| s == seq) {
+            if existing != hash {
+                return Err(format!(
+                    "conflicting anchor / checkpoint pin at seq {seq}"
+                ));
+            }
+        } else {
+            checkpoint_pins.push((*seq, hash.clone()));
+            checkpoint_pins.sort_by_key(|(s, _)| *s);
+        }
+    }
+    let mut checkpoint_idx: usize = 0;
 
     loop {
         let next_line = line_no + 1;
@@ -273,15 +334,17 @@ pub fn summarize_audit_log_with_chain(
                 &expected_prev,
             )
             .map_err(|err| err.to_string())?;
-            if let Some((anchor_seq, anchor_hash)) = &anchors.anchor {
-                if expected_seq == *anchor_seq {
-                    if entry_hash != *anchor_hash {
-                        return Err(format!(
-                            "audit log line {line_no}: anchor hash mismatch at seq {anchor_seq}"
-                        ));
-                    }
-                    anchor_seen = true;
+            while checkpoint_idx < checkpoint_pins.len()
+                && checkpoint_pins[checkpoint_idx].0 == expected_seq
+            {
+                let (anchor_seq, anchor_hash) = &checkpoint_pins[checkpoint_idx];
+                if entry_hash != *anchor_hash {
+                    return Err(format!(
+                        "audit log line {line_no}: anchor hash mismatch at seq {anchor_seq}"
+                    ));
                 }
+                anchor_seen = true;
+                checkpoint_idx += 1;
             }
             last_seq = expected_seq;
             expected_prev = entry_hash;
@@ -331,12 +394,18 @@ pub fn summarize_audit_log_with_chain(
                 "audit log line {line_no}: truncated line"
             ));
         }
-        if let Some((anchor_seq, _)) = &anchors.anchor {
-            if !anchor_seen {
-                return Err(format!(
-                    "audit log does not reach anchor seq {anchor_seq}"
-                ));
-            }
+        if checkpoint_idx < checkpoint_pins.len() {
+            let (anchor_seq, _) = &checkpoint_pins[checkpoint_idx];
+            return Err(format!(
+                "audit log does not reach anchor seq {anchor_seq}"
+            ));
+        }
+        if !checkpoint_pins.is_empty() {
+            // `anchor_seen` is true whenever at least one pin matched; empty
+            // checkpoint files leave `checkpoints` empty and skip this branch.
+            let _ = anchor_seen;
+            summary.anchor_verified = Some(true);
+        } else if anchors.anchor.is_some() {
             summary.anchor_verified = Some(true);
         }
         let chain_head = if chain_entries == 0 {
@@ -344,7 +413,21 @@ pub fn summarize_audit_log_with_chain(
         } else {
             expected_prev
         };
-        if let Some(expected) = &anchors.expected_head {
+        if let Some((head_seq, head_hash)) = &anchors.head_anchor {
+            if last_seq != *head_seq || chain_head != *head_hash {
+                return Err(format!(
+                    "audit chain head mismatch: expected seq {head_seq} hash {head_hash}, actual seq {last_seq} hash {chain_head}"
+                ));
+            }
+            if let Some(expected) = &anchors.expected_head {
+                if expected != head_hash {
+                    return Err(
+                        "conflicting --expected-head and --head-anchor hash".into(),
+                    );
+                }
+            }
+            summary.expected_head_verified = Some(true);
+        } else if let Some(expected) = &anchors.expected_head {
             // Empty logs verify as the genesis sentinel; `--expected-head` must
             // match that sentinel (or any real head on a non-empty log). Fail
             // closed on mismatch — never treat a missing head as success.
@@ -1234,6 +1317,7 @@ mod tests {
             ChainAnchorOpts {
                 expected_head: Some(h3.clone()),
                 anchor: Some((1, h1.clone())),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1255,6 +1339,7 @@ mod tests {
             ChainAnchorOpts {
                 expected_head: None,
                 anchor: Some((2, h2.clone())),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1268,6 +1353,7 @@ mod tests {
             ChainAnchorOpts {
                 expected_head: Some(h1.clone()),
                 anchor: None,
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -1282,6 +1368,7 @@ mod tests {
             ChainAnchorOpts {
                 expected_head: None,
                 anchor: Some((2, h1.clone())),
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -1296,6 +1383,7 @@ mod tests {
             ChainAnchorOpts {
                 expected_head: None,
                 anchor: Some((2, h2.clone())),
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -1311,6 +1399,7 @@ mod tests {
             ChainAnchorOpts {
                 expected_head: Some(AUDIT_CHAIN_GENESIS_HASH.to_string()),
                 anchor: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1322,6 +1411,7 @@ mod tests {
             ChainAnchorOpts {
                 expected_head: Some(h1.clone()),
                 anchor: None,
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -1333,6 +1423,7 @@ mod tests {
             ChainAnchorOpts {
                 expected_head: None,
                 anchor: Some((1, h1)),
+                ..Default::default()
             },
         )
         .unwrap_err();

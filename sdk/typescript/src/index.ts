@@ -69,10 +69,18 @@ export {
 
 export {
   AUDIT_CHAIN_GENESIS_HASH,
+  MAX_CHECKPOINT_ANCHOR_BYTES,
+  MAX_CHECKPOINT_LINE_BYTES,
+  MAX_HEAD_ANCHOR_BYTES,
   computeAuditEntryHash,
+  formatAuditAnchor,
   isAuditChainHash,
+  parseAnchorObject,
+  parseCheckpointAnchorBytes,
+  parseHeadAnchorBytes,
   verifyAuditChainLines,
   verifyAuditLog,
+  type AuditAnchor,
   type AuditChainAnchor,
   type AuditChainResult,
   type VerifyAuditChainOptions,

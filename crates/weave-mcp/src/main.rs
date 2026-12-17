@@ -137,6 +137,10 @@ fn config_from_args() -> Result<Mode, String> {
     let mut audit_log_path = None::<String>;
     let mut audit_fail_closed = false;
     let mut audit_chain = false;
+    let mut audit_head_anchor = None::<String>;
+    let mut audit_checkpoint = None::<String>;
+    let mut audit_checkpoint_every: u64 = 1;
+    let mut audit_checkpoint_every_set = false;
     let mut receipt_max_ttl_secs = None::<u64>;
     let mut receipt_ledger_path = None::<String>;
     let mut http_bind = None::<String>;
@@ -176,6 +180,28 @@ fn config_from_args() -> Result<Mode, String> {
             }
             "--audit-chain" => {
                 audit_chain = true;
+            }
+            "--audit-head-anchor" => {
+                audit_head_anchor =
+                    Some(args.next().ok_or("--audit-head-anchor needs a PATH")?);
+            }
+            "--audit-checkpoint" => {
+                audit_checkpoint =
+                    Some(args.next().ok_or("--audit-checkpoint needs a PATH")?);
+            }
+            "--audit-checkpoint-every" => {
+                let raw = args
+                    .next()
+                    .ok_or("--audit-checkpoint-every needs a positive integer")?;
+                let safe = weave_mcp::escape_cli_error(&raw);
+                let n: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("bad --audit-checkpoint-every `{safe}`"))?;
+                if n < 1 {
+                    return Err("--audit-checkpoint-every must be >= 1".into());
+                }
+                audit_checkpoint_every = n;
+                audit_checkpoint_every_set = true;
             }
             "--receipt-max-ttl-secs" => {
                 let raw = args
@@ -397,9 +423,20 @@ fn config_from_args() -> Result<Mode, String> {
     if audit_chain && audit_log_path.is_none() {
         return Err("--audit-chain requires --audit-log".into());
     }
+    if (audit_head_anchor.is_some() || audit_checkpoint.is_some()) && !audit_chain {
+        return Err("--audit-head-anchor / --audit-checkpoint require --audit-chain".into());
+    }
+    if audit_checkpoint_every_set && audit_checkpoint.is_none() {
+        return Err("--audit-checkpoint-every requires --audit-checkpoint".into());
+    }
     if let Some(path) = audit_log_path {
-        let log =
-            weave_mcp::AuditLog::open_with_chain(std::path::Path::new(&path), audit_chain)?;
+        let log = weave_mcp::AuditLog::open_with_anchors(
+            std::path::Path::new(&path),
+            audit_chain,
+            audit_head_anchor.as_deref().map(std::path::Path::new),
+            audit_checkpoint.as_deref().map(std::path::Path::new),
+            audit_checkpoint_every,
+        )?;
         config = config.with_audit_log(std::sync::Arc::new(log));
     } else if audit_fail_closed {
         return Err("--audit-fail-closed requires --audit-log".into());
@@ -587,7 +624,8 @@ fn print_help() {
     println!(
         "weave-mcp [--config tools.json] [--policy POLICY.json]\n\
          \x20         [--approval-secret-env VAR] [--audit-log PATH] [--audit-fail-closed]\n\
-         \x20         [--audit-chain]\n\
+         \x20         [--audit-chain] [--audit-head-anchor PATH] [--audit-checkpoint PATH]\n\
+         \x20         [--audit-checkpoint-every N]\n\
          \x20         [--receipt-max-ttl-secs SECS] [--receipt-ledger PATH]\n\
          \x20         [--http BIND] [--bearer-token TOKEN] [--auth-token-env VAR]\n\
          \x20         [--max-body-bytes N] [--allowed-origin ORIGIN]...\n\
@@ -618,6 +656,15 @@ fn print_help() {
                        non-empty logs are fully verified at startup (fail closed\n\
                        on tamper/truncation). File::lock + inode swap guard +\n\
                        sync_data; verify with `weave audit --verify-chain`.\n\
+         --audit-head-anchor PATH\n\
+                       Require --audit-chain. Atomically rewrite PATH with the\n\
+                       current tip {{\"seq\":N,\"hash\":\"sha256:…\"}} after every\n\
+                       durable append (and at open for resumed logs).\n\
+         --audit-checkpoint PATH\n\
+                       Require --audit-chain. Append a JSONL pin to PATH every\n\
+                       N chained entries (see --audit-checkpoint-every).\n\
+         --audit-checkpoint-every N\n\
+                       Pin every Nth seq when --audit-checkpoint is set (default 1).\n\
          --receipt-max-ttl-secs SECS\n\
                        Require receipt expires_at within SECS of now (>= 1).\n\
                        Requires --approval-secret-env.\n\
