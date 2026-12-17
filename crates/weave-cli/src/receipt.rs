@@ -1,7 +1,6 @@
 //! `weave receipt sign|verify` — mint and verify canonical HMAC ApprovalReceipts.
 
 use std::env;
-use std::io::Read;
 use std::path::Path;
 
 use weave::governance::{
@@ -417,43 +416,21 @@ fn compile_plan_hash(path: &str, tools: &[ToolFlag]) -> Result<(String, Vec<Stri
 }
 
 fn read_plan_source(path: &str) -> Result<String, String> {
-    if path == "-" {
-        return source::read_script("-");
-    }
-    use std::io::Read as _;
-    let file = fsutil::open_regular_file(Path::new(path)).map_err(|err| match err {
-        RegularFileError::Directory => format!("{path}: plan path is a directory"),
-        RegularFileError::NotRegular => format!("{path}: plan path is not a regular file"),
-        RegularFileError::Unreadable => format!("{path}: plan file is unreadable"),
-    })?;
-    let mut limited = file.take(source::MAX_SCRIPT_BYTES + 1);
-    let mut bytes = Vec::new();
-    limited
-        .read_to_end(&mut bytes)
-        .map_err(|_| format!("{path}: plan file is unreadable"))?;
-    if bytes.len() as u64 > source::MAX_SCRIPT_BYTES {
-        return Err(format!(
-            "{path}: script exceeds {} byte limit",
-            source::MAX_SCRIPT_BYTES
-        ));
-    }
-    String::from_utf8(bytes).map_err(|err| format!("{path}: {err}"))
+    // Same hardened path reader as `weave check|gate` (stdin `-` still supported).
+    source::read_script(path)
 }
 
 fn load_receipt_file(path: &str) -> Result<ApprovalReceipt, String> {
-    let file = fsutil::open_regular_file(Path::new(path)).map_err(|err| match err {
-        RegularFileError::Directory => "receipt path is a directory".to_string(),
-        RegularFileError::NotRegular => "receipt path is not a regular file".to_string(),
-        RegularFileError::Unreadable => "receipt file is unreadable".to_string(),
-    })?;
-    let mut limited = file.take(MAX_RECEIPT_BYTES + 1);
-    let mut bytes = Vec::new();
-    limited
-        .read_to_end(&mut bytes)
-        .map_err(|_| "receipt file is unreadable".to_string())?;
-    if bytes.len() as u64 > MAX_RECEIPT_BYTES {
-        return Err("receipt file exceeds 1 MiB limit".into());
-    }
+    use crate::fsutil::BoundedReadError;
+
+    let bytes = fsutil::read_regular_file_bounded(Path::new(path), MAX_RECEIPT_BYTES).map_err(
+        |err| match err {
+            BoundedReadError::Directory => "receipt path is a directory".to_string(),
+            BoundedReadError::NotRegular => "receipt path is not a regular file".to_string(),
+            BoundedReadError::Unreadable => "receipt file is unreadable".to_string(),
+            BoundedReadError::TooLarge => "receipt file exceeds 1 MiB limit".to_string(),
+        },
+    )?;
     let value: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|_| "receipt is not valid JSON".to_string())?;
     ApprovalReceipt::from_value(&value).map_err(|err| err.to_string())

@@ -1,9 +1,12 @@
 //! Deterministic comparator for two Weave [`Trace`] JSON files.
 
-use std::fs;
+use std::path::Path;
 
 use serde_json::Value as Json;
 use weave::Trace;
+
+use crate::fsutil::{self, BoundedReadError};
+use crate::source::MAX_SCRIPT_BYTES;
 
 #[derive(Clone, Debug, Default)]
 pub struct TraceDiff {
@@ -14,7 +17,17 @@ pub struct TraceDiff {
 }
 
 pub fn load_trace(path: &str) -> Result<Trace, String> {
-    let text = fs::read_to_string(path).map_err(|err| format!("{path}: {err}"))?;
+    let bytes = fsutil::read_regular_file_bounded(Path::new(path), MAX_SCRIPT_BYTES).map_err(
+        |err| match err {
+            BoundedReadError::Directory => format!("{path}: trace path is a directory"),
+            BoundedReadError::NotRegular => format!("{path}: trace path is not a regular file"),
+            BoundedReadError::Unreadable => format!("{path}: trace file is unreadable"),
+            BoundedReadError::TooLarge => {
+                format!("{path}: trace exceeds {MAX_SCRIPT_BYTES} byte limit")
+            }
+        },
+    )?;
+    let text = String::from_utf8(bytes).map_err(|err| format!("{path}: {err}"))?;
     Trace::from_json(&text).map_err(|err| format!("{path}: {err}"))
 }
 

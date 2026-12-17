@@ -27,9 +27,14 @@ cargo build -p weave-cli --release
 | `weave audit LOG_PATH` | Validate + summarize a weave-mcp JSONL audit log |
 | `weave receipt sign …` | Mint a canonical HMAC-SHA256 `ApprovalReceipt` |
 | `weave receipt verify …` | Verify an `ApprovalReceipt` (exit 2 on check failure) |
+| `weave policy check PATH` | Validate `policy.json` and print content `policy_id` |
+| `weave policy id PATH` | Print only the content `policy_id` (`sha256:…`) |
 
 `FILE` may be `-` to read the Weave script from **stdin** (hard-capped at
-**4 MiB** so hostile input cannot OOM the process).
+**4 MiB** so hostile input cannot OOM the process). Script, `--policy`,
+`--tools-file`, plan, receipt, and trace paths use Unix `O_NONBLOCK` + fd
+`fstat` regular-file checks (JSON configs capped at **1 MiB**) so FIFOs,
+devices, and directories fail closed without hanging.
 
 ### Tool catalog
 
@@ -112,6 +117,38 @@ required fields include `calls`, `min_calls`, `max_calls`, `stages`,
 `max_effect`, and `may_write`. Bounds may be JSON `null` when a loop bound is
 only known at run time.
 
+## `policy` — validate and fingerprint `policy.json`
+
+```bash
+weave policy check <policy.json | --policy PATH> [--format text|json] \
+  [--expected-policy-id sha256:HEX | --expect-id sha256:HEX]
+weave policy id <policy.json | --policy PATH>
+```
+
+Fail-closed validation of the same `deny_unknown_fields` policy document used by
+`weave gate --policy` and `weave-mcp --policy`. On success, prints a content
+`policy_id` of `sha256:` + SHA-256 of the **exact UTF-8 file bytes** (via
+`weave::sha256_hex_prefixed`). That digest is identical for any reader of the
+same on-disk bytes — pin it with `--expected-policy-id` in CI, or pass it to
+`weave receipt sign --policy-id`.
+
+| Flag | Notes |
+| --- | --- |
+| `--format text\|json` | Default `text`. `--json` is shorthand for `--format json` |
+| `--expected-policy-id` / `--expect-id` | Strict `sha256:` + 64 lowercase hex. Mismatch exits **1** |
+| positional / `--policy` | Exactly one policy path (regular file, max **1 MiB**) |
+
+Rejects (exit **1**, never echo file contents): missing path, directory, FIFO /
+device, UTF-8 BOM, invalid UTF-8, malformed JSON, unknown fields, empty /
+whitespace tool names, duplicate list entries, and oversized files. Text output
+escapes control/ANSI characters in declared `policy_id` / `id` fields.
+
+`--format text` reports `valid`, `policy_id`, optional declared `id`, and
+summary counts (`forbid_writes`, `deny_effects`, `deny_tools`, `allow_tools`,
+`require_approval_for_effects`, `max_calls`, `max_fan_out`, `max_stages`).
+`--format json` emits `{ "valid", "policy_id", "summary" }` on success or
+`{ "valid": false, "error", "errors" }` on failure.
+
 ## `gate` — pre-execution policy
 
 ```bash
@@ -120,7 +157,8 @@ weave gate FILE --policy policy.json [--tools-file PATH] [--tool ...] [--json] \
   [--receipt-max-ttl-secs SECS]
 ```
 
-Policy JSON (`deny_unknown_fields` — typos fail loudly):
+Policy JSON (`deny_unknown_fields` — typos fail loudly). `--policy` uses the same
+hardened reader and content `policy_id` as `weave policy check`:
 
 | Field | Semantics |
 | --- | --- |
@@ -291,9 +329,9 @@ truncation and rollbacks against an external checkpoint.
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Success: check/plan/run ok; `gate` allowed; `diff` identical; `audit` clean |
+| `0` | Success: check/plan/run ok; `gate` allowed; `diff` identical; `audit` clean; `policy check` valid |
 | `2` | `gate` denied (check passed); `diff` diverged; `audit --fail-on-denied` with denied events |
-| `1` | Usage, IO, invalid policy/tools JSON, script check/plan error, malformed trace/audit line |
+| `1` | Usage, IO, invalid policy/tools JSON, script check/plan error, malformed trace/audit line, `policy check` mismatch |
 
 With `--format sarif`:
 

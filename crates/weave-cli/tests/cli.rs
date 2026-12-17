@@ -2969,9 +2969,293 @@ fn receipt_help_lists_sign_and_verify() {
     assert!(stdout.contains("receipt sign"), "{stdout}");
     assert!(stdout.contains("receipt verify"), "{stdout}");
     assert!(stdout.contains("--secret-env"), "{stdout}");
+    assert!(stdout.contains("policy check"), "{stdout}");
 
     let (code, stdout, stderr) = weave(&["receipt", "--help"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains("receipt sign"), "{stdout}");
     assert!(stdout.contains("receipt verify"), "{stdout}");
+}
+
+#[test]
+fn policy_check_text_json_and_id_parity_with_gate() {
+    let dir = temp_dir();
+    let policy = dir.join("policy.json");
+    let script = dir.join("s.weave");
+    // Exact on-disk bytes; content digest pinned below for weave-mcp / gate parity.
+    let body = concat!(
+        r#"{ "policy_id": "prod-v1", "forbid_writes": true, "#,
+        r#""deny_effects": ["irreversible"], "deny_tools": ["charge"], "#,
+        r#""require_approval_for_effects": ["reversible"], "max_calls": 8 }"#
+    );
+    fs::write(&policy, body).unwrap();
+    fs::write(&script, "weather(\"x\")\n").unwrap();
+
+    let expected_id =
+        "sha256:fb4f8f93fef62feef4a9b9f2fdb3dfe93ab169df729454931703b1e6ffce481f";
+    // Sanity: digest must match sha256 of the exact UTF-8 bytes (same as
+    // weave::sha256_hex_prefixed / weave-mcp reading these bytes).
+    {
+        let out = Command::new("sha256sum")
+            .arg(&policy)
+            .output()
+            .expect("sha256sum");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let hex = text.split_whitespace().next().unwrap();
+        assert_eq!(format!("sha256:{hex}"), expected_id, "{text}");
+    }
+
+    let (code, stdout, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("valid: true"), "{stdout}");
+    assert!(stdout.contains(&format!("policy_id: {expected_id}")), "{stdout}");
+    assert!(stdout.contains("id: prod-v1"), "{stdout}");
+    assert!(stdout.contains("forbid_writes: true"), "{stdout}");
+    assert!(stdout.contains("deny_effects: 1"), "{stdout}");
+    assert!(stdout.contains("deny_tools: 1"), "{stdout}");
+
+    let (code, stdout, stderr) = weave(&[
+        "policy",
+        "check",
+        "--policy",
+        policy.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["valid"], true);
+    assert_eq!(v["policy_id"], expected_id);
+    assert_eq!(v["summary"]["forbid_writes"], true);
+    assert_eq!(v["summary"]["deny_tools"], 1);
+    assert_eq!(v["summary"]["id"], "prod-v1");
+
+    let (code, stdout, stderr) = weave(&["policy", "id", policy.to_str().unwrap()]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, format!("{expected_id}\n"));
+
+    // Same content digest as weave gate --policy (shared loader) and as a
+    // direct SHA-256 of the on-disk bytes (weave-mcp --policy reads the same).
+    let (code, _, stderr) = weave(&[
+        "gate",
+        script.to_str().unwrap(),
+        "--policy",
+        policy.to_str().unwrap(),
+        "--tool",
+        "name=weather,effect=read,arity=1",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+
+    let (code, _, stderr) = weave(&[
+        "policy",
+        "check",
+        policy.to_str().unwrap(),
+        "--expected-policy-id",
+        expected_id,
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+
+    let wrong_id = format!("sha256:{}", "0".repeat(64));
+    let (code, _, stderr) = weave(&[
+        "policy",
+        "check",
+        policy.to_str().unwrap(),
+        "--expect-id",
+        &wrong_id,
+    ]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("policy_id mismatch"), "{stderr}");
+    assert!(!stderr.contains(body), "echoed policy body: {stderr}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn policy_check_rejects_invalid_bom_oversized_and_special_files() {
+    let dir = temp_dir();
+    let policy = dir.join("p.json");
+
+    // Invalid JSON — zero echo of planted secret.
+    const SECRET: &str = "PLANTED-POLICY-SECRET-XYZ";
+    fs::write(&policy, format!(r#"{{ "forbid_writes": true, "leak": "{SECRET}" "#)).unwrap();
+    let (code, stdout, stderr) = weave(&[
+        "policy",
+        "check",
+        policy.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(!stdout.contains(SECRET), "{stdout}");
+    assert!(!stderr.contains(SECRET), "{stderr}");
+    let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["valid"], false);
+    assert!(v.get("policy_id").is_none() || v["policy_id"].is_null());
+
+    // Unknown field.
+    fs::write(&policy, r#"{ "forbid_write": true }"#).unwrap();
+    let (code, _, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("unknown field"), "{stderr}");
+
+    // UTF-8 BOM.
+    let mut bom = vec![0xEF, 0xBB, 0xBF];
+    bom.extend_from_slice(br#"{"forbid_writes":true}"#);
+    fs::write(&policy, &bom).unwrap();
+    let (code, _, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("BOM"), "{stderr}");
+
+    // Invalid UTF-8.
+    fs::write(&policy, [0x80, 0x81, 0x82]).unwrap();
+    let (code, _, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("UTF-8"), "{stderr}");
+
+    // Empty / whitespace tool name.
+    fs::write(&policy, r#"{ "deny_tools": [""] }"#).unwrap();
+    let (code, _, stderr) = weave(&["policy", "check", policy.to_str().unwrap()]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("whitespace") || stderr.contains("empty"), "{stderr}");
+
+    // Missing file.
+    let (code, _, stderr) = weave(&[
+        "policy",
+        "check",
+        dir.join("missing.json").to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "{stderr}");
+
+    // Directory.
+    let (code, _, stderr) = weave(&["policy", "check", dir.to_str().unwrap()]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("directory"), "{stderr}");
+
+    // Oversized (>1 MiB).
+    let big = dir.join("big.json");
+    let mut oversized = Vec::with_capacity(1024 * 1024 + 8);
+    oversized.extend_from_slice(br#"{"deny_tools":[""#);
+    oversized.extend(std::iter::repeat_n(b'a', 1024 * 1024));
+    oversized.extend_from_slice(br#""]}"#);
+    fs::write(&big, &oversized).unwrap();
+    let (code, _, stderr) = weave(&["policy", "check", big.to_str().unwrap()]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("1 MiB"), "{stderr}");
+
+    // Control / ANSI escaping in declared id (text output).
+    let ctrl = dir.join("ctrl.json");
+    // JSON `\u001b` decodes to ESC inside policy_id; text output must escape it.
+    fs::write(
+        &ctrl,
+        r#"{"policy_id":"evil\u001b[31mRED","forbid_writes":true}"#,
+    )
+    .unwrap();
+    let (code, stdout, stderr) = weave(&["policy", "check", ctrl.to_str().unwrap()]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("id: "), "{stdout}");
+    assert!(
+        !stdout.contains('\u{1b}'),
+        "raw ESC leaked into text output: {stdout:?}"
+    );
+    assert!(stdout.contains("\\u{1b}"), "{stdout}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn policy_gate_tools_file_reject_fifo_fast() {
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let dir = temp_dir();
+    let script = dir.join("s.weave");
+    fs::write(&script, "weather(\"x\")\n").unwrap();
+
+    let run_fifo = |args: Vec<String>| {
+        let fifo = dir.join(format!("pipe-{}.fifo", args[0]));
+        mkfifo_cli(&fifo);
+        let mut argv: Vec<String> = args;
+        // Replace __FIFO__ sentinel with path.
+        for a in &mut argv {
+            if a == "__FIFO__" {
+                *a = fifo.to_str().unwrap().to_string();
+            }
+        }
+        let started = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        let argv_clone = argv.clone();
+        std::thread::spawn(move || {
+            let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+                .args(&argv_clone)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .expect("run weave");
+            let _ = tx.send((
+                output.status.code().unwrap_or(1),
+                String::from_utf8_lossy(&output.stdout).to_string(),
+                String::from_utf8_lossy(&output.stderr).to_string(),
+            ));
+        });
+        // Process spawn dominates wall time; open itself is O_NONBLOCK. Fail if
+        // the child has not exited within 2s (same budget as other FIFO tests).
+        let (code, _stdout, stderr) = rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or_else(|_| {
+                let _ = fs::remove_file(&fifo);
+                panic!(
+                    "command hung on FIFO: {:?} elapsed={:?}",
+                    argv,
+                    started.elapsed()
+                );
+            });
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "FIFO reject too slow: {:?} {:?}",
+            argv,
+            started.elapsed()
+        );
+        assert_eq!(code, 1, "{stderr}");
+        assert!(
+            stderr.contains("regular file")
+                || stderr.contains("unreadable")
+                || stderr.contains("not a regular"),
+            "{stderr}"
+        );
+        let _ = fs::remove_file(&fifo);
+    };
+
+    run_fifo(vec![
+        "policy".into(),
+        "check".into(),
+        "__FIFO__".into(),
+    ]);
+    run_fifo(vec![
+        "gate".into(),
+        script.to_str().unwrap().into(),
+        "--policy".into(),
+        "__FIFO__".into(),
+        "--tool".into(),
+        "name=weather,effect=read,arity=1".into(),
+    ]);
+    run_fifo(vec![
+        "check".into(),
+        script.to_str().unwrap().into(),
+        "--tools-file".into(),
+        "__FIFO__".into(),
+    ]);
+
+    // /dev/zero as --policy must fail closed without hanging.
+    let started = Instant::now();
+    let (code, _, stderr) = weave(&["policy", "check", "/dev/zero"]);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "hung on /dev/zero: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(code, 1, "{stderr}");
+
+    let _ = fs::remove_dir_all(&dir);
 }

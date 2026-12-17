@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+- `weave policy check|id` + CLI FIFO/TOCTOU hardening for config reads (no new
+  runtime deps):
+  - `weave policy check <policy.json|--policy PATH>` validates
+    `deny_unknown_fields` policy JSON and prints content `policy_id`
+    (`sha256:` + SHA-256 of exact UTF-8 file bytes via
+    `weave::sha256_hex_prefixed`) — identical for `weave gate --policy`,
+    `weave-mcp --policy`, and `weave receipt --policy-id`.
+  - `--format text|json`, optional `--expected-policy-id` / `--expect-id`
+    (strict `sha256:` + 64 lowercase hex) for CI drift detection; `weave
+    policy id` prints only the digest.
+  - Fail closed (exit 1, zero-echo): FIFO/device/directory, UTF-8 BOM, invalid
+    UTF-8, malformed JSON, unknown fields, empty/whitespace tool names,
+    duplicate list entries, >1 MiB; text escapes control/ANSI in declared ids.
+  - Shared `fsutil::read_regular_file_bounded` migrates `--policy`,
+    `--tools-file`, script/plan, receipt, and trace reads off blocking
+    `read_to_string` so named pipes and `/dev/zero` cannot hang or OOM the CLI
+    (`-` stdin for scripts still supported).
+  - Docs: [cli.md](docs/cli.md) / `cli.html`, README.
+
 - `weave receipt sign|verify` CLI subcommands (no new runtime deps):
   - Mint and verify canonical HMAC-SHA256 `ApprovalReceipt` files from the
     zero-dependency `weave` CLI using the same `weave::governance` signing

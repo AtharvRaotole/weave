@@ -48,9 +48,13 @@ weave receipt sign &lt;plan.wv | -&gt; | --plan-hash sha256:HEX
 weave receipt verify &lt;receipt.json&gt;
             (--plan &lt;plan.wv | -&gt; | --plan-hash sha256:HEX)
             --secret-env VAR [--policy-id ID] [--max-ttl-secs N]
-            [--tools-file PATH] [--tool ...] [--format text|json]</pre>
+            [--tools-file PATH] [--tool ...] [--format text|json]
+weave policy check &lt;policy.json | --policy PATH&gt;
+            [--format text|json]
+            [--expected-policy-id sha256:HEX | --expect-id sha256:HEX]
+weave policy id &lt;policy.json | --policy PATH&gt;</pre>
 
-    <p><code>FILE</code> may be <code>-</code> to read the Weave script from stdin (hard-capped at 4&nbsp;MiB). <code>--tools-file</code> accepts a JSON array or <code>{ "tools": [...] }</code> with <code>name</code>, <code>effect</code>, and optional <code>arity</code>, <code>reads</code>, <code>writes</code>, <code>behavior</code>, <code>result</code>.</p>
+    <p><code>FILE</code> may be <code>-</code> to read the Weave script from stdin (hard-capped at 4&nbsp;MiB). Script, <code>--policy</code>, <code>--tools-file</code>, plan, receipt, and trace paths use Unix <code>O_NONBLOCK</code> + fd <code>fstat</code> regular-file checks (JSON configs max 1&nbsp;MiB) so FIFOs, devices, and directories fail closed without hanging. <code>--tools-file</code> accepts a JSON array or <code>{ "tools": [...] }</code> with <code>name</code>, <code>effect</code>, and optional <code>arity</code>, <code>reads</code>, <code>writes</code>, <code>behavior</code>, <code>result</code>.</p>
     <p><code>behavior=echo</code> returns the single positional argument. <code>behavior=const</code> returns the <code>result</code> string. Effects are <code>pure</code>, <code>read</code>, <code>reversible</code>, and <code>irreversible</code>.</p>
     <p><code>trace</code> prints one row per recorded call: sequence, line, tool, effect, arguments, result, and error. <code>diff</code> compares two Weave <code>Trace</code> JSON files.</p>
     <p><code>weave audit LOG_PATH</code> validates and summarizes a <code>weave-mcp --audit-log</code> JSONL file (schema: <code>ts</code>, <code>transport</code>, <code>event</code>, <code>decision</code> ∈ <code>allowed|denied|error</code>, <code>duration_ms</code>, optional <code>session_id</code>/<code>tool</code>/<code>plan_hash</code>/<code>approved_by</code>/<code>violations</code>, and optional hash-chain fields <code>seq</code>/<code>prev_hash</code>/<code>entry_hash</code>). Regular files only (directories/FIFOs/devices exit 1 without hanging); max 1&nbsp;MiB per line. Malformed lines exit 1 with the 1-based line number and never echo raw contents. <code>--format text|json</code> (default <code>text</code>), optional <code>--filter-decision</code>, <code>--fail-on-denied</code> (exit 2 when the matching set has ≥1 denied event), and <code>--verify-chain</code> (full SHA-256 hash chain across every line, independent of filters; rejects blank lines; JSON adds <code>chain_verified</code>/<code>chain_entries</code>/<code>chain_head</code>/<code>chain_last_seq</code>). Optional <code>--expected-head sha256:HEX</code> and <code>--anchor SEQ:sha256:HEX</code> require <code>--verify-chain</code> and pin the final head or a checkpoint (JSON adds <code>expected_head_verified</code> / <code>anchor_verified</code>). Summary includes totals, decision and <code>approved_by</code> breakdowns, top violations, and first/last timestamps.</p>
@@ -59,11 +63,17 @@ weave receipt verify &lt;receipt.json&gt;
     <p><code>weave check</code> and <code>weave gate</code> accept <code>--format text|json|sarif</code>. <code>--json</code> is shorthand for <code>--format json</code>. Conflicting flags such as <code>--json --format sarif</code> exit 1. <code>--sarif-out PATH</code> writes SARIF 2.1.0 to a file while keeping the selected stdout format.</p>
     <p>SARIF documents use schema <code>https://json.schemastore.org/sarif-2.1.0.json</code>, version <code>2.1.0</code>, and stable rule IDs such as <code>weave/check/diagnostic</code>, <code>weave/gate/forbid-writes</code>, and <code>weave/gate/require-approval</code>. Artifact URIs are normalized relative paths with RFC&nbsp;3986 percent-encoded segments, or <code>stdin</code> when reading <code>-</code>. Line/column regions are included when diagnostics provide them.</p>
 
+    <h2>Policy check</h2>
+    <pre>weave policy check &lt;policy.json | --policy PATH&gt; [--format text|json]
+            [--expected-policy-id sha256:HEX | --expect-id sha256:HEX]
+weave policy id &lt;policy.json | --policy PATH&gt;</pre>
+    <p>Validates <code>policy.json</code> (<code>deny_unknown_fields</code>) and prints the content <code>policy_id</code> (<code>sha256:</code> + SHA-256 of the exact UTF-8 file bytes). Identical for <code>weave gate --policy</code>, <code>weave-mcp --policy</code>, and <code>weave receipt --policy-id</code>. Optional <code>--expected-policy-id</code> fails closed on drift. Rejects directories/FIFOs/devices, UTF-8 BOM, invalid UTF-8, unknown fields, empty tool names, and files over 1&nbsp;MiB without echoing contents. Text output escapes control/ANSI characters.</p>
+
     <h2>Policy gate</h2>
     <pre>weave gate FILE --policy policy.json [--tools-file PATH] [--tool ...] [--format sarif]
             [--approval-receipt receipt.json] [--approval-secret-env VAR]
             [--receipt-max-ttl-secs SECS]</pre>
-    <p>Policy fields: <code>policy_id</code>, <code>forbid_writes</code>, <code>deny_effects</code>, <code>require_approval_for_effects</code>, <code>deny_tools</code>, <code>allow_tools</code>, <code>max_calls</code>, <code>max_fan_out</code>, <code>max_stages</code>. Empty/whitespace <code>policy_id</code>, unknown policy keys, and misspelled effects fail closed (exit 1). Unbounded loops fail closed when <code>max_calls</code> / <code>max_fan_out</code> / <code>max_stages</code> are set. When <code>policy_id</code> is set, verified receipts must match; non-empty receipt <code>allowed_writes</code> must cover every write-effect tool.</p>
+    <p>Policy fields: <code>policy_id</code>, <code>forbid_writes</code>, <code>deny_effects</code>, <code>require_approval_for_effects</code>, <code>deny_tools</code>, <code>allow_tools</code>, <code>max_calls</code>, <code>max_fan_out</code>, <code>max_stages</code>. Empty/whitespace <code>policy_id</code>, unknown policy keys, and misspelled effects fail closed (exit 1). Unbounded loops fail closed when <code>max_calls</code> / <code>max_fan_out</code> / <code>max_stages</code> are set. When <code>policy_id</code> is set, verified receipts must match; non-empty receipt <code>allowed_writes</code> must cover every write-effect tool. <code>--policy</code> uses the same hardened reader as <code>weave policy check</code>.</p>
     <p>When the policy lists <code>require_approval_for_effects</code>, pass both <code>--approval-receipt PATH</code> (JSON <code>ApprovalReceipt</code>, max 1&nbsp;MiB, regular files only) and <code>--approval-secret-env VAR</code> (non-empty HMAC secret). Either flag alone, directories/FIFOs/devices, unreadable/oversized files, invalid JSON, and missing/empty secrets exit 1 without echoing receipt contents or signatures. A valid receipt never bypasses hard denials. Optional <code>--receipt-max-ttl-secs SECS</code> (<code>&gt;= 1</code>) rejects receipts that omit <code>expires_at</code> or exceed <code>now+SECS</code> (requires <code>--approval-receipt</code>). JSON output may include <code>approved_by</code>; text/JSON/SARIF never include the signature. SARIF rule id: <code>weave/gate/require-approval</code>.</p>
 
     <h2>Receipt mint / verify</h2>
@@ -71,9 +81,9 @@ weave receipt verify &lt;receipt.json&gt;
 
     <h2>Exit codes</h2>
     <ul>
-      <li><code>0</code> — success / identical / policy allowed / audit clean / receipt valid (SARIF with empty <code>results</code>)</li>
+      <li><code>0</code> — success / identical / policy allowed / audit clean / receipt valid / <code>policy check</code> valid (SARIF with empty <code>results</code>)</li>
       <li><code>2</code> — <code>gate</code> denied, <code>diff</code> diverged, <code>audit --fail-on-denied</code> with denied events, or <code>receipt verify</code> failed (SARIF still emitted on stdout for upload)</li>
-      <li><code>1</code> — usage, IO, invalid policy/tools, check/plan error, malformed audit line, or malformed receipt (<code>check --format sarif</code> still emits SARIF on stdout when diagnostics fail)</li>
+      <li><code>1</code> — usage, IO, invalid policy/tools, check/plan error, malformed audit line, malformed receipt, or <code>policy check</code> mismatch (<code>check --format sarif</code> still emits SARIF on stdout when diagnostics fail)</li>
     </ul>
 
     <h2>Reusable GitHub Action</h2>
