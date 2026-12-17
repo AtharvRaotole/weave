@@ -216,9 +216,11 @@ Notes:
 - The sample PVC is `ReadWriteOnce` with `replicas: 1`. Multi-replica
   deployments need a `ReadWriteMany` volume (or per-replica PVCs) for shared
   `--audit-log` / `--receipt-ledger` paths. With `--audit-chain`, processes
-  sharing one audit file catch up under `File::lock` before each append;
-  still anchor `chain_head` from `weave audit --verify-chain` externally to
-  detect silent tail truncation.
+  sharing one audit file catch up under `File::lock` before each append
+  (blank lines rejected; last-entry tail bytes re-hashed so truncate-and-pad
+  cannot resume the old chain). Still pin `chain_head` externally with
+  `weave audit --verify-chain --expected-head …` (and optional `--anchor
+  SEQ:sha256:…` checkpoints) to detect silent tail truncation between runs.
 
 ## Prometheus scrape
 
@@ -256,9 +258,10 @@ label values or metric text.
       non-loopback bind; never commit the token
 - [ ] `--policy` fail-closed at startup; treat missing/invalid policy as deploy failure
 - [ ] `--audit-log` on a durable volume **and** `--audit-fail-closed`
-      (optional `--audit-chain`; verify with `weave audit --verify-chain`,
-      and anchor the latest `chain_head` externally so tail truncation is
-      detectable — in-log edits/deletes/reorders are caught by the chain alone)
+      (optional `--audit-chain`; verify with `weave audit --verify-chain
+      --expected-head …` / `--anchor …`, so tail truncation and rollbacks are
+      detectable — in-log edits/deletes/reorders/blank-pads are caught by the
+      chain alone)
 - [ ] `--approval-secret-env WEAVE_APPROVAL_SECRET` (HMAC); never pass the secret on argv
 - [ ] `--receipt-max-ttl-secs` sized to your approval workflow
 - [ ] `--receipt-ledger` on a durable volume (single-use digests; inode-swap fail-closed)

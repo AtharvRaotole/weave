@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde_json::{json, Map, Value as Json};
 use weave::{
-    next_audit_seq, verify_audit_chain_value, AUDIT_CHAIN_GENESIS_HASH,
+    is_audit_chain_hash, next_audit_seq, verify_audit_chain_value, AUDIT_CHAIN_GENESIS_HASH,
 };
 
 use crate::fsutil::{self, RegularFileError};
@@ -79,6 +79,71 @@ pub struct AuditSummary {
     pub chain_head: Option<String>,
     /// Number of chained entries verified (equals total non-empty JSON objects).
     pub chain_entries: Option<usize>,
+    /// Last verified `seq` when chain verified (`0` when the log is empty).
+    pub chain_last_seq: Option<u64>,
+    /// Set to `true` when `--anchor` was given and verified.
+    pub anchor_verified: Option<bool>,
+    /// Set to `true` when `--expected-head` was given and matched.
+    pub expected_head_verified: Option<bool>,
+}
+
+/// Optional external anchors for `--verify-chain`.
+#[derive(Clone, Debug, Default)]
+pub struct ChainAnchorOpts {
+    /// Require the verified final `chain_head` equal this digest.
+    pub expected_head: Option<String>,
+    /// Require entry `seq` to have this verified `entry_hash` (and that the log reaches it).
+    pub anchor: Option<(u64, String)>,
+}
+
+/// Parse `--expected-head sha256:<64 lowercase hex>`.
+pub fn parse_expected_head(value: &str) -> Result<String, String> {
+    if is_audit_chain_hash(value) {
+        Ok(value.to_string())
+    } else {
+        Err(
+            "malformed --expected-head (expected sha256: followed by 64 lowercase hex digits)"
+                .into(),
+        )
+    }
+}
+
+/// Parse `--anchor <seq>:<sha256:64-lowercase-hex>`.
+///
+/// `<seq>` is strict base-10 ASCII `u64 >= 1` (no leading `+`, no whitespace, no
+/// leading zeros). The digest must pass [`is_audit_chain_hash`].
+pub fn parse_anchor(value: &str) -> Result<(u64, String), String> {
+    let Some((seq_text, hash_text)) = value.split_once(':') else {
+        return Err(
+            "malformed --anchor (expected <seq>:sha256:<64 lowercase hex>)".into(),
+        );
+    };
+    // Hash portion still needs the `sha256:` prefix — rejoin after first `:`.
+    // Format is `<seq>:sha256:<hex>`, so split_once on first `:` yields
+    // seq + `sha256:<hex>`.
+    if seq_text.is_empty()
+        || !seq_text.bytes().all(|b| b.is_ascii_digit())
+        || seq_text.starts_with('0')
+    {
+        return Err(
+            "malformed --anchor seq (expected base-10 u64 >= 1 with no leading zeros)".into(),
+        );
+    }
+    let seq: u64 = seq_text.parse().map_err(|_| {
+        "malformed --anchor seq (expected base-10 u64 >= 1 with no leading zeros)".to_string()
+    })?;
+    if seq < 1 {
+        return Err(
+            "malformed --anchor seq (expected base-10 u64 >= 1 with no leading zeros)".into(),
+        );
+    }
+    if !is_audit_chain_hash(hash_text) {
+        return Err(
+            "malformed --anchor hash (expected sha256: followed by 64 lowercase hex digits)"
+                .into(),
+        );
+    }
+    Ok((seq, hash_text.to_string()))
 }
 
 /// Parse `--format text|json` for audit (rejects sarif and unknowns).
@@ -117,18 +182,22 @@ pub fn open_audit_file(path: &Path) -> Result<File, String> {
 /// full raw hash chain (`seq` / `prev_hash` / `entry_hash`) **before** any
 /// `--filter-decision` accounting — deleting a filtered-out line cannot bypass
 /// verification. Truncated trailing content (no final newline) fails closed.
+/// Empty/whitespace-only lines also fail closed under `--verify-chain` (unchained
+/// logs still skip blank lines for backwards compatibility).
 pub fn summarize_audit_log(
     path: &Path,
     filter: Option<DecisionFilter>,
 ) -> Result<AuditSummary, String> {
-    summarize_audit_log_with_chain(path, filter, false)
+    summarize_audit_log_with_chain(path, filter, false, ChainAnchorOpts::default())
 }
 
-/// Like [`summarize_audit_log`], with optional hash-chain verification.
+/// Like [`summarize_audit_log`], with optional hash-chain verification and
+/// external anchors (`--expected-head` / `--anchor`).
 pub fn summarize_audit_log_with_chain(
     path: &Path,
     filter: Option<DecisionFilter>,
     verify_chain: bool,
+    anchors: ChainAnchorOpts,
 ) -> Result<AuditSummary, String> {
     let mut file = open_audit_file(path)?;
     let mut summary = AuditSummary {
@@ -145,8 +214,10 @@ pub fn summarize_audit_log_with_chain(
     let mut expected_seq: u64 = 1;
     let mut expected_prev = AUDIT_CHAIN_GENESIS_HASH.to_string();
     let mut chain_entries: usize = 0;
+    let mut last_seq: u64 = 0;
     let mut saw_content = false;
     let mut last_byte_was_newline = true;
+    let mut anchor_seen = false;
 
     loop {
         let next_line = line_no + 1;
@@ -166,7 +237,13 @@ pub fn summarize_audit_log_with_chain(
         if bytes.last() == Some(&b'\r') {
             bytes.pop();
         }
-        if bytes.is_empty() {
+        // Blank / whitespace-only: skip when unchained; fail closed when verifying.
+        if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+            if verify_chain {
+                return Err(format!(
+                    "audit log line {line_no}: blank line in chained audit log"
+                ));
+            }
             continue;
         }
 
@@ -196,6 +273,17 @@ pub fn summarize_audit_log_with_chain(
                 &expected_prev,
             )
             .map_err(|err| err.to_string())?;
+            if let Some((anchor_seq, anchor_hash)) = &anchors.anchor {
+                if expected_seq == *anchor_seq {
+                    if entry_hash != *anchor_hash {
+                        return Err(format!(
+                            "audit log line {line_no}: anchor hash mismatch at seq {anchor_seq}"
+                        ));
+                    }
+                    anchor_seen = true;
+                }
+            }
+            last_seq = expected_seq;
             expected_prev = entry_hash;
             expected_seq = next_audit_seq(expected_seq, line_no as u64)
                 .map_err(|err| err.to_string())?;
@@ -243,13 +331,34 @@ pub fn summarize_audit_log_with_chain(
                 "audit log line {line_no}: truncated line"
             ));
         }
-        summary.chain_verified = Some(true);
-        summary.chain_entries = Some(chain_entries);
-        summary.chain_head = Some(if chain_entries == 0 {
+        if let Some((anchor_seq, _)) = &anchors.anchor {
+            if !anchor_seen {
+                return Err(format!(
+                    "audit log does not reach anchor seq {anchor_seq}"
+                ));
+            }
+            summary.anchor_verified = Some(true);
+        }
+        let chain_head = if chain_entries == 0 {
             AUDIT_CHAIN_GENESIS_HASH.to_string()
         } else {
             expected_prev
-        });
+        };
+        if let Some(expected) = &anchors.expected_head {
+            // Empty logs verify as the genesis sentinel; `--expected-head` must
+            // match that sentinel (or any real head on a non-empty log). Fail
+            // closed on mismatch — never treat a missing head as success.
+            if chain_head != *expected {
+                return Err(format!(
+                    "audit chain head mismatch: expected {expected}, actual {chain_head}"
+                ));
+            }
+            summary.expected_head_verified = Some(true);
+        }
+        summary.chain_verified = Some(true);
+        summary.chain_entries = Some(chain_entries);
+        summary.chain_head = Some(chain_head);
+        summary.chain_last_seq = Some(last_seq);
     }
 
     // When unfiltered, filtered_events == total_events.
@@ -479,18 +588,25 @@ pub fn render_text(summary: &AuditSummary) -> String {
             out.push_str("last_timestamp: null\n");
         }
     }
-    if let (Some(true), Some(n), Some(head)) = (
+    if let (Some(true), Some(n), Some(head), Some(last_seq)) = (
         summary.chain_verified,
         summary.chain_entries,
         summary.chain_head.as_deref(),
+        summary.chain_last_seq,
     ) {
         if n == 0 {
             out.push_str("chain: verified (0 entries, empty)\n");
         } else {
             out.push_str(&format!(
-                "chain: verified ({n} entries, head {})\n",
+                "chain: verified ({n} entries, last_seq {last_seq}, head {})\n",
                 escape_text_field(head)
             ));
+        }
+        if summary.anchor_verified == Some(true) {
+            out.push_str("anchor: verified\n");
+        }
+        if summary.expected_head_verified == Some(true) {
+            out.push_str("expected_head: verified\n");
         }
     }
     out
@@ -528,6 +644,13 @@ pub fn render_json(summary: &AuditSummary) -> Result<String, String> {
         body["chain_verified"] = json!(verified);
         body["chain_entries"] = json!(summary.chain_entries);
         body["chain_head"] = json!(summary.chain_head);
+        body["chain_last_seq"] = json!(summary.chain_last_seq);
+        if summary.anchor_verified == Some(true) {
+            body["anchor_verified"] = json!(true);
+        }
+        if summary.expected_head_verified == Some(true) {
+            body["expected_head_verified"] = json!(true);
+        }
     }
     serde_json::to_string_pretty(&body).map_err(|err| err.to_string())
 }
@@ -834,10 +957,12 @@ mod tests {
     fn verify_chain_empty_and_valid() {
         let path = temp_path("empty-chain.jsonl");
         fs::write(&path, "").unwrap();
-        let summary = summarize_audit_log_with_chain(&path, None, true).unwrap();
+        let summary =
+            summarize_audit_log_with_chain(&path, None, true, ChainAnchorOpts::default()).unwrap();
         assert_eq!(summary.total_events, 0);
         assert_eq!(summary.chain_verified, Some(true));
         assert_eq!(summary.chain_entries, Some(0));
+        assert_eq!(summary.chain_last_seq, Some(0));
         assert_eq!(
             summary.chain_head.as_deref(),
             Some(AUDIT_CHAIN_GENESIS_HASH)
@@ -846,14 +971,17 @@ mod tests {
         assert!(text.contains("chain: verified (0 entries, empty)"), "{text}");
         let json = render_json(&summary).unwrap();
         assert!(json.contains("\"chain_verified\": true"), "{json}");
+        assert!(json.contains("\"chain_last_seq\": 0"), "{json}");
 
         let path = temp_path("ok-chain.jsonl");
         let (l1, h1) = chained_line(1, AUDIT_CHAIN_GENESIS_HASH, "2024-01-15T12:00:00Z", "allowed", Some("alice"));
         let (l2, h2) = chained_line(2, &h1, "2024-01-15T12:00:01Z", "denied", None);
         fs::write(&path, format!("{l1}{l2}")).unwrap();
-        let summary = summarize_audit_log_with_chain(&path, None, true).unwrap();
+        let summary =
+            summarize_audit_log_with_chain(&path, None, true, ChainAnchorOpts::default()).unwrap();
         assert_eq!(summary.total_events, 2);
         assert_eq!(summary.chain_verified, Some(true));
+        assert_eq!(summary.chain_last_seq, Some(2));
         assert_eq!(summary.chain_head.as_deref(), Some(h2.as_str()));
         assert!(render_text(&summary).contains("chain: verified (2 entries"));
     }
@@ -871,7 +999,9 @@ mod tests {
         let mut text = fs::read_to_string(&path).unwrap();
         text = text.replacen("\"allowed\"", "\"denied\"", 1);
         fs::write(&path, &text).unwrap();
-        let err = summarize_audit_log_with_chain(&path, None, true).unwrap_err();
+        let err =
+            summarize_audit_log_with_chain(&path, None, true, ChainAnchorOpts::default())
+                .unwrap_err();
         assert!(err.contains("line 2"), "{err}");
         assert!(err.contains("entry_hash") || err.contains("mismatch"), "{err}");
         assert!(!err.contains(secret), "must not echo secret: {err}");
@@ -883,6 +1013,7 @@ mod tests {
             &path,
             Some(DecisionFilter::Error),
             true,
+            ChainAnchorOpts::default(),
         )
         .unwrap_err();
         assert!(
@@ -893,7 +1024,9 @@ mod tests {
 
         // Reorder.
         fs::write(&path, format!("{l2}{l1}")).unwrap();
-        let err = summarize_audit_log_with_chain(&path, None, true).unwrap_err();
+        let err =
+            summarize_audit_log_with_chain(&path, None, true, ChainAnchorOpts::default())
+                .unwrap_err();
         assert!(err.contains("line 1"), "{err}");
 
         // Unchained append.
@@ -905,7 +1038,9 @@ mod tests {
             ),
         )
         .unwrap();
-        let err = summarize_audit_log_with_chain(&path, None, true).unwrap_err();
+        let err =
+            summarize_audit_log_with_chain(&path, None, true, ChainAnchorOpts::default())
+                .unwrap_err();
         assert!(
             err.contains("line 3")
                 && (err.contains("seq") || err.contains("missing") || err.contains("prev_hash")),
@@ -927,7 +1062,190 @@ mod tests {
         let (l1, _) = chained_line(1, AUDIT_CHAIN_GENESIS_HASH, "2024-01-15T12:00:00Z", "allowed", None);
         let truncated = l1.trim_end_matches('\n');
         fs::write(&path, truncated).unwrap();
-        let err = summarize_audit_log_with_chain(&path, None, true).unwrap_err();
+        let err =
+            summarize_audit_log_with_chain(&path, None, true, ChainAnchorOpts::default())
+                .unwrap_err();
         assert!(err.contains("truncated") || err.contains("line 1"), "{err}");
+    }
+
+    #[test]
+    fn verify_chain_rejects_blank_lines() {
+        let path = temp_path("blank.jsonl");
+        let (l1, h1) =
+            chained_line(1, AUDIT_CHAIN_GENESIS_HASH, "2024-01-15T12:00:00Z", "allowed", None);
+        let (l2, _) = chained_line(2, &h1, "2024-01-15T12:00:01Z", "denied", None);
+
+        fs::write(&path, format!("{l1}{l2}")).unwrap();
+        let ok =
+            summarize_audit_log_with_chain(&path, None, true, ChainAnchorOpts::default()).unwrap();
+        assert_eq!(ok.chain_entries, Some(2));
+
+        fs::write(&path, format!("{l1}\n{l2}")).unwrap();
+        let err =
+            summarize_audit_log_with_chain(&path, None, true, ChainAnchorOpts::default())
+                .unwrap_err();
+        assert!(err.contains("line 2") && err.contains("blank"), "{err}");
+
+        fs::write(&path, format!("{l1}   \n{l2}")).unwrap();
+        let err =
+            summarize_audit_log_with_chain(&path, None, true, ChainAnchorOpts::default())
+                .unwrap_err();
+        assert!(err.contains("blank"), "{err}");
+
+        // Unchained still tolerates blank lines between events.
+        fs::write(
+            &path,
+            format!(
+                "{}{}{}",
+                sample_line("2024-01-15T12:00:00Z", "allowed", None, &[]),
+                "\n",
+                sample_line("2024-01-15T12:00:01Z", "denied", None, &[])
+            ),
+        )
+        .unwrap();
+        let summary = summarize_audit_log(&path, None).unwrap();
+        assert_eq!(summary.total_events, 2);
+    }
+
+    #[test]
+    fn expected_head_and_anchor_verification() {
+        let path = temp_path("anchors.jsonl");
+        let (l1, h1) =
+            chained_line(1, AUDIT_CHAIN_GENESIS_HASH, "2024-01-15T12:00:00Z", "allowed", None);
+        let (l2, h2) = chained_line(2, &h1, "2024-01-15T12:00:01Z", "denied", None);
+        let (l3, h3) = chained_line(3, &h2, "2024-01-15T12:00:02Z", "error", None);
+        fs::write(&path, format!("{l1}{l2}{l3}")).unwrap();
+
+        let summary = summarize_audit_log_with_chain(
+            &path,
+            None,
+            true,
+            ChainAnchorOpts {
+                expected_head: Some(h3.clone()),
+                anchor: Some((1, h1.clone())),
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.expected_head_verified, Some(true));
+        assert_eq!(summary.anchor_verified, Some(true));
+        assert_eq!(summary.chain_last_seq, Some(3));
+        let text = render_text(&summary);
+        assert!(text.contains("anchor: verified"), "{text}");
+        assert!(text.contains("expected_head: verified"), "{text}");
+        let json = render_json(&summary).unwrap();
+        assert!(json.contains("\"anchor_verified\": true"), "{json}");
+        assert!(json.contains("\"expected_head_verified\": true"), "{json}");
+
+        // Mid-chain checkpoint still valid as the log grows past it.
+        let summary = summarize_audit_log_with_chain(
+            &path,
+            None,
+            true,
+            ChainAnchorOpts {
+                expected_head: None,
+                anchor: Some((2, h2.clone())),
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.anchor_verified, Some(true));
+
+        // Head mismatch.
+        let err = summarize_audit_log_with_chain(
+            &path,
+            None,
+            true,
+            ChainAnchorOpts {
+                expected_head: Some(h1.clone()),
+                anchor: None,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("head mismatch"), "{err}");
+        assert!(err.contains(&h1) && err.contains(&h3), "{err}");
+
+        // Anchor hash mismatch at seq.
+        let err = summarize_audit_log_with_chain(
+            &path,
+            None,
+            true,
+            ChainAnchorOpts {
+                expected_head: None,
+                anchor: Some((2, h1.clone())),
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("anchor hash mismatch") && err.contains("seq 2"), "{err}");
+
+        // Truncated below anchor seq.
+        fs::write(&path, &l1).unwrap();
+        let err = summarize_audit_log_with_chain(
+            &path,
+            None,
+            true,
+            ChainAnchorOpts {
+                expected_head: None,
+                anchor: Some((2, h2.clone())),
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("does not reach anchor seq 2"), "{err}");
+
+        // Empty file: genesis expected-head ok; non-genesis fails; anchor fails.
+        let empty = temp_path("empty-anchor.jsonl");
+        fs::write(&empty, "").unwrap();
+        let summary = summarize_audit_log_with_chain(
+            &empty,
+            None,
+            true,
+            ChainAnchorOpts {
+                expected_head: Some(AUDIT_CHAIN_GENESIS_HASH.to_string()),
+                anchor: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.expected_head_verified, Some(true));
+        let err = summarize_audit_log_with_chain(
+            &empty,
+            None,
+            true,
+            ChainAnchorOpts {
+                expected_head: Some(h1.clone()),
+                anchor: None,
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("head mismatch"), "{err}");
+        let err = summarize_audit_log_with_chain(
+            &empty,
+            None,
+            true,
+            ChainAnchorOpts {
+                expected_head: None,
+                anchor: Some((1, h1)),
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("does not reach anchor seq 1"), "{err}");
+    }
+
+    #[test]
+    fn parse_anchor_and_expected_head_strict() {
+        assert!(parse_expected_head(AUDIT_CHAIN_GENESIS_HASH).is_ok());
+        assert!(parse_expected_head("sha256:ABCDEF").is_err());
+        assert!(parse_expected_head(&format!(
+            "sha256:{}",
+            "A".repeat(64)
+        ))
+        .is_err());
+        assert!(parse_anchor(&format!("1:{AUDIT_CHAIN_GENESIS_HASH}")).is_ok());
+        assert!(parse_anchor(&format!("0:{AUDIT_CHAIN_GENESIS_HASH}")).is_err());
+        assert!(parse_anchor(&format!("01:{AUDIT_CHAIN_GENESIS_HASH}")).is_err());
+        assert!(parse_anchor(&format!("abc:{AUDIT_CHAIN_GENESIS_HASH}")).is_err());
+        assert!(parse_anchor(&format!(
+            "1:sha256:{}",
+            "A".repeat(64)
+        ))
+        .is_err());
+        assert!(parse_anchor("1").is_err());
     }
 }

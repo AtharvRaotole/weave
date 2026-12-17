@@ -227,11 +227,13 @@ errors are logged to stderr and execution continues (historical behavior).
 `--audit-chain` requires `--audit-log`. Every emitted line includes a
 tamper-evident SHA-256 hash chain (`seq` starting at 1, `prev_hash`,
 `entry_hash` over canonical JSON excluding `entry_hash`). Existing non-empty
-logs are fully verified at startup (fail closed on tamper, truncation, or
-gaps). Chain updates use exclusive `File::lock`, a Unix `(st_dev, st_ino)`
-swap guard, and `flush` + `sync_data`; in-memory chain state advances only
-after a durable write. Verify offline with `weave audit LOG --verify-chain`.
-Without `--audit-chain`, the historical audit record format is unchanged.
+logs are fully verified at startup (fail closed on tamper, truncation, blank
+lines, or gaps). Chain updates use exclusive `File::lock`, a Unix
+`(st_dev, st_ino)` swap guard, last-entry tail-byte re-hash before catch-up,
+and `flush` + `sync_data`; in-memory chain state advances only after a durable
+write. Verify offline with `weave audit LOG --verify-chain` (optional
+`--expected-head` / `--anchor` for external checkpoints). Without
+`--audit-chain`, the historical audit record format is unchanged.
 
 `weave_gate` evaluates without running:
 

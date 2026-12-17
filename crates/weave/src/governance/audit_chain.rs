@@ -124,6 +124,15 @@ fn format_sha256_prefixed(data: &[u8]) -> String {
     format!("sha256:{hex}")
 }
 
+/// SHA-256 digest of raw bytes as `sha256:<64 lowercase hex>`.
+///
+/// Used by `weave-mcp --audit-chain` to fingerprint the exact on-disk bytes of
+/// the last verified JSONL entry (including its trailing newline) so under-lock
+/// catch-up can detect truncate-and-pad / in-place overwrite of the tail.
+pub fn sha256_hex_prefixed(data: &[u8]) -> String {
+    format_sha256_prefixed(data)
+}
+
 /// Verify one chained audit object against the expected sequence position.
 ///
 /// On success returns the verified `entry_hash` (to become the next
