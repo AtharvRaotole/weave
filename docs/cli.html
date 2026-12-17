@@ -31,6 +31,7 @@ python my_weave_demo.py</pre>
 weave plan FILE [--tools-file PATH] [--tool ...] [--json]
 weave gate FILE --policy POLICY.json [--tools-file PATH] [--tool ...]
             [--format text|json|sarif] [--json] [--sarif-out PATH]
+            [--approval-receipt PATH] [--approval-secret-env VAR]
 weave run FILE [--tools-file PATH] [--tool name=...,effect=read,behavior=echo] [--trace-out PATH]
 weave replay FILE --trace PATH [--tools-file PATH] [--tool ...]
 weave trace PATH
@@ -42,11 +43,13 @@ weave diff TRACE_A TRACE_B [--json]</pre>
 
     <h2>Output formats</h2>
     <p><code>weave check</code> and <code>weave gate</code> accept <code>--format text|json|sarif</code>. <code>--json</code> is shorthand for <code>--format json</code>. Conflicting flags such as <code>--json --format sarif</code> exit 1. <code>--sarif-out PATH</code> writes SARIF 2.1.0 to a file while keeping the selected stdout format.</p>
-    <p>SARIF documents use schema <code>https://json.schemastore.org/sarif-2.1.0.json</code>, version <code>2.1.0</code>, and stable rule IDs such as <code>weave/check/diagnostic</code> and <code>weave/gate/forbid-writes</code>. Artifact URIs are normalized relative paths with RFC&nbsp;3986 percent-encoded segments, or <code>stdin</code> when reading <code>-</code>. Line/column regions are included when diagnostics provide them.</p>
+    <p>SARIF documents use schema <code>https://json.schemastore.org/sarif-2.1.0.json</code>, version <code>2.1.0</code>, and stable rule IDs such as <code>weave/check/diagnostic</code>, <code>weave/gate/forbid-writes</code>, and <code>weave/gate/require-approval</code>. Artifact URIs are normalized relative paths with RFC&nbsp;3986 percent-encoded segments, or <code>stdin</code> when reading <code>-</code>. Line/column regions are included when diagnostics provide them.</p>
 
     <h2>Policy gate</h2>
-    <pre>weave gate FILE --policy policy.json [--tools-file PATH] [--tool ...] [--format sarif]</pre>
-    <p>Policy fields: <code>forbid_writes</code>, <code>deny_effects</code>, <code>deny_tools</code>, <code>allow_tools</code>, <code>max_calls</code>, <code>max_fan_out</code>, <code>max_stages</code>. Unknown policy keys and misspelled effects fail closed (exit 1). Unbounded loops fail closed when <code>max_calls</code> / <code>max_fan_out</code> / <code>max_stages</code> are set.</p>
+    <pre>weave gate FILE --policy policy.json [--tools-file PATH] [--tool ...] [--format sarif]
+            [--approval-receipt receipt.json] [--approval-secret-env VAR]</pre>
+    <p>Policy fields: <code>forbid_writes</code>, <code>deny_effects</code>, <code>require_approval_for_effects</code>, <code>deny_tools</code>, <code>allow_tools</code>, <code>max_calls</code>, <code>max_fan_out</code>, <code>max_stages</code>. Unknown policy keys and misspelled effects fail closed (exit 1). Unbounded loops fail closed when <code>max_calls</code> / <code>max_fan_out</code> / <code>max_stages</code> are set.</p>
+    <p>When the policy lists <code>require_approval_for_effects</code>, pass both <code>--approval-receipt PATH</code> (JSON <code>ApprovalReceipt</code>, max 1&nbsp;MiB, regular files only) and <code>--approval-secret-env VAR</code> (non-empty HMAC secret). Either flag alone, directories/FIFOs/devices, unreadable/oversized files, invalid JSON, and missing/empty secrets exit 1 without echoing receipt contents or signatures. A valid receipt never bypasses hard denials. JSON output may include <code>approved_by</code>; text/JSON/SARIF never include the signature. SARIF rule id: <code>weave/gate/require-approval</code>.</p>
 
     <h2>Exit codes</h2>
     <ul>
