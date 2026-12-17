@@ -84,10 +84,15 @@ await client.close(); // DELETE /mcp — tears down Mcp-Session-Id
 | `listTools()` | `tools/list` | `McpTool[]` |
 | `check(args)` | `weave_check` | `"ok"` or throws `WeaveToolError` |
 | `plan(args)` | `weave_plan` | typed `PlanV1` (`structuredContent`, text fallback) |
+| `gate(args)` | `weave_gate` | `{ allowed, plan_hash, violations, plan, approved_by? }` |
 | `run(args)` | `weave_run` | `{ stdout, status, raw }` |
 | `replay(args)` | `weave_replay` | `{ stdout, status, raw }` |
 | `callTool(name, args?)` | `tools/call` | `{ content, text, isError, structuredContent? }` |
 | `close()` | `DELETE /mcp` | voids the session |
+
+`run` / `gate` accept optional `approvalReceipt` (wire field `approval_receipt`)
+for servers whose policy lists `require_approval_for_effects`. Any receipt
+`signature` is scrubbed from thrown errors alongside bearer tokens.
 
 Session lifecycle matches [docs/mcp-http.md](../../docs/mcp-http.md): capture
 `Mcp-Session-Id` from `initialize`, attach it on later calls, treat unknown /
@@ -118,6 +123,48 @@ assertPlanAllowed(plan, denyIrreversible());
 
 Inspect `PlanV1` **before** `run()` — the same governance idea as Weave's
 Python `approve=` / plan-level policy path.
+
+### HMAC approval receipts
+
+Byte-for-byte parity with Rust `weave::receipt` and Python
+`weave.governance.ApprovalReceipt` (canonical sorted-key JSON → HMAC-SHA256 →
+lowercase hex). Zero runtime dependencies (`node:crypto` only).
+
+```ts
+import {
+  mintApprovalReceipt,
+  verifyApprovalReceipt,
+  WeaveClient,
+} from "@weave-lang/sdk";
+
+const secret = process.env.WEAVE_APPROVAL_SECRET!;
+const receipt = mintApprovalReceipt({
+  planHash: planHashFromGate, // 64-char hex from weave_gate / weave_plan
+  approvedAt: "2024-06-01T00:00:00Z",
+  approver: "alice",
+  policyId: "payments-v1",
+  allowedWrites: ["close"],
+  expiresAt: "2099-01-01T00:00:00Z",
+  secret,
+});
+
+verifyApprovalReceipt(receipt, { expectedPlanHash: planHashFromGate, secret }); // true
+
+const client = new WeaveClient({ url: "http://127.0.0.1:8787/mcp" });
+const gated = await client.gate({
+  script: source,
+  tools: toolsArg,
+  approvalReceipt: receipt,
+});
+// gated.approved_by === "alice" when the server verified the receipt
+
+await client.run({ source, tools: toolsArg, approvalReceipt: receipt });
+```
+
+Verification is fail-closed (empty secret, uppercase/non-hex signature, wrong
+`plan_hash`, expired `expires_at`, unknown fields). `expires_at` accepts RFC 3339
+`Z` and numeric offsets (`+05:30`); invalid offsets reject. Errors never echo
+`signature` or the secret.
 
 ### Errors
 

@@ -1,6 +1,9 @@
 //! CLI wrappers around the shared fail-closed policy evaluator in `weave`.
 
-pub use weave::governance::{evaluate, parse_policy, render_human, render_json, GateResult};
+pub use weave::governance::{
+    evaluate_with_approval, parse_policy, render_human, render_json, ApprovalInput,
+    ApprovalReceipt, GateResult,
+};
 
 use crate::sarif::SarifResult;
 

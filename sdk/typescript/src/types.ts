@@ -1,7 +1,10 @@
 import type { Effect } from "./plan.js";
+import type { ApprovalReceipt } from "./receipt.js";
 
 /** MCP protocol version negotiated with weave-mcp. */
 export const MCP_PROTOCOL_VERSION = "2025-06-18" as const;
+
+export type { ApprovalReceipt };
 
 export interface ClientInfo {
   name: string;
@@ -55,6 +58,12 @@ export interface WeaveScriptArgs {
   source: string;
   tools?: ScriptedToolInput[];
   debug?: boolean;
+  /**
+   * Optional HMAC approval receipt (wire field `approval_receipt`).
+   * Required by servers whose policy lists `require_approval_for_effects`.
+   * The receipt `signature` is scrubbed from thrown errors.
+   */
+  approvalReceipt?: ApprovalReceipt;
 }
 
 /** Arguments for MCP `weave_gate` (server and/or inline policy). */
@@ -64,6 +73,11 @@ export interface WeaveGateArgs {
   /** Optional inline policy object; cannot weaken a server `--policy`. */
   policy?: Record<string, unknown>;
   tools?: ScriptedToolInput[];
+  /**
+   * Optional HMAC approval receipt (wire field `approval_receipt`).
+   * The receipt `signature` is scrubbed from thrown errors.
+   */
+  approvalReceipt?: ApprovalReceipt;
 }
 
 /** Structured result from MCP `weave_gate` / denied `weave_run`. */
@@ -72,6 +86,8 @@ export interface WeaveGateResult {
   plan_hash: string;
   violations: string[];
   plan: unknown;
+  /** Approver from a verified receipt (never the HMAC signature). */
+  approved_by?: string;
 }
 
 export interface WeaveReplayArgs {

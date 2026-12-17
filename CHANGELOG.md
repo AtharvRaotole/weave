@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+- Cross-language `ApprovalReceipt` parity for TypeScript and `weave-cli`:
+  `@weave-lang/sdk` exports `mintApprovalReceipt` / `verifyApprovalReceipt`
+  (zero runtime deps, `node:crypto` only) with byte-for-byte canonical HMAC
+  payload matching Rust `weave::receipt` and Python `weave.governance`, plus
+  `approvalReceipt` on `client.run` / `client.gate` (wire `approval_receipt`)
+  and signature scrubbing in thrown errors. `weave gate` accepts
+  `--approval-receipt PATH` + `--approval-secret-env VAR` (fail closed on
+  directories / unreadable / >1 MiB / invalid JSON / missing empty secret; never
+  echoes signatures). Shared golden HMAC vector covered in Rust, Python, and
+  TypeScript tests; live TS→`weave-mcp` interop in `sdk/typescript` integration
+  tests. Docs: [sdk/typescript/README.md](sdk/typescript/README.md),
+  [cli.md](docs/cli.md), [mcp-http](docs/mcp-http.md).
+
 - `weave-mcp` append-only JSONL `--audit-log PATH` (stdio + `--http`) and
   cross-language HMAC-SHA256 approval receipts via `--approval-secret-env VAR`
   + optional `approval_receipt` on `weave_run` / `weave_gate`. New policy field

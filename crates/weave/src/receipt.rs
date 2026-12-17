@@ -429,6 +429,19 @@ mod tests {
         );
     }
 
+    /// Shared cross-language golden vector (Rust + Python + TypeScript SDK).
+    /// Inputs and secret must produce this exact lowercase hex HMAC-SHA256.
+    #[test]
+    fn cross_language_golden_hmac_vector() {
+        const SECRET: &[u8] = b"cross-lang-golden-secret-v1";
+        const EXPECTED_SIG: &str =
+            "cedb2535023fb8db0f8bf50b5d50b789ef7f2584f77a3d07951117e13e1fcc9f";
+        let mut receipt = sample_receipt(None);
+        receipt.sign(SECRET).unwrap();
+        assert_eq!(receipt.signature.as_deref(), Some(EXPECTED_SIG));
+        verify_receipt(&receipt, &receipt.plan_hash, Some(SECRET)).unwrap();
+    }
+
     #[test]
     fn rejects_tampered_signature_wrong_hash_expired_and_unknown_fields() {
         let secret = b"super-secret";

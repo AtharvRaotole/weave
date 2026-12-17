@@ -8,6 +8,7 @@ import {
   redactSecrets,
 } from "./errors.js";
 import { planFromToolResult, type PlanV1 } from "./plan.js";
+import { approvalReceiptToWire, type ApprovalReceipt } from "./receipt.js";
 import {
   isJsonRpcFailure,
   MCP_PROTOCOL_VERSION,
@@ -50,6 +51,8 @@ export class WeaveClient {
   private initPromise: Promise<InitializeResult> | null = null;
   private nextId = 1;
   private closed = false;
+  /** Extra values (e.g. approval receipt signatures) scrubbed from errors for the active call. */
+  private activeScrubSecrets: string[] = [];
 
   constructor(options: WeaveClientOptions) {
     if (!options.url || typeof options.url !== "string") {
@@ -170,9 +173,13 @@ export class WeaveClient {
 
   /** Call `weave_run` and parse the JSON stdout/status payload. */
   async run(args: WeaveScriptArgs): Promise<WeaveRunResult> {
-    const result = await this.callTool("weave_run", scriptArgs(args));
-    if (result.isError) throw new WeaveToolError("weave_run", result.text, { secrets: this.secrets() });
-    return parseRunResult(result.text);
+    return this.withReceiptSecrets(args.approvalReceipt, async () => {
+      const result = await this.callTool("weave_run", scriptArgs(args));
+      if (result.isError) {
+        throw new WeaveToolError("weave_run", result.text, { secrets: this.secrets() });
+      }
+      return parseRunResult(result.text);
+    });
   }
 
   /**
@@ -182,12 +189,19 @@ export class WeaveClient {
    * inline policy or check failure).
    */
   async gate(args: WeaveGateArgs): Promise<WeaveGateResult> {
-    const payload: Record<string, unknown> = { script: args.script };
-    if (args.policy !== undefined) payload["policy"] = args.policy;
-    if (args.tools !== undefined) payload["tools"] = args.tools;
-    const result = await this.callTool("weave_gate", payload);
-    if (result.isError) throw new WeaveToolError("weave_gate", result.text, { secrets: this.secrets() });
-    return parseGateResult(result);
+    return this.withReceiptSecrets(args.approvalReceipt, async () => {
+      const payload: Record<string, unknown> = { script: args.script };
+      if (args.policy !== undefined) payload["policy"] = args.policy;
+      if (args.tools !== undefined) payload["tools"] = args.tools;
+      if (args.approvalReceipt !== undefined) {
+        payload["approval_receipt"] = approvalReceiptToWire(args.approvalReceipt);
+      }
+      const result = await this.callTool("weave_gate", payload);
+      if (result.isError) {
+        throw new WeaveToolError("weave_gate", result.text, { secrets: this.secrets() });
+      }
+      return parseGateResult(result);
+    });
   }
 
   /** Call `weave_replay` with a recorded trace. */
@@ -497,7 +511,32 @@ export class WeaveClient {
   }
 
   private secrets(): string[] {
-    return this.token ? [this.token] : [];
+    const out: string[] = [];
+    if (this.token) out.push(this.token);
+    for (const secret of this.activeScrubSecrets) {
+      if (secret && !out.includes(secret)) out.push(secret);
+    }
+    return out;
+  }
+
+  /**
+   * While `fn` runs, scrub `approvalReceipt.signature` from any thrown error
+   * payloads (message / rpcData / cause), alongside the bearer token.
+   */
+  private async withReceiptSecrets<T>(
+    receipt: ApprovalReceipt | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const prev = this.activeScrubSecrets;
+    const extra: string[] = [];
+    const sig = receipt?.signature;
+    if (typeof sig === "string" && sig.length > 0) extra.push(sig);
+    this.activeScrubSecrets = [...prev, ...extra];
+    try {
+      return await fn();
+    } finally {
+      this.activeScrubSecrets = prev;
+    }
   }
 
   private allocId(): number {
@@ -511,6 +550,9 @@ function scriptArgs(args: WeaveScriptArgs): Record<string, unknown> {
   const out: Record<string, unknown> = { source: args.source };
   if (args.tools !== undefined) out["tools"] = args.tools;
   if (args.debug !== undefined) out["debug"] = args.debug;
+  if (args.approvalReceipt !== undefined) {
+    out["approval_receipt"] = approvalReceiptToWire(args.approvalReceipt);
+  }
   return out;
 }
 
@@ -570,12 +612,16 @@ function parseGateResult(result: ToolCallResult): WeaveGateResult {
   const violations = Array.isArray(obj["violations"])
     ? obj["violations"].map((v) => String(v))
     : [];
-  return {
+  const gate: WeaveGateResult = {
     allowed: obj["allowed"] === true,
     plan_hash: typeof obj["plan_hash"] === "string" ? obj["plan_hash"] : "",
     violations,
     plan: obj["plan"],
   };
+  if (typeof obj["approved_by"] === "string") {
+    gate.approved_by = obj["approved_by"];
+  }
+  return gate;
 }
 
 function isAbortError(err: unknown): boolean {

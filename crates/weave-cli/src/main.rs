@@ -92,6 +92,7 @@ weave check FILE [--tools-file PATH] [--tool name=...,effect=read,arity=1]
 weave plan FILE [--tools-file PATH] [--tool ...] [--json]
 weave gate FILE --policy POLICY.json [--tools-file PATH] [--tool ...]
             [--format text|json|sarif] [--json] [--sarif-out PATH]
+            [--approval-receipt PATH] [--approval-secret-env VAR]
 weave run FILE [--tools-file PATH] [--tool name=...,effect=read,behavior=echo] [--trace-out PATH]
 weave replay FILE --trace PATH [--tools-file PATH] [--tool ...]
 weave trace PATH
@@ -107,6 +108,10 @@ echo returns its single positional argument.
 --format selects stdout encoding for check/gate (default text). --json is
 shorthand for --format json. --sarif-out writes SARIF 2.1.0 to a file while
 leaving stdout in the selected format.
+--approval-receipt PATH supplies an HMAC ApprovalReceipt JSON file for
+`require_approval_for_effects` (max 1 MiB). Requires --approval-secret-env VAR
+naming a non-empty environment variable. Receipt signatures are never echoed
+in text, JSON, or SARIF output.
 
 Exit codes: 0 success / identical / policy allowed; 2 policy denied or traces
 diverged; 1 usage, IO, parse, or check error.
@@ -127,6 +132,8 @@ struct Flags {
     format: OutputFormat,
     policy: Option<String>,
     sarif_out: Option<String>,
+    approval_receipt: Option<String>,
+    approval_secret_env: Option<String>,
 }
 
 fn parse_flags(args: &[String], need_trace: bool) -> Result<Flags, String> {
@@ -139,6 +146,8 @@ fn parse_flags(args: &[String], need_trace: bool) -> Result<Flags, String> {
     let mut saw_json = false;
     let mut policy = None;
     let mut sarif_out = None;
+    let mut approval_receipt = None;
+    let mut approval_secret_env = None;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
@@ -159,6 +168,22 @@ fn parse_flags(args: &[String], need_trace: bool) -> Result<Flags, String> {
             }
             "--policy" => {
                 policy = Some(args.get(i + 1).ok_or("--policy needs a path")?.clone());
+                i += 2;
+            }
+            "--approval-receipt" => {
+                approval_receipt = Some(
+                    args.get(i + 1)
+                        .ok_or("--approval-receipt needs a path")?
+                        .clone(),
+                );
+                i += 2;
+            }
+            "--approval-secret-env" => {
+                approval_secret_env = Some(
+                    args.get(i + 1)
+                        .ok_or("--approval-secret-env needs a variable name")?
+                        .clone(),
+                );
                 i += 2;
             }
             "--json" => {
@@ -220,6 +245,8 @@ fn parse_flags(args: &[String], need_trace: bool) -> Result<Flags, String> {
         format: resolved,
         policy,
         sarif_out,
+        approval_receipt,
+        approval_secret_env,
     })
 }
 
@@ -373,6 +400,10 @@ fn cmd_gate(args: &[String]) -> Outcome {
         Ok(policy) => policy,
         Err(err) => return Outcome::Err(err),
     };
+    let approval = match load_gate_approval(&flags) {
+        Ok(approval) => approval,
+        Err(err) => return Outcome::Err(err),
+    };
     let source = match source::read_script(&flags.file) {
         Ok(source) => source,
         Err(err) => return Outcome::Err(err),
@@ -392,7 +423,11 @@ fn cmd_gate(args: &[String]) -> Outcome {
         Ok(plan) => plan,
         Err(err) => return Outcome::Err(err.to_string()),
     };
-    let result = match gate::evaluate(&plan, &policy) {
+    let approval_input = gate::ApprovalInput {
+        secret: approval.secret.as_deref(),
+        receipt: approval.receipt.as_ref(),
+    };
+    let result = match gate::evaluate_with_approval(&plan, &policy, &approval_input) {
         Ok(result) => result,
         Err(err) => return Outcome::Err(err),
     };
@@ -414,11 +449,85 @@ fn cmd_gate(args: &[String]) -> Outcome {
             Err(err) => return Outcome::Err(err),
         },
     };
+    // Never echo receipt signatures or secrets in any output format.
+    if let Some(sig) = approval
+        .receipt
+        .as_ref()
+        .and_then(|r| r.signature.as_deref())
+    {
+        if text.contains(sig) {
+            return Outcome::Err("internal error: approval signature leaked into gate output".into());
+        }
+    }
     if result.allowed {
         Outcome::Ok(text)
     } else {
         Outcome::Denied(text)
     }
+}
+
+struct LoadedApproval {
+    secret: Option<Vec<u8>>,
+    receipt: Option<gate::ApprovalReceipt>,
+}
+
+const MAX_RECEIPT_BYTES: u64 = 1024 * 1024;
+
+/// Load optional `--approval-receipt` + `--approval-secret-env`.
+/// Fail closed without echoing receipt contents or the secret value.
+fn load_gate_approval(flags: &Flags) -> Result<LoadedApproval, String> {
+    if let Some(path) = flags.approval_receipt.as_deref() {
+        let var = flags.approval_secret_env.as_deref().ok_or_else(|| {
+            "--approval-receipt requires --approval-secret-env naming a non-empty secret"
+                .to_string()
+        })?;
+        let secret = load_approval_secret(var)?;
+        let receipt = load_approval_receipt(path)?;
+        return Ok(LoadedApproval {
+            secret: Some(secret),
+            receipt: Some(receipt),
+        });
+    }
+    // Secret env without a receipt is ignored (no verification to perform).
+    Ok(LoadedApproval {
+        secret: None,
+        receipt: None,
+    })
+}
+
+fn load_approval_secret(var: &str) -> Result<Vec<u8>, String> {
+    if var.is_empty() {
+        return Err("--approval-secret-env needs a variable name".into());
+    }
+    match env::var(var) {
+        Ok(value) if !value.is_empty() => Ok(value.into_bytes()),
+        Ok(_) => Err(format!(
+            "environment variable `{var}` for --approval-secret-env is empty"
+        )),
+        Err(_) => Err(format!(
+            "environment variable `{var}` for --approval-secret-env is unset"
+        )),
+    }
+}
+
+fn load_approval_receipt(path: &str) -> Result<gate::ApprovalReceipt, String> {
+    let meta = fs::metadata(path).map_err(|_| {
+        "approval receipt file is unreadable".to_string()
+    })?;
+    if meta.is_dir() {
+        return Err("approval receipt path is a directory".into());
+    }
+    if meta.len() > MAX_RECEIPT_BYTES {
+        return Err("approval receipt file exceeds 1 MiB limit".into());
+    }
+    let bytes = fs::read(path).map_err(|_| "approval receipt file is unreadable".to_string())?;
+    if bytes.len() as u64 > MAX_RECEIPT_BYTES {
+        return Err("approval receipt file exceeds 1 MiB limit".into());
+    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|_| "approval receipt is not valid JSON".to_string())?;
+    // from_value messages are structural only (never echo signature / fields).
+    gate::ApprovalReceipt::from_value(&value).map_err(|err| err.to_string())
 }
 
 fn cmd_diff(args: &[String]) -> Outcome {
