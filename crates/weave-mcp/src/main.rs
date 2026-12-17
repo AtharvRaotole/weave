@@ -5,7 +5,7 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 fn main() {
@@ -23,8 +23,12 @@ fn serve() -> Result<(), String> {
             weave_mcp::run_probe(&url, bearer_token.as_deref())?;
             Ok(())
         }
-        Mode::Stdio(config) => serve_stdio(config),
+        Mode::Stdio(config) => {
+            install_policy_reload_watcher(&config, weave_mcp::Transport::Stdio)?;
+            serve_stdio(config)
+        }
         Mode::Http { config, opts } => {
+            install_policy_reload_watcher(&config, weave_mcp::Transport::Http)?;
             let server = weave_mcp::http::serve(config, opts)?;
             eprintln!(
                 "weave-mcp: streamable HTTP on http://{}/mcp (healthz http://{}/healthz, readyz http://{}/readyz)",
@@ -348,8 +352,10 @@ fn config_from_args() -> Result<Mode, String> {
     // non-zero before serving anything. Uses O_NONBLOCK + fstat + 1 MiB cap
     // with strictly zero-echo error messages (parity with weave-cli).
     if let Some(policy_path) = policy_path {
-        let policy = weave_mcp::load_server_policy(std::path::Path::new(&policy_path))?;
-        config = config.with_policy(policy);
+        let path = std::path::PathBuf::from(&policy_path);
+        let (policy, digest) = weave_mcp::load_server_policy_with_digest(&path)?;
+        let holder = weave_mcp::PolicyHolder::from_file(path, policy, digest);
+        config = config.with_policy_holder(holder);
     }
     // Fail closed: --approval-secret-env VAR with unset/empty VAR exits non-zero.
     let mut has_approval_secret = false;
@@ -421,6 +427,10 @@ fn config_from_args() -> Result<Mode, String> {
 #[cfg(unix)]
 static SIGNAL_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
+/// Process-wide `SIGHUP` generation counter (async-signal-safe increment only).
+#[cfg(unix)]
+static SIGNAL_RELOAD_GEN: AtomicU64 = AtomicU64::new(0);
+
 /// Install SIGTERM/SIGINT handlers that set [`SIGNAL_SHUTDOWN`] (store only —
 /// async-signal-safe). Uses raw POSIX `signal(2)` via `extern "C"` with no new
 /// crate dependencies. Also mirrors the latch into `flag` so the accept loop
@@ -466,6 +476,87 @@ fn install_shutdown_signals(_flag: Arc<AtomicBool>) -> Result<(), String> {
     Ok(())
 }
 
+/// Install `SIGHUP` handler + poller for fail-closed `--policy` hot-reload.
+///
+/// When `--policy` is not configured, `SIGHUP` is a safe no-op (handler still
+/// installed on Unix so the default terminate-on-HUP behavior is overridden).
+/// Reload work runs on a normal thread (~50ms poll), never inside the handler.
+fn install_policy_reload_watcher(
+    config: &weave_mcp::ServerConfig,
+    transport: weave_mcp::Transport,
+) -> Result<(), String> {
+    install_hup_signal()?;
+    let holder = config.policy.clone();
+    let audit_log = config.audit_log.clone();
+    let audit_fail_closed = config.audit_fail_closed;
+    let metrics = config.metrics.clone();
+    start_policy_reload_poller(holder, audit_log, audit_fail_closed, metrics, transport);
+    Ok(())
+}
+
+#[cfg(unix)]
+fn install_hup_signal() -> Result<(), String> {
+    const SIGHUP: i32 = 1;
+
+    unsafe extern "C" fn on_hup(_: i32) {
+        SIGNAL_RELOAD_GEN.fetch_add(1, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: Option<unsafe extern "C" fn(i32)>) -> usize;
+    }
+
+    unsafe {
+        if signal(SIGHUP, Some(on_hup)) == usize::MAX {
+            return Err("failed to install SIGHUP handler".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn install_hup_signal() -> Result<(), String> {
+    Ok(())
+}
+
+fn start_policy_reload_poller(
+    holder: Option<Arc<weave_mcp::PolicyHolder>>,
+    audit_log: Option<Arc<weave_mcp::AuditLog>>,
+    audit_fail_closed: bool,
+    metrics: Option<Arc<weave_mcp::Metrics>>,
+    transport: weave_mcp::Transport,
+) {
+    #[cfg(unix)]
+    {
+        std::thread::spawn(move || {
+            let mut seen = SIGNAL_RELOAD_GEN.load(Ordering::SeqCst);
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let gen = SIGNAL_RELOAD_GEN.load(Ordering::SeqCst);
+                if gen == seen {
+                    continue;
+                }
+                seen = gen;
+                let Some(holder) = holder.as_ref() else {
+                    // No --policy: SIGHUP is intentionally a no-op.
+                    continue;
+                };
+                let _ = weave_mcp::apply_policy_reload(
+                    holder,
+                    audit_log.as_deref(),
+                    audit_fail_closed,
+                    metrics.as_deref(),
+                    transport,
+                );
+            }
+        });
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (holder, audit_log, audit_fail_closed, metrics, transport);
+    }
+}
+
 fn print_help() {
     println!(
         "weave-mcp [--config tools.json] [--policy POLICY.json]\n\
@@ -482,6 +573,9 @@ fn print_help() {
          Default transport: stdio MCP.\n\
          --policy PATH Fail-closed server policy for weave_run / weave_gate.\n\
                        Missing, unreadable, or invalid policy exits non-zero.\n\
+                       On Unix, SIGHUP reloads PATH atomically (fail-closed:\n\
+                       invalid/missing keeps the previous policy). Without\n\
+                       --policy, SIGHUP is a safe no-op.\n\
          --approval-secret-env VAR\n\
                        Read HMAC secret from environment variable VAR (never\n\
                        pass secrets on the CLI). Unset/empty VAR exits non-zero.\n\

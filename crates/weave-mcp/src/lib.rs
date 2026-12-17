@@ -27,13 +27,15 @@ pub mod fsutil;
 pub mod http;
 pub mod ledger;
 pub mod metrics;
+pub mod policy_holder;
 pub mod probe;
 pub mod ratelimit;
 pub mod schema;
 pub mod upstream;
 pub use audit::{AuditDecision, AuditEvent, AuditLog, RequestMeta, Transport};
 pub use ledger::ReceiptLedger;
-pub use metrics::{ApprovalOutcome, Metrics, PolicyDecisionMetric};
+pub use metrics::{ApprovalOutcome, Metrics, PolicyDecisionMetric, PolicyReloadMetric};
+pub use policy_holder::{apply_policy_reload, digest_prefix, PolicyHolder, PolicyReloadOk};
 pub use probe::{
     parse_probe_url, run_probe, validate_probe_bearer_token, ProbeTarget, PROBE_TIMEOUT,
 };
@@ -67,7 +69,8 @@ pub struct ServerConfig {
     pub upstreams: Vec<Arc<Upstream>>,
     /// Optional fail-closed server policy from `--policy`. Enforced on
     /// `weave_run` before any tool call, and used as the default for `weave_gate`.
-    pub policy: Option<Policy>,
+    /// Backed by [`PolicyHolder`] so `SIGHUP` can atomically swap the live policy.
+    pub policy: Option<Arc<PolicyHolder>>,
     /// HMAC secret bytes from `--approval-secret-env` (never logged).
     pub approval_secret: Option<Arc<Vec<u8>>>,
     /// Optional append-only JSONL audit log from `--audit-log`.
@@ -121,9 +124,21 @@ impl ServerConfig {
     }
 
     /// Attach a server-side policy (typically loaded via [`load_server_policy`]).
+    /// Wraps a static [`PolicyHolder`] (no `SIGHUP` reload path).
     pub fn with_policy(mut self, policy: Policy) -> Self {
-        self.policy = Some(policy);
+        self.policy = Some(PolicyHolder::from_static(policy));
         self
+    }
+
+    /// Attach a path-bound [`PolicyHolder`] (production `--policy` + `SIGHUP`).
+    pub fn with_policy_holder(mut self, holder: Arc<PolicyHolder>) -> Self {
+        self.policy = Some(holder);
+        self
+    }
+
+    /// Snapshot of the live server policy, if configured.
+    pub fn server_policy(&self) -> Option<Policy> {
+        self.policy.as_ref().map(|h| h.snapshot())
     }
 
     /// Attach the HMAC secret used to verify `approval_receipt` arguments.
@@ -218,6 +233,13 @@ pub const MAX_POLICY_BYTES: u64 = fsutil::MAX_CONFIG_BYTES;
 /// - Error messages are strictly zero-echo (never interpolate field names,
 ///   values, file contents, or path bytes).
 pub fn load_server_policy(path: &Path) -> Result<Policy, String> {
+    Ok(load_server_policy_with_digest(path)?.0)
+}
+
+/// Like [`load_server_policy`], also returning the content `policy_digest`
+/// (`sha256:` + SHA-256 of the validated UTF-8 file bytes) matching
+/// `weave policy digest`.
+pub fn load_server_policy_with_digest(path: &Path) -> Result<(Policy, String), String> {
     let bytes = fsutil::read_regular_file_bounded(path, MAX_POLICY_BYTES).map_err(|err| match err {
         fsutil::BoundedReadError::Directory => "policy path is a directory".to_string(),
         fsutil::BoundedReadError::NotRegular => "policy path is not a regular file".to_string(),
@@ -227,7 +249,8 @@ pub fn load_server_policy(path: &Path) -> Result<Policy, String> {
     let text = decode_policy_utf8(&bytes)?;
     let policy = parse_policy(&text).map_err(|err| sanitize_policy_parse_error(&err))?;
     validate_policy_extras(&policy)?;
-    Ok(policy)
+    let digest = weave::sha256_hex_prefixed(text.as_bytes());
+    Ok((policy, digest))
 }
 
 fn decode_policy_utf8(bytes: &[u8]) -> Result<String, String> {
@@ -702,6 +725,9 @@ fn tools_call(
                             .map(|v| v.message.clone())
                             .collect(),
                         duration_ms: elapsed_ms(started),
+                        reload_outcome: None,
+                        previous_policy_digest: None,
+                        policy_digest: None,
                     },
                 ) {
                     return Ok(tool_err(&err));
@@ -722,6 +748,9 @@ fn tools_call(
                         approved_by: None,
                         violations: vec![message.clone()],
                         duration_ms: elapsed_ms(started),
+                        reload_outcome: None,
+                        previous_policy_digest: None,
+                        policy_digest: None,
                     },
                 ) {
                     return Ok(tool_err(&err));
@@ -762,6 +791,9 @@ fn tools_call(
                             approved_by: None,
                             violations: Vec::new(),
                             duration_ms: elapsed_ms(started),
+                            reload_outcome: None,
+                            previous_policy_digest: None,
+                            policy_digest: None,
                         },
                     ) {
                         return Ok(tool_err(&err));
@@ -811,6 +843,9 @@ fn tools_call(
                                 approved_by: None,
                                 violations: Vec::new(),
                                 duration_ms: elapsed_ms(started),
+                                reload_outcome: None,
+                                previous_policy_digest: None,
+                                policy_digest: None,
                             },
                         ) {
                             return Ok(tool_err(&err));
@@ -837,6 +872,9 @@ fn tools_call(
                                         approved_by: None,
                                         violations: Vec::new(),
                                         duration_ms: elapsed_ms(started),
+                                        reload_outcome: None,
+                                        previous_policy_digest: None,
+                                        policy_digest: None,
                                     },
                                 );
                             }
@@ -854,6 +892,9 @@ fn tools_call(
                                         approved_by: None,
                                         violations: vec![err.clone()],
                                         duration_ms: elapsed_ms(started),
+                                        reload_outcome: None,
+                                        previous_policy_digest: None,
+                                        policy_digest: None,
                                     },
                                 );
                             }
@@ -879,13 +920,16 @@ fn elapsed_ms(started: Instant) -> u64 {
 /// abort the request. Error messages never echo secrets, bearer tokens, or
 /// receipt signatures.
 fn write_audit(config: &ServerConfig, _meta: &RequestMeta, event: AuditEvent) -> Result<(), String> {
-    if let Some(metrics) = &config.metrics {
-        let decision = match event.decision {
-            AuditDecision::Allowed => PolicyDecisionMetric::Allowed,
-            AuditDecision::Denied => PolicyDecisionMetric::Denied,
-            AuditDecision::Error => PolicyDecisionMetric::Error,
-        };
-        metrics.record_policy_decision(decision);
+    // Policy-gate decision counters; `policy_reload` has its own reload metrics.
+    if event.event != "policy_reload" {
+        if let Some(metrics) = &config.metrics {
+            let decision = match event.decision {
+                AuditDecision::Allowed => PolicyDecisionMetric::Allowed,
+                AuditDecision::Denied => PolicyDecisionMetric::Denied,
+                AuditDecision::Error => PolicyDecisionMetric::Error,
+            };
+            metrics.record_policy_decision(decision);
+        }
     }
     if let Some(log) = &config.audit_log {
         if let Err(err) = log.write(&event) {
@@ -957,6 +1001,9 @@ fn audit_direct_call(
             approved_by: None,
             violations,
             duration_ms: elapsed_ms(started),
+            reload_outcome: None,
+            previous_policy_digest: None,
+            policy_digest: None,
         },
     )
 }
@@ -969,7 +1016,7 @@ fn enforce_direct_call_policy(
     meta: &RequestMeta,
     started: Instant,
 ) -> Result<(), Json> {
-    let Some(policy) = &config.policy else {
+    let Some(policy) = config.server_policy() else {
         return Ok(());
     };
     let approval = ApprovalInput {
@@ -977,7 +1024,7 @@ fn enforce_direct_call_policy(
         receipt: None,
         max_ttl_secs: config.receipt_max_ttl_secs,
     };
-    match evaluate_direct_call_with_approval(tool_name, effect, policy, &approval) {
+    match evaluate_direct_call_with_approval(tool_name, effect, &policy, &approval) {
         Ok(gated) if gated.allowed => Ok(()),
         Ok(gated) => {
             if let Err(err) = write_audit(
@@ -993,6 +1040,9 @@ fn enforce_direct_call_policy(
                     approved_by: gated.approved_by.clone(),
                     violations: gated.violations.iter().map(|v| v.message.clone()).collect(),
                     duration_ms: elapsed_ms(started),
+                    reload_outcome: None,
+                    previous_policy_digest: None,
+                    policy_digest: None,
                 },
             ) {
                 return Err(tool_err(&err));
@@ -1015,6 +1065,9 @@ fn enforce_direct_call_policy(
                     approved_by: None,
                     violations: vec![err.clone()],
                     duration_ms: elapsed_ms(started),
+                    reload_outcome: None,
+                    previous_policy_digest: None,
+                    policy_digest: None,
                 },
             ) {
                 return Err(tool_err(&audit_err));
@@ -1109,9 +1162,10 @@ fn weave_gate_parts(
         return Err(diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"));
     }
     let plan = engine.plan(&source).map_err(|err| err.to_string())?;
+    let server_policy = config.server_policy();
     let mut result = gate_plan_with_approval(
         &plan,
-        config.policy.as_ref(),
+        server_policy.as_ref(),
         inline.as_ref(),
         config.approval_secret.as_ref().map(|s| s.as_slice()),
         receipt.as_ref(),
@@ -1237,6 +1291,9 @@ fn weave_run_result(
                 approved_by: None,
                 violations: vec![message.clone()],
                 duration_ms: elapsed_ms(started),
+                reload_outcome: None,
+                previous_policy_digest: None,
+                policy_digest: None,
             },
         )?;
         return Err(message);
@@ -1257,6 +1314,9 @@ fn weave_run_result(
                     approved_by: None,
                     violations: vec![message.clone()],
                     duration_ms: elapsed_ms(started),
+                    reload_outcome: None,
+                    previous_policy_digest: None,
+                    policy_digest: None,
                 },
             )?;
             return Err(message);
@@ -1265,7 +1325,7 @@ fn weave_run_result(
     let mut plan_hash = None;
     let mut approved_by = None;
     // Server-side --policy: fail closed before any tool call.
-    if let Some(policy) = &config.policy {
+    if let Some(policy) = config.server_policy() {
         let plan = match engine.plan(&source) {
             Ok(plan) => plan,
             Err(err) => {
@@ -1283,6 +1343,9 @@ fn weave_run_result(
                         approved_by: None,
                         violations: vec![message.clone()],
                         duration_ms: elapsed_ms(started),
+                        reload_outcome: None,
+                        previous_policy_digest: None,
+                        policy_digest: None,
                     },
                 )?;
                 return Err(message);
@@ -1290,7 +1353,7 @@ fn weave_run_result(
         };
         let gated = match gate_plan_with_approval(
             &plan,
-            Some(policy),
+            Some(&policy),
             None,
             config.approval_secret.as_ref().map(|s| s.as_slice()),
             receipt.as_ref(),
@@ -1311,6 +1374,9 @@ fn weave_run_result(
                         approved_by: None,
                         violations: vec![message.clone()],
                         duration_ms: elapsed_ms(started),
+                        reload_outcome: None,
+                        previous_policy_digest: None,
+                        policy_digest: None,
                     },
                 )?;
                 return Err(message);
@@ -1341,6 +1407,9 @@ fn weave_run_result(
                     approved_by: gated.approved_by.clone(),
                     violations: gated.violations.iter().map(|v| v.message.clone()).collect(),
                     duration_ms: elapsed_ms(started),
+                    reload_outcome: None,
+                    previous_policy_digest: None,
+                    policy_digest: None,
                 },
             )?;
             return Ok(RunOutcome::Denied { text, body });
@@ -1378,6 +1447,9 @@ fn weave_run_result(
                             approved_by: None,
                             violations: vec![err.clone()],
                             duration_ms: elapsed_ms(started),
+                            reload_outcome: None,
+                            previous_policy_digest: None,
+                            policy_digest: None,
                         },
                     )?;
                     return Err(err);
@@ -1411,6 +1483,9 @@ fn weave_run_result(
                 approved_by: approved_by.clone(),
                 violations: Vec::new(),
                 duration_ms: elapsed_ms(started),
+                reload_outcome: None,
+                previous_policy_digest: None,
+                policy_digest: None,
             },
         )?;
     }
@@ -1435,6 +1510,9 @@ fn weave_run_result(
                     approved_by: approved_by.clone(),
                     violations: vec![message.clone()],
                     duration_ms: elapsed_ms(started),
+                    reload_outcome: None,
+                    previous_policy_digest: None,
+                    policy_digest: None,
                 },
             )?;
             return Err(message);
@@ -1455,6 +1533,9 @@ fn weave_run_result(
                 approved_by: approved_by.clone(),
                 violations: Vec::new(),
                 duration_ms: elapsed_ms(started),
+                reload_outcome: None,
+                previous_policy_digest: None,
+                policy_digest: None,
             },
         )?;
     }

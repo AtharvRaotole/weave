@@ -176,6 +176,9 @@ fn audit_chain_two_loggers_concurrent_strict_seq() {
                     approved_by: None,
                     violations: Vec::new(),
                     duration_ms: 1,
+                    reload_outcome: None,
+                    previous_policy_digest: None,
+                    policy_digest: None,
                 })
             }));
         }
@@ -358,6 +361,9 @@ fn audit_chain_startup_fails_closed_on_tampered_log() {
             approved_by: Some(PLANTED.into()),
             violations: vec!["forbid_writes".into()],
             duration_ms: 1,
+            reload_outcome: None,
+            previous_policy_digest: None,
+            policy_digest: None,
         })
         .unwrap();
     }
@@ -530,6 +536,9 @@ fn audit_chain_cli_tamper_matrix_zero_echo() {
                     Vec::new()
                 },
                 duration_ms: 3,
+                reload_outcome: None,
+                previous_policy_digest: None,
+                policy_digest: None,
             })
             .unwrap();
         }

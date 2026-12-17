@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+- Atomic, fail-closed `SIGHUP` policy hot-reload for `weave-mcp` (no new
+  crate deps; Unix only, Windows no-op stub):
+  - With `--policy PATH`, `SIGHUP` re-reads the original path via the hardened
+    `fsutil` loader, validates, computes `policy_digest` (same
+    `sha256:` + UTF-8 bytes as `weave policy digest`), and atomically swaps
+    the live policy holder behind `Arc<RwLock<_>>` (poison-safe). Invalid /
+    missing / FIFO / oversized files keep the previous policy untouched.
+  - Without `--policy`, `SIGHUP` is a safe no-op (does not terminate).
+  - Prometheus `weave_mcp_policy_reloads_total{result="ok|error"}`; audit
+    `event: "policy_reload"` with `outcome` + digests (chain-safe). Under
+    `--audit-fail-closed`, a failed audit write aborts the swap so the chain
+    never silently drifts from the live policy.
+  - Docs: [mcp-http.md](docs/mcp-http.md), [deployment.md](docs/deployment.md),
+    `crates/weave-mcp/README.md`.
+
 - Opt-in per-client-IP HTTP rate limiting for `weave-mcp --http` (no new
   crate deps):
   - `--rate-limit-rps N` (`1..=100000`) and optional `--rate-limit-burst M`
