@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+- Add a zero-runtime-dependency TypeScript SDK at [`sdk/typescript`](sdk/typescript)
+  (`@weave-lang/sdk`) for `weave-mcp --http` (MCP Streamable HTTP 2025-06-18):
+  typed `WeaveClient`, `PlanV1` parsing against `plan.v1.json`, pre-execution plan
+  gate helpers, unit + live integration tests, and a `typescript-sdk` CI job.
+  Plan gates fail closed on unbounded `max_calls` / `max_count`; errors recursively
+  redact bearer tokens from `rpcData` and `cause` chains; stalled response bodies
+  map to `WeaveTimeoutError`. Intended for the upcoming **v1.4.0** line; **not
+  published to npm yet** — install from a repository checkout.
+- `weave-mcp --http` Streamable HTTP transport (see [docs/mcp-http.md](docs/mcp-http.md)):
+  `POST`/`DELETE /mcp`, `GET /healthz`, bearer auth, Origin checks, `Mcp-Session-Id`,
+  and `weave_plan` `structuredContent` / `plan.v1` schema resource.
+
 - Optional OpenTelemetry tracing for `WeaveTool` (`otel=True` or `tracer=...`):
   `weave.run` / `weave.govern` / `weave.tool` spans with plan, policy, approval,
   receipt and ledger attributes. Zero mandatory dependency (`opentelemetry-api`

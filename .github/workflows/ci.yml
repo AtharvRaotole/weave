@@ -153,3 +153,37 @@ jobs:
         run: |
           cargo build -p weave-mcp --locked
           timeout 300 python tests/compat/test_reference_servers.py
+
+  typescript-sdk:
+    # Zero-dependency TypeScript client for weave-mcp --http (sdk/typescript).
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - name: install TypeScript SDK dev dependencies
+        working-directory: sdk/typescript
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: typecheck
+        working-directory: sdk/typescript
+        run: npx tsc --noEmit -p tsconfig.json
+      - name: build
+        working-directory: sdk/typescript
+        run: npm run build
+      - name: unit + schema tests
+        working-directory: sdk/typescript
+        run: npm test
+      - name: build weave-mcp
+        run: cargo build -p weave-mcp --locked
+      - name: live Streamable HTTP integration
+        working-directory: sdk/typescript
+        env:
+          WEAVE_MCP_INTEGRATION: "1"
+          WEAVE_MCP_BIN: ${{ github.workspace }}/target/debug/weave-mcp
+        run: npm run test:integration
