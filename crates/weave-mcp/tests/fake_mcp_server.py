@@ -7,6 +7,8 @@ import time
 
 notes = {"a": "alpha", "b": "beta"}
 lock = threading.Lock()
+# Counts every tools/call that reaches this process (policy denial must keep this at 0).
+call_counts = {}
 TOOLS = [
     {"name": "read_note", "description": "Read a note by key.",
      "inputSchema": {"type": "object", "properties": {"key": {"type": "string"}}, "required": ["key"]},
@@ -14,6 +16,13 @@ TOOLS = [
     {"name": "write_note", "description": "Write a note.",
      "inputSchema": {"type": "object", "properties": {"key": {"type": "string"}, "text": {"type": "string"}},
                      "required": ["key", "text"]}},
+    {"name": "charge", "description": "Irreversible charge (policy tests).",
+     "inputSchema": {"type": "object", "properties": {"amount": {"type": "integer"}}, "required": ["amount"]}},
+    {"name": "close", "description": "Irreversible close (policy tests).",
+     "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}},
+    {"name": "call_count", "description": "Return how many times a tool was invoked on this process.",
+     "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
+     "annotations": {"readOnlyHint": True}},
     {"name": "stats", "title": "Note statistics", "description": "Count notes.",
      "inputSchema": {"type": "object", "properties": {}},
      "outputSchema": {"type": "object", "properties": {"count": {"type": "integer"}, "keys": {"type": "array", "items": {"type": "string"}}},
@@ -52,24 +61,35 @@ def handle(msg):
         reply(msg_id, {"tools": TOOLS})
     elif method == "tools/call":
         args = params["arguments"]
-        if params["name"] == "stats":
+        name = params["name"]
+        with lock:
+            call_counts[name] = call_counts.get(name, 0) + 1
+        if name == "stats":
             keys = sorted(notes)
             structured = {"count": len(keys), "keys": keys}
             reply(msg_id, {"content": [{"type": "text", "text": json.dumps(structured)}], "structuredContent": structured})
-        elif params["name"] == "leak":
+        elif name == "call_count":
+            with lock:
+                count = call_counts.get(args["name"], 0)
+            reply(msg_id, {"content": [{"type": "text", "text": str(count)}]})
+        elif name == "charge":
+            reply(msg_id, {"content": [{"type": "text", "text": f"charged {args['amount']}"}]})
+        elif name == "close":
+            reply(msg_id, {"content": [{"type": "text", "text": f"closed {args['id']}"}]})
+        elif name == "leak":
             sys.stderr.write("leak called: UPSTREAM-STDERR-SECRET\n")
             sys.stderr.flush()
             reply(msg_id, {"content": [{"type": "text", "text": "UPSTREAM-ERROR-SECRET"}], "isError": True})
-        elif params["name"] == "rpc_fail":
+        elif name == "rpc_fail":
             with lock:
                 sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg_id,
                                              "error": {"code": -32000, "message": "RPC-SECRET"}}) + "\n")
                 sys.stdout.flush()
-        elif params["name"] == "search_notes":
+        elif name == "search_notes":
             reply(msg_id, {"content": [{"type": "text", "text": json.dumps(args, sort_keys=True)}]})
-        elif params["name"] == "env_probe":
+        elif name == "env_probe":
             reply(msg_id, {"content": [{"type": "text", "text": os.environ.get(args["name"], "absent")}]})
-        elif params["name"] == "read_note":
+        elif name == "read_note":
             time.sleep(0.2)
             if args["key"] not in notes:
                 reply(msg_id, {"content": [{"type": "text", "text": f"no note {args['key']}"}], "isError": True})

@@ -3,7 +3,8 @@
 //! Tools:
 //! - `weave_check` statically checks a script
 //! - `weave_plan` shows a script's static plan without running it
-//! - `weave_run` runs it against scripted echo/const tools
+//! - `weave_gate` evaluates a script against server and/or inline policy
+//! - `weave_run` runs it against scripted echo/const tools (honors `--policy`)
 //! - `weave_replay` re-executes a script from a JSON trace
 
 use std::collections::BTreeMap;
@@ -13,7 +14,10 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use serde_json::{json, Value as Json};
-use weave::{Effect, Engine, ToolSpec, Value};
+use weave::{
+    evaluate_direct_call, evaluate_policies, parse_policy_value, policy_result_json, Effect,
+    Engine, GateResult, Policy, ToolSpec, Value,
+};
 
 pub mod framing;
 pub mod http;
@@ -44,6 +48,9 @@ pub struct ServerConfig {
     pub tools: Vec<ScriptedTool>,
     /// Other MCP servers whose tools Weave scripts can call.
     pub upstreams: Vec<Arc<Upstream>>,
+    /// Optional fail-closed server policy from `--policy`. Enforced on
+    /// `weave_run` before any tool call, and used as the default for `weave_gate`.
+    pub policy: Option<Policy>,
 }
 
 impl ServerConfig {
@@ -69,9 +76,19 @@ impl ServerConfig {
         for item in upstream_list {
             upstreams.push(Upstream::connect(UpstreamConfig::parse(item)?)?);
         }
-        let config = Self { tools: parsed, upstreams };
+        let config = Self {
+            tools: parsed,
+            upstreams,
+            policy: None,
+        };
         config.validate_names()?;
         Ok(config)
+    }
+
+    /// Attach a server-side policy (typically loaded via [`weave::load_policy_file`]).
+    pub fn with_policy(mut self, policy: Policy) -> Self {
+        self.policy = Some(policy);
+        self
     }
 
     fn validate_names(&self) -> Result<(), String> {
@@ -213,8 +230,35 @@ fn tools_list(config: &ServerConfig) -> Json {
             "outputSchema": schema::plan_output_schema()
         }),
         json!({
+            "name": "weave_gate",
+            "description": "Evaluate a Weave script against a fail-closed pre-execution policy without running anything. Uses the server --policy by default; an optional inline policy is also evaluated and cannot weaken or bypass the server policy. Returns allowed, plan_hash, violations, and plan (plan.v1).",
+            "annotations": {"readOnlyHint": true},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "script": {"type": "string", "description": "Weave script source to gate"},
+                    "policy": {
+                        "type": "object",
+                        "description": "Optional inline policy object (deny_unknown_fields). Evaluated in addition to any server --policy."
+                    },
+                    "tools": {"type": "array", "items": tool_schema()}
+                },
+                "required": ["script"]
+            },
+            "outputSchema": {
+                "type": "object",
+                "required": ["allowed", "plan_hash", "violations", "plan"],
+                "properties": {
+                    "allowed": {"type": "boolean"},
+                    "plan_hash": {"type": "string"},
+                    "violations": {"type": "array", "items": {"type": "string"}},
+                    "plan": schema::plan_output_schema()
+                }
+            }
+        }),
+        json!({
             "name": "weave_run",
-            "description": "Run a Weave script. A final expression on its own line is printed automatically. Assign private results to variables to keep them out of stdout. Pure and read calls run in parallel; irreversible calls wait until the script is complete. Omit tools to use the server config (scripted tools and upstream MCP tools).",
+            "description": "Run a Weave script. A final expression on its own line is printed automatically. Assign private results to variables to keep them out of stdout. Pure and read calls run in parallel; irreversible calls wait until the script is complete. Omit tools to use the server config (scripted tools and upstream MCP tools). When the server was started with --policy, the script is statically gated first (and direct tools/call on upstream/scripted tools is gated the same way); a denial returns isError with structured violations and executes zero tool calls.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -413,18 +457,41 @@ fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) ->
             Err(message) => Ok(tool_err(&message)),
         };
     }
+    if name == "weave_gate" {
+        return match weave_gate_parts(&args, config) {
+            Ok((text, body)) => Ok(tool_ok_structured(&text, body)),
+            Err(message) => Ok(tool_err(&message)),
+        };
+    }
+    if name == "weave_run" {
+        return match weave_run_result(&args, config, control) {
+            Ok(RunOutcome::Ok(text)) => Ok(tool_ok(&text)),
+            Ok(RunOutcome::Denied { text, body }) => Ok(tool_err_structured(&text, body)),
+            Err(message) => Ok(tool_err(&message)),
+        };
+    }
     let text = match name {
         "weave_check" => weave_check(&args, config),
-        "weave_run" => weave_run(&args, config, control),
         "weave_replay" => weave_replay(&args, config),
         other => match config.tools.iter().find(|tool| tool.name == other) {
-            Some(tool) => call_configured(tool, &args),
+            Some(tool) => {
+                // Server --policy gates direct scripted tools/call the same as weave_run.
+                if let Err(denied) = enforce_direct_call_policy(config, &tool.name, tool.effect) {
+                    return Ok(denied);
+                }
+                call_configured(tool, &args)
+            }
             None => match config
                 .upstreams
                 .iter()
                 .find_map(|u| u.tools.iter().find(|t| t.name == other).map(|t| (u, t)))
             {
                 Some((upstream, tool)) => {
+                    // Fail closed: never forward a denied direct upstream call.
+                    if let Err(denied) = enforce_direct_call_policy(config, &tool.name, tool.effect)
+                    {
+                        return Ok(denied);
+                    }
                     // Same inputSchema checks scripts get, when check_args is on.
                     if let Some(params) = &tool.arg_check {
                         let kwargs = plain_json_object_kwargs(&args).map_err(|err| (-32602, err))?;
@@ -450,6 +517,26 @@ fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) ->
     }
 }
 
+/// Apply server `--policy` to a direct MCP `tools/call` before any invocation.
+fn enforce_direct_call_policy(
+    config: &ServerConfig,
+    tool_name: &str,
+    effect: Effect,
+) -> Result<(), Json> {
+    let Some(policy) = &config.policy else {
+        return Ok(());
+    };
+    match evaluate_direct_call(tool_name, effect, policy) {
+        Ok(gated) if gated.allowed => Ok(()),
+        Ok(gated) => {
+            let body = policy_result_json(&gated);
+            let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
+            Err(tool_err_structured(&text, body))
+        }
+        Err(err) => Err(tool_err(&err)),
+    }
+}
+
 fn tool_ok(text: &str) -> Json {
     json!({
         "content": [{"type": "text", "text": text}],
@@ -470,6 +557,19 @@ fn tool_err(text: &str) -> Json {
         "content": [{"type": "text", "text": text}],
         "isError": true
     })
+}
+
+fn tool_err_structured(text: &str, structured: Json) -> Json {
+    json!({
+        "content": [{"type": "text", "text": text}],
+        "structuredContent": structured,
+        "isError": true
+    })
+}
+
+enum RunOutcome {
+    Ok(String),
+    Denied { text: String, body: Json },
 }
 
 fn source_of(args: &Json) -> Result<&str, String> {
@@ -499,7 +599,60 @@ fn weave_plan_parts(args: &Json, config: &ServerConfig) -> Result<(String, Json)
     Ok((text, plan_json))
 }
 
+fn script_of(args: &Json) -> Result<&str, String> {
+    args.get("script")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "script must be a string".to_string())
+}
+
+/// Gate result as JSON text + structured body.
+fn weave_gate_parts(args: &Json, config: &ServerConfig) -> Result<(String, Json), String> {
+    let source = weave::echo_last_expression(script_of(args)?);
+    let inline = match args.get("policy") {
+        None => None,
+        Some(value) => Some(parse_policy_value(value)?),
+    };
+    let engine = engine_from_args(args, config)?;
+    let diagnostics = engine.check(&source);
+    if !diagnostics.is_empty() {
+        return Err(diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"));
+    }
+    let plan = engine.plan(&source).map_err(|err| err.to_string())?;
+    let result = gate_plan(&plan, config.policy.as_ref(), inline.as_ref())?;
+    let body = policy_result_json(&result);
+    let text = serde_json::to_string_pretty(&body).map_err(|err| err.to_string())?;
+    Ok((text, body))
+}
+
+/// Evaluate server policy and optional inline policy. Inline never weakens server.
+pub fn gate_plan(
+    plan: &weave::Plan,
+    server: Option<&Policy>,
+    inline: Option<&Policy>,
+) -> Result<GateResult, String> {
+    let mut policies: Vec<&Policy> = Vec::new();
+    if let Some(policy) = server {
+        policies.push(policy);
+    }
+    if let Some(policy) = inline {
+        policies.push(policy);
+    }
+    evaluate_policies(plan, &policies)
+}
+
+#[cfg(test)]
 fn weave_run(args: &Json, config: &ServerConfig, control: &RequestControl) -> Result<String, String> {
+    match weave_run_result(args, config, control)? {
+        RunOutcome::Ok(text) => Ok(text),
+        RunOutcome::Denied { text, .. } => Err(text),
+    }
+}
+
+fn weave_run_result(
+    args: &Json,
+    config: &ServerConfig,
+    control: &RequestControl,
+) -> Result<RunOutcome, String> {
     let source = weave::echo_last_expression(source_of(args)?);
     let engine = engine_from_args(args, config)?;
     // Preserve Engine::run full-source preflight before opening an executable
@@ -508,12 +661,27 @@ fn weave_run(args: &Json, config: &ServerConfig, control: &RequestControl) -> Re
     if !diagnostics.is_empty() {
         return Err(diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"));
     }
+    // Server-side --policy: fail closed before any tool call.
+    if let Some(policy) = &config.policy {
+        let plan = engine.plan(&source).map_err(|err| err.to_string())?;
+        let gated = gate_plan(&plan, Some(policy), None)?;
+        if !gated.allowed {
+            let body = policy_result_json(&gated);
+            let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
+            return Ok(RunOutcome::Denied { text, body });
+        }
+    }
     let mut session = engine.session();
     control.attach(session.cancel_source());
     session.push(&source).map_err(|err| err.to_string())?;
     let result = session.finish().map_err(|err| err.to_string())?;
-    Ok(if args.get("debug").and_then(Json::as_bool) == Some(true) { render_result(&result) }
-       else { json!({"stdout": result.stdout(), "status": "ok"}).to_string() })
+    Ok(RunOutcome::Ok(
+        if args.get("debug").and_then(Json::as_bool) == Some(true) {
+            render_result(&result)
+        } else {
+            json!({"stdout": result.stdout(), "status": "ok"}).to_string()
+        },
+    ))
 }
 
 fn weave_replay(args: &Json, config: &ServerConfig) -> Result<String, String> {
@@ -560,7 +728,11 @@ fn engine_from_args(args: &Json, config: &ServerConfig) -> Result<Engine, String
     if let Some(tools) = args.get("tools") {
         let tools = tools.as_array().ok_or("tools must be a list")?;
         let parsed = tools.iter().map(parse_scripted).collect::<Result<Vec<_>, _>>()?;
-        let request_config = ServerConfig { tools: parsed, upstreams: config.upstreams.clone() };
+        let request_config = ServerConfig {
+            tools: parsed,
+            upstreams: config.upstreams.clone(),
+            policy: config.policy.clone(),
+        };
         request_config.validate_names()?;
         for tool in &request_config.tools {
             register_parsed(&mut engine, tool)?;
@@ -891,7 +1063,10 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["weave_check", "weave_plan", "weave_run", "weave_replay"]);
+        assert_eq!(
+            names,
+            ["weave_check", "weave_plan", "weave_gate", "weave_run", "weave_replay"]
+        );
 
         let ran = handle_message(&json!({
             "jsonrpc": "2.0",
@@ -1038,7 +1213,14 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            ["weave_check", "weave_plan", "weave_run", "weave_replay", "weather"]
+            [
+                "weave_check",
+                "weave_plan",
+                "weave_gate",
+                "weave_run",
+                "weave_replay",
+                "weather"
+            ]
         );
         let called = handle_with(
             &json!({

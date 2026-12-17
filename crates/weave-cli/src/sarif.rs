@@ -7,13 +7,10 @@ use serde_json::{json, Value};
 use weave::Diagnostic;
 
 pub const RULE_CHECK_DIAGNOSTIC: &str = "weave/check/diagnostic";
-pub const RULE_GATE_FORBID_WRITES: &str = "weave/gate/forbid-writes";
-pub const RULE_GATE_DENY_EFFECT: &str = "weave/gate/deny-effect";
-pub const RULE_GATE_DENY_TOOL: &str = "weave/gate/deny-tool";
-pub const RULE_GATE_ALLOW_TOOLS: &str = "weave/gate/allow-tools";
-pub const RULE_GATE_MAX_CALLS: &str = "weave/gate/max-calls";
-pub const RULE_GATE_MAX_FAN_OUT: &str = "weave/gate/max-fan-out";
-pub const RULE_GATE_MAX_STAGES: &str = "weave/gate/max-stages";
+pub use weave::{
+    RULE_GATE_ALLOW_TOOLS, RULE_GATE_DENY_EFFECT, RULE_GATE_DENY_TOOL, RULE_GATE_FORBID_WRITES,
+    RULE_GATE_MAX_CALLS, RULE_GATE_MAX_FAN_OUT, RULE_GATE_MAX_STAGES,
+};
 
 const ALL_RULES: &[(&str, &str)] = &[
     (RULE_CHECK_DIAGNOSTIC, "Static Weave script diagnostic"),

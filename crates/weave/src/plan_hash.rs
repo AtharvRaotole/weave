@@ -1,7 +1,8 @@
 //! Canonical `plan_hash` matching `python/weave/governance.py`.
 
 use sha2::{Digest, Sha256};
-use weave::Plan;
+
+use crate::Plan;
 
 /// SHA-256 hex digest over the normalized static plan payload used by
 /// Python `plan_hash` / approval receipts.

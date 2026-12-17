@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+- `weave-mcp` server-side `--policy PATH` (stdio and `--http`): fail-closed at
+  startup on missing/unreadable/malformed/unknown-key/invalid `deny_effects`
+  policy files; `weave_run` **and** direct upstream/scripted `tools/call`
+  forwarding gate before any invocation (`Policy::evaluate_direct_call` /
+  one-call plan) and return `isError` + structured
+  `{ allowed, plan_hash, violations, plan }` with zero upstream invocations on
+  deny. New `weave_gate` MCP tool accepts `{ script, policy? }` and evaluates
+  server + optional inline policy (inline cannot weaken `--policy`; neither
+  present → empty policy). Shared Rust evaluator/`plan_hash` lives in
+  `weave::governance` (used by `weave-cli` and `weave-mcp`). Docs:
+  [mcp-http](docs/mcp-http.md); CLI action example SHA pinned to
+  `7e47b5f3597c1ff9facd055eb27cf7503698f549`.
+
 - `weave-cli` `check` / `gate` emit [SARIF 2.1.0](docs/cli.md#output-formats-check--gate)
   via `--format sarif` (and optional `--sarif-out PATH`). `--json` remains shorthand
   for `--format json`; conflicting or unknown formats exit 1. Policy denials keep

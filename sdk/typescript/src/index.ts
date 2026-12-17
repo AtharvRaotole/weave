@@ -50,6 +50,8 @@ export {
   type WeaveClientOptions,
   type ScriptedToolInput,
   type WeaveScriptArgs,
+  type WeaveGateArgs,
+  type WeaveGateResult,
   type WeaveReplayArgs,
   type McpTool,
   type InitializeResult,

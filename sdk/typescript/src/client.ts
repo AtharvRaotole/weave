@@ -18,6 +18,8 @@ import {
   type McpTool,
   type ToolCallResult,
   type WeaveClientOptions,
+  type WeaveGateArgs,
+  type WeaveGateResult,
   type WeaveReplayArgs,
   type WeaveRunResult,
   type WeaveScriptArgs,
@@ -30,7 +32,8 @@ const DEFAULT_CLIENT_INFO = { name: "@weave-lang/sdk", version: "0.0.0" } as con
  * Typed MCP Streamable HTTP client for `weave-mcp --http`.
  *
  * Speaks MCP 2025-06-18 over `POST/DELETE /mcp`, manages `Mcp-Session-Id`,
- * and exposes `weave_check` / `weave_plan` / `weave_run` / `weave_replay`.
+ * and exposes `weave_check` / `weave_plan` / `weave_gate` / `weave_run` /
+ * `weave_replay`.
  */
 export class WeaveClient {
   readonly url: string;
@@ -170,6 +173,21 @@ export class WeaveClient {
     const result = await this.callTool("weave_run", scriptArgs(args));
     if (result.isError) throw new WeaveToolError("weave_run", result.text, { secrets: this.secrets() });
     return parseRunResult(result.text);
+  }
+
+  /**
+   * Call `weave_gate` and return `{ allowed, plan_hash, violations, plan }`.
+   * Does not throw when `allowed` is false — inspect the result. Throws
+   * {@link WeaveToolError} only when the tool itself errors (e.g. invalid
+   * inline policy or check failure).
+   */
+  async gate(args: WeaveGateArgs): Promise<WeaveGateResult> {
+    const payload: Record<string, unknown> = { script: args.script };
+    if (args.policy !== undefined) payload["policy"] = args.policy;
+    if (args.tools !== undefined) payload["tools"] = args.tools;
+    const result = await this.callTool("weave_gate", payload);
+    if (result.isError) throw new WeaveToolError("weave_gate", result.text, { secrets: this.secrets() });
+    return parseGateResult(result);
   }
 
   /** Call `weave_replay` with a recorded trace. */
@@ -529,6 +547,35 @@ function parseRunResult(text: string): WeaveRunResult {
   } catch {
     return { stdout: trimmed, status: "ok", raw: trimmed };
   }
+}
+
+function parseGateResult(result: ToolCallResult): WeaveGateResult {
+  const raw =
+    result.structuredContent !== undefined
+      ? result.structuredContent
+      : (() => {
+          try {
+            return JSON.parse(result.text.trim()) as unknown;
+          } catch (err) {
+            throw new WeaveProtocolError(
+              `Failed to parse weave_gate result: ${err instanceof Error ? err.message : String(err)}`,
+              { cause: err },
+            );
+          }
+        })();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new WeaveProtocolError("weave_gate result must be an object");
+  }
+  const obj = raw as Record<string, unknown>;
+  const violations = Array.isArray(obj["violations"])
+    ? obj["violations"].map((v) => String(v))
+    : [];
+  return {
+    allowed: obj["allowed"] === true,
+    plan_hash: typeof obj["plan_hash"] === "string" ? obj["plan_hash"] : "",
+    violations,
+    plan: obj["plan"],
+  };
 }
 
 function isAbortError(err: unknown): boolean {

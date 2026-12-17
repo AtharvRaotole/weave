@@ -109,6 +109,7 @@ enum Mode {
 fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
     let mut args = std::env::args().skip(1);
     let mut path = None;
+    let mut policy_path = None;
     let mut http_bind = None::<String>;
     let mut bearer_token = std::env::var("WEAVE_MCP_TOKEN").ok().filter(|s| !s.is_empty());
     let mut max_body_bytes = weave_mcp::http::DEFAULT_MAX_BODY_BYTES;
@@ -118,6 +119,9 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
         match arg.as_str() {
             "--config" => {
                 path = Some(args.next().ok_or("--config needs a path")?);
+            }
+            "--policy" => {
+                policy_path = Some(args.next().ok_or("--policy needs a path")?);
             }
             "--http" => {
                 http_bind = Some(args.next().ok_or("--http needs a bind address like 127.0.0.1:8080")?);
@@ -148,10 +152,16 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
-    let config = match path {
+    let mut config = match path {
         Some(path) => weave_mcp::ServerConfig::load(std::path::Path::new(&path))?,
         None => weave_mcp::ServerConfig::default(),
     };
+    // Fail closed at startup: missing / unreadable / malformed / unknown keys /
+    // invalid deny_effects must exit non-zero before serving anything.
+    if let Some(policy_path) = policy_path {
+        let policy = weave::load_policy_file(std::path::Path::new(&policy_path))?;
+        config = config.with_policy(policy);
+    }
     let mode = match http_bind {
         None => Mode::Stdio,
         Some(bind) => {
@@ -173,11 +183,14 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
 
 fn print_help() {
     println!(
-        "weave-mcp [--config tools.json] [--http BIND] [--bearer-token TOKEN]\n\
-         \x20         [--max-body-bytes N] [--allowed-origin ORIGIN]...\n\
+        "weave-mcp [--config tools.json] [--policy POLICY.json] [--http BIND]\n\
+         \x20         [--bearer-token TOKEN] [--max-body-bytes N]\n\
+         \x20         [--allowed-origin ORIGIN]...\n\
          \x20         [--allow-unauthenticated-non-loopback] [--version]\n\
          \n\
          Default transport: stdio MCP.\n\
+         --policy PATH Fail-closed server policy for weave_run / weave_gate.\n\
+                       Missing, unreadable, or invalid policy exits non-zero.\n\
          --http BIND   Serve MCP Streamable HTTP on BIND (e.g. 127.0.0.1:8080).\n\
                        Endpoints: POST/DELETE /mcp, GET /healthz; GET /mcp -> 405.\n\
          Auth:         --bearer-token or WEAVE_MCP_TOKEN. Non-loopback binds\n\

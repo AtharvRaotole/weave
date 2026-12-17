@@ -57,6 +57,23 @@ export interface WeaveScriptArgs {
   debug?: boolean;
 }
 
+/** Arguments for MCP `weave_gate` (server and/or inline policy). */
+export interface WeaveGateArgs {
+  /** Weave script source (`script` field on the wire). */
+  script: string;
+  /** Optional inline policy object; cannot weaken a server `--policy`. */
+  policy?: Record<string, unknown>;
+  tools?: ScriptedToolInput[];
+}
+
+/** Structured result from MCP `weave_gate` / denied `weave_run`. */
+export interface WeaveGateResult {
+  allowed: boolean;
+  plan_hash: string;
+  violations: string[];
+  plan: unknown;
+}
+
 export interface WeaveReplayArgs {
   source: string;
   trace: Record<string, unknown> | string;
