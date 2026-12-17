@@ -14,8 +14,9 @@ import sqlite3
 import threading
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Literal, Mapping, Protocol, runtime_checkable
 
@@ -647,8 +648,25 @@ class ApprovalReceipt:
             body["expires_at"] = self.expires_at
         return canonical_json(body)
 
-    def verify(self, expected_plan_hash: str, secret: bytes | str | None = None) -> bool:
-        return verify_receipt(self, expected_plan_hash, secret)
+    def verify(
+        self,
+        expected_plan_hash: str,
+        secret: bytes | str | None = None,
+        *,
+        expected_policy_id: str | None = None,
+        plan_write_tools: Sequence[str] | set[str] | None = None,
+        max_ttl_secs: int | None = None,
+        now: str | None = None,
+    ) -> bool:
+        return verify_receipt(
+            self,
+            expected_plan_hash,
+            secret,
+            expected_policy_id=expected_policy_id,
+            plan_write_tools=plan_write_tools,
+            max_ttl_secs=max_ttl_secs,
+            now=now,
+        )
 
 
 def issue_receipt(
@@ -701,28 +719,93 @@ def _parse_receipt_mapping(receipt: Mapping[str, Any]) -> ApprovalReceipt:
     )
 
 
+def _parse_aware_datetime(value: str) -> datetime | None:
+    """Parse RFC 3339 / ISO-8601 with ``Z`` or numeric offset; fail closed."""
+    if type(value) is not str or not value.strip():
+        return None
+    try:
+        stamp = value.strip().replace("Z", "+00:00")
+        parsed = datetime.fromisoformat(stamp)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+    except ValueError:
+        return None
+
+
 def _receipt_not_expired(expires_at: str | None, *, now: str | None = None) -> bool:
     """True when ``expires_at`` is missing or strictly after ``now`` (UTC)."""
     if expires_at is None:
         return True
-    if type(expires_at) is not str or not expires_at.strip():
+    exp = _parse_aware_datetime(expires_at)
+    if exp is None:
         return False
+    if now is not None:
+        current = _parse_aware_datetime(now)
+        if current is None:
+            return False
+    else:
+        current = datetime.now(timezone.utc)
+    return exp > current
+
+
+def _check_expected_policy_id(
+    receipt: ApprovalReceipt, expected_policy_id: str | None
+) -> bool:
+    """Fail closed on empty/whitespace ``expected_policy_id``; else exact match."""
+    if expected_policy_id is None:
+        return True
+    if type(expected_policy_id) is not str or not expected_policy_id.strip():
+        return False
+    return receipt.policy_id == expected_policy_id
+
+
+def _check_plan_write_tools(
+    receipt: ApprovalReceipt,
+    plan_write_tools: Sequence[str] | set[str] | None,
+) -> bool:
+    """When ``allowed_writes`` is non-empty, every plan write tool must be listed."""
+    if plan_write_tools is None:
+        return True
+    # Empty allowed_writes preserves backward compatibility (no extra restriction).
+    if not receipt.allowed_writes:
+        return True
+    allowed = set(receipt.allowed_writes)
     try:
-        # Accept trailing Z (issued receipts) and +00:00.
-        stamp = expires_at.strip().replace("Z", "+00:00")
-        exp = datetime.fromisoformat(stamp)
-        if exp.tzinfo is None:
-            exp = exp.replace(tzinfo=timezone.utc)
-        current = (
-            datetime.fromisoformat((now or _utc_now_iso()).replace("Z", "+00:00"))
-            if now is not None
-            else datetime.now(timezone.utc)
-        )
-        if current.tzinfo is None:
-            current = current.replace(tzinfo=timezone.utc)
-        return exp > current
-    except ValueError:
+        tools = list(plan_write_tools)
+    except TypeError:
         return False
+    for tool in tools:
+        if type(tool) is not str or tool not in allowed:
+            return False
+    return True
+
+
+def _check_max_ttl_secs(
+    receipt: ApprovalReceipt,
+    max_ttl_secs: int | None,
+    *,
+    now: str | None = None,
+) -> bool:
+    """Require ``expires_at`` within ``now + max_ttl_secs`` (Rust ``check_receipt_max_ttl``)."""
+    if max_ttl_secs is None:
+        return True
+    # ``bool`` is a subclass of ``int`` — reject True/False fail-closed.
+    if type(max_ttl_secs) is not int or max_ttl_secs < 1:
+        return False
+    if receipt.expires_at is None:
+        return False
+    exp = _parse_aware_datetime(receipt.expires_at)
+    if exp is None:
+        return False
+    if now is not None:
+        current = _parse_aware_datetime(now)
+        if current is None:
+            return False
+    else:
+        current = datetime.now(timezone.utc)
+    max_allowed = current + timedelta(seconds=max_ttl_secs)
+    return exp <= max_allowed
 
 
 def verify_receipt(
@@ -730,9 +813,21 @@ def verify_receipt(
     expected_plan_hash: str,
     secret: bytes | str | None = None,
     *,
+    expected_policy_id: str | None = None,
+    plan_write_tools: Sequence[str] | set[str] | None = None,
+    max_ttl_secs: int | None = None,
     now: str | None = None,
 ) -> bool:
-    """True only when the receipt matches the live plan hash (and HMAC, if used)."""
+    """True only when the receipt matches the live plan hash (and HMAC, if used).
+
+    Optional keyword checks match Rust gate/receipt helpers:
+
+    - ``expected_policy_id``: exact ``policy_id`` match (empty/whitespace rejects)
+    - ``plan_write_tools``: when ``allowed_writes`` is non-empty, every listed
+      write tool must appear in ``allowed_writes``
+    - ``max_ttl_secs``: positive ``int >= 1``; require ``expires_at`` and
+      ``expires_at <= now + max_ttl_secs`` (``bool`` / ``<= 0`` reject)
+    """
     if isinstance(receipt, Mapping):
         receipt = _parse_receipt_mapping(receipt)
     if not hmac.compare_digest(str(receipt.plan_hash), str(expected_plan_hash)):
@@ -741,11 +836,21 @@ def verify_receipt(
         return False
     key = _secret_bytes(secret)
     if key is None and receipt.signature is None:
-        return True
-    if key is None or receipt.signature is None:
+        hmac_ok = True
+    elif key is None or receipt.signature is None:
         return False
-    expected = hmac.new(key, receipt.signing_payload(), hashlib.sha256).hexdigest()
-    return hmac.compare_digest(str(receipt.signature), expected)
+    else:
+        expected = hmac.new(key, receipt.signing_payload(), hashlib.sha256).hexdigest()
+        hmac_ok = hmac.compare_digest(str(receipt.signature), expected)
+    if not hmac_ok:
+        return False
+    if not _check_expected_policy_id(receipt, expected_policy_id):
+        return False
+    if not _check_plan_write_tools(receipt, plan_write_tools):
+        return False
+    if not _check_max_ttl_secs(receipt, max_ttl_secs, now=now):
+        return False
+    return True
 
 
 # ---- write ledger ----------------------------------------------------------

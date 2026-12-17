@@ -35,6 +35,23 @@ export interface VerifyApprovalReceiptOptions {
   secret: string | Uint8Array;
   /** Override wall clock (RFC 3339) for expiry tests. */
   now?: string;
+  /**
+   * When provided (non-empty; empty/whitespace fail closed), require
+   * `receipt.policy_id === expectedPolicyId` (exact match).
+   */
+  expectedPolicyId?: string;
+  /**
+   * When `receipt.allowed_writes.length > 0` and this is provided, every tool
+   * name must appear in `allowed_writes`. Empty `allowed_writes` is a no-op
+   * (backward compatible).
+   */
+  planWriteTools?: readonly string[];
+  /**
+   * Positive finite integer `>= 1`. Require `expires_at` and
+   * `expiresAtEpochSecs <= nowEpochSecs + maxTtlSecs`. Rejects `<= 0`,
+   * `NaN`, `Infinity`, and non-integers fail closed.
+   */
+  maxTtlSecs?: number;
 }
 
 const KNOWN_FIELDS = new Set([
@@ -188,6 +205,58 @@ export function verifyApprovalReceipt(
   if (parsed.expires_at != null) {
     const now = options.now ?? nowUtcRfc3339();
     if (!timestampStillValid(parsed.expires_at, now)) {
+      return false;
+    }
+  }
+
+  if (options.expectedPolicyId !== undefined) {
+    if (
+      typeof options.expectedPolicyId !== "string" ||
+      options.expectedPolicyId.trim() === ""
+    ) {
+      return false;
+    }
+    if (parsed.policy_id !== options.expectedPolicyId) {
+      return false;
+    }
+  }
+
+  if (options.planWriteTools !== undefined) {
+    const allowed = parsed.allowed_writes ?? [];
+    // Empty allowed_writes preserves backward compatibility (no extra restriction).
+    if (allowed.length > 0) {
+      if (!Array.isArray(options.planWriteTools)) {
+        return false;
+      }
+      const allowedSet = new Set(allowed);
+      for (const tool of options.planWriteTools) {
+        if (typeof tool !== "string" || !allowedSet.has(tool)) {
+          return false;
+        }
+      }
+    }
+  }
+
+  if (options.maxTtlSecs !== undefined) {
+    const maxTtl = options.maxTtlSecs;
+    if (
+      typeof maxTtl !== "number" ||
+      !Number.isFinite(maxTtl) ||
+      !Number.isInteger(maxTtl) ||
+      maxTtl < 1
+    ) {
+      return false;
+    }
+    if (parsed.expires_at == null) {
+      return false;
+    }
+    const now = options.now ?? nowUtcRfc3339();
+    const expiresAtEpochSecs = parseRfc3339Secs(parsed.expires_at);
+    const nowEpochSecs = parseRfc3339Secs(now);
+    if (expiresAtEpochSecs === null || nowEpochSecs === null) {
+      return false;
+    }
+    if (expiresAtEpochSecs > nowEpochSecs + maxTtl) {
       return false;
     }
   }

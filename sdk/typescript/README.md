@@ -148,7 +148,14 @@ const receipt = mintApprovalReceipt({
   secret,
 });
 
-verifyApprovalReceipt(receipt, { expectedPlanHash: planHashFromGate, secret }); // true
+verifyApprovalReceipt(receipt, {
+  expectedPlanHash: planHashFromGate,
+  secret,
+  // Optional parity checks (match Rust gate helpers / Python ApprovalReceipt.verify):
+  expectedPolicyId: "payments-v1", // empty/whitespace fail closed
+  planWriteTools: ["close"], // enforced only when allowed_writes is non-empty
+  maxTtlSecs: 3600, // require expires_at within now+SECS; rejects <=0 / NaN / floats
+}); // true
 
 const client = new WeaveClient({ url: "http://127.0.0.1:8787/mcp" });
 const gated = await client.gate({
@@ -162,9 +169,9 @@ await client.run({ source, tools: toolsArg, approvalReceipt: receipt });
 ```
 
 Verification is fail-closed (empty secret, uppercase/non-hex signature, wrong
-`plan_hash`, expired `expires_at`, unknown fields). `expires_at` accepts RFC 3339
-`Z` and numeric offsets (`+05:30`); invalid offsets reject. Errors never echo
-`signature` or the secret.
+`plan_hash`, expired `expires_at`, unknown fields, empty `expectedPolicyId`,
+invalid `maxTtlSecs`). `expires_at` accepts RFC 3339 `Z` and numeric offsets
+(`+05:30`); invalid offsets reject. Errors never echo `signature` or the secret.
 
 ### Errors
 

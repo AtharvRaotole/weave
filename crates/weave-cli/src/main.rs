@@ -1,8 +1,9 @@
-//! `weave check|plan|gate|run|replay|trace|diff` for scripts whose tools are
-//! echo or const. Host functions with real bodies are registered from Python.
+//! `weave check|plan|gate|run|replay|trace|diff|audit` for scripts whose tools
+//! are echo or const. Host functions with real bodies are registered from Python.
 //! This binary is a standalone Rust pre-execution governance CLI (no Python
 //! or Node runtime required).
 
+mod audit;
 mod diff;
 mod gate;
 mod sarif;
@@ -11,6 +12,7 @@ mod tools;
 
 use std::env;
 use std::fs;
+use std::path::Path;
 use std::process::ExitCode;
 
 use tools::{engine_from, load_tools_file, merge_tools, parse_tool, ToolFlag};
@@ -82,6 +84,7 @@ fn run(args: impl Iterator<Item = String>) -> Outcome {
         "plan" => cmd_plan(rest).into(),
         "gate" => cmd_gate(rest),
         "diff" => cmd_diff(rest),
+        "audit" => cmd_audit(rest),
         other => Outcome::Err(format!("unknown command `{other}`\n{HELP}")),
     }
 }
@@ -98,6 +101,8 @@ weave run FILE [--tools-file PATH] [--tool name=...,effect=read,behavior=echo] [
 weave replay FILE --trace PATH [--tools-file PATH] [--tool ...]
 weave trace PATH
 weave diff TRACE_A TRACE_B [--json]
+weave audit LOG_PATH [--format text|json] [--filter-decision allowed|denied|error]
+            [--fail-on-denied]
 
 FILE may be `-` to read the Weave script from stdin (max 4 MiB).
 --tools-file is a JSON array or { \"tools\": [...] } with name, effect, and
@@ -115,9 +120,14 @@ naming a non-empty environment variable. Receipt signatures are never echoed
 in text, JSON, or SARIF output. --receipt-max-ttl-secs SECS (positive u64)
 rejects receipts that omit expires_at or expire farther than now+SECS; requires
 --approval-receipt.
+weave audit validates a weave-mcp JSONL --audit-log (regular files only; max
+1 MiB per line). Malformed lines fail closed with the 1-based line number and
+never echo raw contents. --fail-on-denied exits 2 when the matching set has
+any denied event.
 
-Exit codes: 0 success / identical / policy allowed; 2 policy denied or traces
-diverged; 1 usage, IO, parse, or check error.
+Exit codes: 0 success / identical / policy allowed / audit clean; 2 policy
+denied, traces diverged, or audit --fail-on-denied; 1 usage, IO, parse, or
+check error.
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -621,6 +631,91 @@ fn cmd_diff(args: &[String]) -> Outcome {
         Outcome::Ok(text)
     } else {
         Outcome::Denied(text)
+    }
+}
+
+fn cmd_audit(args: &[String]) -> Outcome {
+    let mut path: Option<String> = None;
+    let mut format = audit::AuditFormat::Text;
+    let mut saw_format = false;
+    let mut filter: Option<audit::DecisionFilter> = None;
+    let mut fail_on_denied = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--format" => {
+                let value = match args.get(i + 1) {
+                    Some(v) => v,
+                    None => return Outcome::Err("--format needs a value".into()),
+                };
+                let parsed = match audit::parse_audit_format(value) {
+                    Ok(f) => f,
+                    Err(err) => return Outcome::Err(err),
+                };
+                if saw_format && parsed != format {
+                    return Outcome::Err("conflicting --format values".into());
+                }
+                format = parsed;
+                saw_format = true;
+                i += 2;
+            }
+            "--filter-decision" => {
+                let value = match args.get(i + 1) {
+                    Some(v) => v,
+                    None => return Outcome::Err("--filter-decision needs a value".into()),
+                };
+                let parsed = match audit::DecisionFilter::parse(value) {
+                    Ok(f) => f,
+                    Err(err) => return Outcome::Err(err),
+                };
+                if filter.is_some() && filter != Some(parsed) {
+                    return Outcome::Err("conflicting --filter-decision values".into());
+                }
+                filter = Some(parsed);
+                i += 2;
+            }
+            "--fail-on-denied" => {
+                fail_on_denied = true;
+                i += 1;
+            }
+            "--json" => {
+                // Shorthand for --format json (same convention as check/gate).
+                if saw_format && format != audit::AuditFormat::Json {
+                    return Outcome::Err("conflicting --json and --format".into());
+                }
+                format = audit::AuditFormat::Json;
+                saw_format = true;
+                i += 1;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Outcome::Err(format!("unknown flag `{other}`"));
+            }
+            other if path.is_none() => {
+                path = Some(other.to_string());
+                i += 1;
+            }
+            other => return Outcome::Err(format!("unexpected argument `{other}`")),
+        }
+    }
+    let Some(path) = path else {
+        return Outcome::Err("audit needs a LOG_PATH".into());
+    };
+
+    let summary = match audit::summarize_audit_log(Path::new(&path), filter) {
+        Ok(s) => s,
+        Err(err) => return Outcome::Err(err),
+    };
+    let text = match format {
+        audit::AuditFormat::Text => audit::render_text(&summary),
+        audit::AuditFormat::Json => match audit::render_json(&summary) {
+            Ok(t) => t,
+            Err(err) => return Outcome::Err(err),
+        },
+    };
+    if fail_on_denied && summary.has_denied {
+        Outcome::Denied(text)
+    } else {
+        Outcome::Ok(text)
     }
 }
 

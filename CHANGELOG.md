@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+- Cross-language receipt verification parity + `weave audit` CLI (no new
+  runtime deps — `Cargo.toml` / `Cargo.lock` and TypeScript `dependencies`
+  unchanged):
+  - Python `ApprovalReceipt.verify` / `verify_receipt` accept optional
+    `expected_policy_id`, `plan_write_tools`, and `max_ttl_secs` (fail closed on
+    empty/whitespace policy id, `bool`/`<=0` TTL, missing/`expires_at` beyond
+    `now+TTL`; empty `allowed_writes` stays backward compatible).
+  - TypeScript `VerifyApprovalReceiptOptions` adds `expectedPolicyId`,
+    `planWriteTools`, and `maxTtlSecs` with the same semantics (rejects
+    non-finite / non-integer TTL).
+  - New `weave audit LOG_PATH` in `weave-cli`: validates weave-mcp JSONL audit
+    schema (`ts` / `transport` / `event` / `decision` / `duration_ms` +
+    optionals), rejects directories/FIFOs/devices and >1 MiB lines without hanging
+    or echoing raw contents, supports `--format text|json`,
+    `--filter-decision`, and `--fail-on-denied` (exit 2).
+  - Docs: [cli.md](docs/cli.md) / `cli.html`,
+    [sdk/typescript/README.md](sdk/typescript/README.md).
+
 - Ops probe + polish for `weave-mcp` (no new crate deps):
   - Built-in `weave-mcp --probe <URL>` (optional `--auth-token-env VAR`) for
     Kubernetes exec liveness/readiness without `curl`/`wget` and without

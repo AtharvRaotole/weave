@@ -416,4 +416,184 @@ describe("ApprovalReceipt canonical / mint / verify", () => {
       false,
     );
   });
+
+  it("enforces expectedPolicyId (exact match; empty/whitespace fail closed)", () => {
+    const minted = mintApprovalReceipt({
+      planHash: GOLDEN_PLAN_HASH,
+      approvedAt: "2024-01-15T12:00:00Z",
+      approver: "alice",
+      policyId: "payments-v1",
+      allowedWrites: ["send_email"],
+      secret: GOLDEN_SECRET,
+    });
+    const base = { expectedPlanHash: GOLDEN_PLAN_HASH, secret: GOLDEN_SECRET };
+
+    assert.equal(
+      verifyApprovalReceipt(minted, { ...base, expectedPolicyId: "payments-v1" }),
+      true,
+    );
+    assert.equal(
+      verifyApprovalReceipt(minted, { ...base, expectedPolicyId: "other" }),
+      false,
+    );
+    assert.equal(
+      verifyApprovalReceipt(minted, { ...base, expectedPolicyId: "" }),
+      false,
+    );
+    assert.equal(
+      verifyApprovalReceipt(minted, { ...base, expectedPolicyId: "   " }),
+      false,
+    );
+    assert.equal(
+      verifyApprovalReceipt(minted, { ...base, expectedPolicyId: "\t" }),
+      false,
+    );
+    // Omitting the option preserves backward compatibility.
+    assert.equal(verifyApprovalReceipt(minted, base), true);
+
+    const bare = mintApprovalReceipt({
+      planHash: GOLDEN_PLAN_HASH,
+      approvedAt: "2024-01-15T12:00:00Z",
+      secret: GOLDEN_SECRET,
+    });
+    assert.equal(
+      verifyApprovalReceipt(bare, { ...base, expectedPolicyId: "payments-v1" }),
+      false,
+    );
+  });
+
+  it("enforces planWriteTools against non-empty allowed_writes", () => {
+    const minted = mintApprovalReceipt({
+      planHash: GOLDEN_PLAN_HASH,
+      approvedAt: "2024-01-15T12:00:00Z",
+      approver: "alice",
+      policyId: "payments-v1",
+      allowedWrites: ["send_email"],
+      secret: GOLDEN_SECRET,
+    });
+    const base = { expectedPlanHash: GOLDEN_PLAN_HASH, secret: GOLDEN_SECRET };
+
+    assert.equal(
+      verifyApprovalReceipt(minted, { ...base, planWriteTools: ["send_email"] }),
+      true,
+    );
+    assert.equal(
+      verifyApprovalReceipt(minted, {
+        ...base,
+        planWriteTools: ["send_email", "refund"],
+      }),
+      false,
+    );
+    assert.equal(
+      verifyApprovalReceipt(minted, { ...base, planWriteTools: ["refund"] }),
+      false,
+    );
+
+    // Empty allowed_writes: planWriteTools is a no-op.
+    const emptyWrites = mintApprovalReceipt({
+      planHash: GOLDEN_PLAN_HASH,
+      approvedAt: "2024-01-15T12:00:00Z",
+      allowedWrites: [],
+      secret: GOLDEN_SECRET,
+    });
+    assert.equal(
+      verifyApprovalReceipt(emptyWrites, {
+        ...base,
+        planWriteTools: ["send_email", "refund"],
+      }),
+      true,
+    );
+  });
+
+  it("enforces maxTtlSecs (positive int; bool/float/NaN/0 reject; offset OK)", () => {
+    const now = "2024-01-15T12:00:00Z";
+    const base = {
+      expectedPlanHash: GOLDEN_PLAN_HASH,
+      secret: GOLDEN_SECRET,
+      now,
+    };
+
+    const noExp = mintApprovalReceipt({
+      planHash: GOLDEN_PLAN_HASH,
+      approvedAt: "2024-01-15T12:00:00Z",
+      secret: GOLDEN_SECRET,
+    });
+    assert.equal(verifyApprovalReceipt(noExp, { ...base, maxTtlSecs: 3600 }), false);
+
+    const tooLong = mintApprovalReceipt({
+      planHash: GOLDEN_PLAN_HASH,
+      approvedAt: "2024-01-15T12:00:00Z",
+      secret: GOLDEN_SECRET,
+      expiresAt: "2024-01-15T14:00:00Z",
+    });
+    assert.equal(verifyApprovalReceipt(tooLong, { ...base, maxTtlSecs: 3600 }), false);
+
+    const within = mintApprovalReceipt({
+      planHash: GOLDEN_PLAN_HASH,
+      approvedAt: "2024-01-15T12:00:00Z",
+      secret: GOLDEN_SECRET,
+      expiresAt: "2024-01-15T12:30:00Z",
+    });
+    assert.equal(verifyApprovalReceipt(within, { ...base, maxTtlSecs: 3600 }), true);
+
+    // Non-UTC +05:30 offset: 18:00+05:30 == 12:30Z.
+    const offset = mintApprovalReceipt({
+      planHash: GOLDEN_PLAN_HASH,
+      approvedAt: "2024-01-15T12:00:00Z",
+      secret: GOLDEN_SECRET,
+      expiresAt: "2024-01-15T18:00:00+05:30",
+    });
+    assert.equal(verifyApprovalReceipt(offset, { ...base, maxTtlSecs: 3600 }), true);
+
+    // Invalid maxTtlSecs values fail closed.
+    for (const bad of [0, -1, 1.5, NaN, Infinity, -Infinity, Number.POSITIVE_INFINITY]) {
+      assert.equal(
+        verifyApprovalReceipt(within, { ...base, maxTtlSecs: bad }),
+        false,
+        `maxTtlSecs=${bad}`,
+      );
+    }
+    // Omitting maxTtlSecs preserves backward compatibility.
+    assert.equal(verifyApprovalReceipt(noExp, base), true);
+  });
+
+  it("parity options never leak secret or signature into thrown errors", () => {
+    const plantedSecret = "PLANTED-VERIFY-SECRET-do-not-leak";
+    const plantedSig =
+      "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+    // verifyApprovalReceipt returns boolean (never throws with contents), but
+    // parse failures on garbage input must still stay quiet if callers wrap it.
+    const ok = verifyApprovalReceipt(
+      {
+        plan_hash: GOLDEN_PLAN_HASH,
+        approved_at: "2024-01-15T12:00:00Z",
+        signature: plantedSig,
+        policy_id: "payments-v1",
+        allowed_writes: ["send_email"],
+      },
+      {
+        expectedPlanHash: GOLDEN_PLAN_HASH,
+        secret: plantedSecret,
+        expectedPolicyId: "other",
+        planWriteTools: ["refund"],
+        maxTtlSecs: 0,
+      },
+    );
+    assert.equal(ok, false);
+    // Mint path still never echoes secrets on empty-secret errors.
+    assert.throws(
+      () =>
+        mintApprovalReceipt({
+          planHash: GOLDEN_PLAN_HASH,
+          approvedAt: "2024-01-15T12:00:00Z",
+          secret: "",
+        }),
+      (err: unknown) => {
+        assert.ok(err instanceof ApprovalReceiptError);
+        assertNoLeak(err, plantedSecret);
+        assertNoLeak(err, plantedSig);
+        return true;
+      },
+    );
+  });
 });

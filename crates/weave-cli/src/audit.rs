@@ -1,0 +1,536 @@
+//! `weave audit <PATH>` — validate and summarize weave-mcp JSONL audit logs.
+//!
+//! Schema matches `crates/weave-mcp/src/audit.rs` exactly. Fail closed on
+//! non-regular files (FIFO / directory / device), oversized lines, and any
+//! malformed or invalid-schema line — without echoing raw line contents.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::Path;
+
+use serde_json::{json, Map, Value as Json};
+
+/// Max bytes per JSONL line (exclusive of trailing newline).
+pub const MAX_LINE_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditFormat {
+    Text,
+    Json,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecisionFilter {
+    Allowed,
+    Denied,
+    Error,
+}
+
+impl DecisionFilter {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::Denied => "denied",
+            Self::Error => "error",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "allowed" => Ok(Self::Allowed),
+            "denied" => Ok(Self::Denied),
+            "error" => Ok(Self::Error),
+            other => Err(format!(
+                "unknown --filter-decision `{other}` (expected allowed|denied|error)"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct AuditEvent {
+    ts: String,
+    decision: String,
+    approved_by: Option<String>,
+    violations: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AuditSummary {
+    pub total_events: usize,
+    pub filtered_events: usize,
+    pub filter: Option<DecisionFilter>,
+    pub by_decision: BTreeMap<String, usize>,
+    pub by_approved_by: BTreeMap<String, usize>,
+    pub violation_counts: BTreeMap<String, usize>,
+    pub first_timestamp: Option<String>,
+    pub last_timestamp: Option<String>,
+    /// True when the matching (post-filter) set contains at least one denied event.
+    pub has_denied: bool,
+}
+
+/// Parse `--format text|json` for audit (rejects sarif and unknowns).
+pub fn parse_audit_format(value: &str) -> Result<AuditFormat, String> {
+    match value {
+        "text" => Ok(AuditFormat::Text),
+        "json" => Ok(AuditFormat::Json),
+        other => Err(format!(
+            "unknown --format `{other}` (expected text|json)"
+        )),
+    }
+}
+
+/// Open `path` as a regular file only. Rejects directories, FIFOs, and devices
+/// before `open(2)` so FIFOs never hang.
+pub fn open_audit_file(path: &Path) -> Result<File, String> {
+    let meta = fs::metadata(path).map_err(|_| format!("audit log `{}` is unreadable", path.display()))?;
+    if !meta.is_file() {
+        return Err(if meta.is_dir() {
+            format!("audit log `{}` is a directory", path.display())
+        } else {
+            format!("audit log `{}` is not a regular file", path.display())
+        });
+    }
+    let file = File::open(path)
+        .map_err(|_| format!("audit log `{}` is unreadable", path.display()))?;
+    let opened = file
+        .metadata()
+        .map_err(|_| format!("audit log `{}` is unreadable", path.display()))?;
+    if !opened.is_file() {
+        return Err(format!(
+            "audit log `{}` is not a regular file",
+            path.display()
+        ));
+    }
+    Ok(file)
+}
+
+/// Read, validate, and summarize a weave-mcp JSONL audit log.
+///
+/// On any malformed / invalid-schema / oversized line, returns `Err` naming the
+/// 1-based line number **without** echoing raw line contents.
+pub fn summarize_audit_log(
+    path: &Path,
+    filter: Option<DecisionFilter>,
+) -> Result<AuditSummary, String> {
+    let mut file = open_audit_file(path)?;
+    let mut summary = AuditSummary {
+        filter,
+        by_decision: BTreeMap::from([
+            ("allowed".into(), 0usize),
+            ("denied".into(), 0usize),
+            ("error".into(), 0usize),
+        ]),
+        ..AuditSummary::default()
+    };
+
+    let mut line_no: usize = 0;
+    loop {
+        let next_line = line_no + 1;
+        let line = read_line_bounded(&mut file, MAX_LINE_BYTES).map_err(|err| {
+            // Oversized / IO — attribute to the line we were about to count (1-based).
+            format!("audit log line {next_line}: {err}")
+        })?;
+        let Some(raw) = line else {
+            break;
+        };
+        line_no = next_line;
+
+        // Strip optional trailing `\r` (CRLF).
+        let mut bytes = raw;
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
+        if bytes.is_empty() {
+            continue;
+        }
+
+        let text = match std::str::from_utf8(&bytes) {
+            Ok(t) => t,
+            Err(_) => {
+                return Err(format!(
+                    "audit log line {line_no}: not valid UTF-8 JSON"
+                ));
+            }
+        };
+
+        let value: Json = serde_json::from_str(text).map_err(|_| {
+            format!("audit log line {line_no}: malformed JSON")
+        })?;
+
+        let event = parse_audit_event(&value).map_err(|msg| {
+            format!("audit log line {line_no}: {msg}")
+        })?;
+
+        summary.total_events += 1;
+        if summary.first_timestamp.is_none() {
+            summary.first_timestamp = Some(event.ts.clone());
+        }
+        summary.last_timestamp = Some(event.ts.clone());
+
+        let matches_filter = match filter {
+            None => true,
+            Some(DecisionFilter::Allowed) => event.decision == "allowed",
+            Some(DecisionFilter::Denied) => event.decision == "denied",
+            Some(DecisionFilter::Error) => event.decision == "error",
+        };
+        if !matches_filter {
+            continue;
+        }
+
+        summary.filtered_events += 1;
+        *summary
+            .by_decision
+            .entry(event.decision.clone())
+            .or_insert(0) += 1;
+        if event.decision == "denied" {
+            summary.has_denied = true;
+        }
+        if let Some(approver) = &event.approved_by {
+            *summary
+                .by_approved_by
+                .entry(approver.clone())
+                .or_insert(0) += 1;
+        }
+        for reason in &event.violations {
+            *summary.violation_counts.entry(reason.clone()).or_insert(0) += 1;
+        }
+    }
+
+    // When unfiltered, filtered_events == total_events.
+    if filter.is_none() {
+        summary.filtered_events = summary.total_events;
+    }
+
+    Ok(summary)
+}
+
+/// Parse one audit event object. Messages are structural only (never echo values).
+fn parse_audit_event(value: &Json) -> Result<AuditEvent, String> {
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "expected a JSON object".to_string())?;
+
+    const KNOWN: &[&str] = &[
+        "ts",
+        "transport",
+        "event",
+        "decision",
+        "duration_ms",
+        "session_id",
+        "tool",
+        "plan_hash",
+        "approved_by",
+        "violations",
+    ];
+    for key in obj.keys() {
+        if !KNOWN.contains(&key.as_str()) {
+            return Err("unknown field".into());
+        }
+    }
+
+    let ts = require_string(obj, "ts")?;
+    let transport = require_string(obj, "transport")?;
+    let event = require_string(obj, "event")?;
+    let decision = require_string(obj, "decision")?;
+    if decision != "allowed" && decision != "denied" && decision != "error" {
+        return Err("invalid decision".into());
+    }
+    let duration_ms = require_u64(obj, "duration_ms")?;
+
+    let session_id = optional_string(obj, "session_id")?;
+    let tool = optional_string(obj, "tool")?;
+    let plan_hash = optional_string(obj, "plan_hash")?;
+    let approved_by = optional_string(obj, "approved_by")?;
+    let violations = optional_string_array(obj, "violations")?;
+
+    // Transport must be one of the weave-mcp labels when present.
+    if transport != "stdio" && transport != "http" {
+        return Err("invalid transport".into());
+    }
+
+    // Validated above for schema fidelity; only summary fields are retained.
+    let _ = (transport, event, duration_ms, session_id, tool, plan_hash);
+
+    Ok(AuditEvent {
+        ts,
+        decision,
+        approved_by,
+        violations,
+    })
+}
+
+fn require_string(obj: &Map<String, Json>, key: &str) -> Result<String, String> {
+    match obj.get(key) {
+        Some(Json::String(text)) => Ok(text.clone()),
+        Some(_) => Err(format!("missing or wrong-typed field `{key}`")),
+        None => Err(format!("missing or wrong-typed field `{key}`")),
+    }
+}
+
+fn optional_string(obj: &Map<String, Json>, key: &str) -> Result<Option<String>, String> {
+    match obj.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(format!("missing or wrong-typed field `{key}`")),
+    }
+}
+
+fn require_u64(obj: &Map<String, Json>, key: &str) -> Result<u64, String> {
+    match obj.get(key) {
+        Some(Json::Number(n)) => n
+            .as_u64()
+            .ok_or_else(|| format!("missing or wrong-typed field `{key}`")),
+        _ => Err(format!("missing or wrong-typed field `{key}`")),
+    }
+}
+
+fn optional_string_array(obj: &Map<String, Json>, key: &str) -> Result<Vec<String>, String> {
+    match obj.get(key) {
+        None | Some(Json::Null) => Ok(Vec::new()),
+        Some(Json::Array(items)) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(text) = item.as_str() else {
+                    return Err(format!("missing or wrong-typed field `{key}`"));
+                };
+                out.push(text.to_string());
+            }
+            Ok(out)
+        }
+        Some(_) => Err(format!("missing or wrong-typed field `{key}`")),
+    }
+}
+
+/// Read one line (without trailing `\n`), bounded to `max` bytes of content.
+/// Returns `Ok(None)` on EOF with no buffered bytes.
+fn read_line_bounded<R: Read>(reader: &mut R, max: usize) -> Result<Option<Vec<u8>>, String> {
+    let mut out = Vec::new();
+    let mut one = [0u8; 1];
+    loop {
+        match reader.read(&mut one) {
+            Ok(0) => {
+                return if out.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(out))
+                };
+            }
+            Ok(_) if one[0] == b'\n' => return Ok(Some(out)),
+            Ok(_) => {
+                if out.len() >= max {
+                    return Err(format!(
+                        "line exceeds {max} byte limit"
+                    ));
+                }
+                out.push(one[0]);
+            }
+            Err(err) => return Err(format!("read error: {err}")),
+        }
+    }
+}
+
+/// Render a human-readable summary.
+pub fn render_text(summary: &AuditSummary) -> String {
+    let mut out = String::new();
+    if summary.filter.is_some() {
+        out.push_str(&format!(
+            "events: {} (filtered: {})\n",
+            summary.total_events, summary.filtered_events
+        ));
+    } else {
+        out.push_str(&format!("events: {}\n", summary.total_events));
+    }
+    out.push_str("by_decision:\n");
+    for key in ["allowed", "denied", "error"] {
+        let count = summary.by_decision.get(key).copied().unwrap_or(0);
+        out.push_str(&format!("  {key}: {count}\n"));
+    }
+    out.push_str("by_approved_by:\n");
+    if summary.by_approved_by.is_empty() {
+        out.push_str("  (none)\n");
+    } else {
+        for (name, count) in &summary.by_approved_by {
+            out.push_str(&format!("  {name}: {count}\n"));
+        }
+    }
+    out.push_str("top_violations:\n");
+    let top = top_violations(summary);
+    if top.is_empty() {
+        out.push_str("  (none)\n");
+    } else {
+        for (reason, count) in top {
+            out.push_str(&format!("  {count}\t{reason}\n"));
+        }
+    }
+    match (&summary.first_timestamp, &summary.last_timestamp) {
+        (Some(first), Some(last)) => {
+            out.push_str(&format!("first_timestamp: {first}\n"));
+            out.push_str(&format!("last_timestamp: {last}\n"));
+        }
+        _ => {
+            out.push_str("first_timestamp: null\n");
+            out.push_str("last_timestamp: null\n");
+        }
+    }
+    out
+}
+
+/// Render a JSON summary object.
+pub fn render_json(summary: &AuditSummary) -> Result<String, String> {
+    let top: Vec<Json> = top_violations(summary)
+        .into_iter()
+        .map(|(reason, count)| json!({ "reason": reason, "count": count }))
+        .collect();
+    let mut by_approved = Map::new();
+    for (name, count) in &summary.by_approved_by {
+        by_approved.insert(name.clone(), json!(count));
+    }
+    let mut body = json!({
+        "total_events": summary.total_events,
+        "filtered_events": summary.filtered_events,
+        "by_decision": {
+            "allowed": summary.by_decision.get("allowed").copied().unwrap_or(0),
+            "denied": summary.by_decision.get("denied").copied().unwrap_or(0),
+            "error": summary.by_decision.get("error").copied().unwrap_or(0),
+        },
+        "by_approved_by": by_approved,
+        "top_violations": top,
+        "first_timestamp": summary.first_timestamp,
+        "last_timestamp": summary.last_timestamp,
+    });
+    if let Some(filter) = summary.filter {
+        body["filter_decision"] = json!(filter.as_str());
+    }
+    serde_json::to_string_pretty(&body).map_err(|err| err.to_string())
+}
+
+/// Deterministic top violations: count descending, then reason ascending.
+fn top_violations(summary: &AuditSummary) -> Vec<(String, usize)> {
+    let mut items: Vec<(String, usize)> = summary
+        .violation_counts
+        .iter()
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "weave-cli-audit-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    fn sample_line(
+        ts: &str,
+        decision: &str,
+        approved_by: Option<&str>,
+        violations: &[&str],
+    ) -> String {
+        let mut obj = json!({
+            "ts": ts,
+            "transport": "stdio",
+            "event": "weave_run",
+            "decision": decision,
+            "duration_ms": 12,
+        });
+        if let Some(a) = approved_by {
+            obj["approved_by"] = json!(a);
+        }
+        if !violations.is_empty() {
+            obj["violations"] = json!(violations);
+        }
+        format!("{obj}\n")
+    }
+
+    #[test]
+    fn summarizes_valid_log_and_rejects_bad_decision() {
+        let path = temp_path("ok.jsonl");
+        let mut file = File::create(&path).unwrap();
+        write!(
+            file,
+            "{}{}{}",
+            sample_line("2024-01-15T12:00:00Z", "allowed", Some("alice"), &[]),
+            sample_line(
+                "2024-01-15T12:00:01Z",
+                "denied",
+                None,
+                &["forbid_writes", "deny_tools:close"]
+            ),
+            sample_line("2024-01-15T12:00:02Z", "error", None, &[]),
+        )
+        .unwrap();
+        drop(file);
+
+        let summary = summarize_audit_log(&path, None).unwrap();
+        assert_eq!(summary.total_events, 3);
+        assert_eq!(summary.by_decision["allowed"], 1);
+        assert_eq!(summary.by_decision["denied"], 1);
+        assert_eq!(summary.by_decision["error"], 1);
+        assert_eq!(summary.by_approved_by["alice"], 1);
+        assert!(summary.has_denied);
+        assert_eq!(
+            summary.first_timestamp.as_deref(),
+            Some("2024-01-15T12:00:00Z")
+        );
+        assert_eq!(
+            summary.last_timestamp.as_deref(),
+            Some("2024-01-15T12:00:02Z")
+        );
+
+        let bad = temp_path("bad.jsonl");
+        fs::write(
+            &bad,
+            r#"{"ts":"2024-01-15T12:00:00Z","transport":"stdio","event":"weave_run","decision":"maybe","duration_ms":1}
+"#,
+        )
+        .unwrap();
+        let err = summarize_audit_log(&bad, None).unwrap_err();
+        assert!(err.contains("line 1"), "{err}");
+        assert!(err.contains("invalid decision"), "{err}");
+        assert!(!err.contains("maybe"), "must not echo bad value: {err}");
+    }
+
+    #[test]
+    fn empty_log_is_ok() {
+        let path = temp_path("empty.jsonl");
+        fs::write(&path, "").unwrap();
+        let summary = summarize_audit_log(&path, None).unwrap();
+        assert_eq!(summary.total_events, 0);
+        assert_eq!(summary.first_timestamp, None);
+        assert!(!summary.has_denied);
+    }
+
+    #[test]
+    fn rejects_directory_and_oversized_line() {
+        let dir = temp_path("dir-marker");
+        let parent = dir.parent().unwrap().to_path_buf();
+        let err = open_audit_file(&parent).unwrap_err();
+        assert!(err.contains("directory") || err.contains("not a regular file"), "{err}");
+
+        let path = temp_path("huge.jsonl");
+        let mut huge = vec![b'x'; MAX_LINE_BYTES + 8];
+        huge.push(b'\n');
+        fs::write(&path, &huge).unwrap();
+        let err = summarize_audit_log(&path, None).unwrap_err();
+        assert!(err.contains("line 1"), "{err}");
+        assert!(err.contains("limit"), "{err}");
+        assert!(!err.contains(&"x".repeat(32)), "must not echo line: {err}");
+    }
+}

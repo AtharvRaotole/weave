@@ -1598,3 +1598,281 @@ fn gate_approval_receipt_allows_and_rejects_fail_closed() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+fn write_sample_audit_log(path: &std::path::Path) {
+    let lines = [
+        r#"{"ts":"2024-01-15T12:00:00Z","transport":"stdio","event":"weave_run","decision":"allowed","duration_ms":10,"approved_by":"alice","plan_hash":"abc"}"#,
+        r#"{"ts":"2024-01-15T12:00:01Z","transport":"http","event":"weave_gate","decision":"denied","duration_ms":5,"violations":["forbid_writes","deny_tools:close"]}"#,
+        r#"{"ts":"2024-01-15T12:00:02Z","transport":"stdio","event":"direct_tool_call","decision":"error","duration_ms":1,"tool":"close"}"#,
+        r#"{"ts":"2024-01-15T12:00:03Z","transport":"stdio","event":"weave_run","decision":"allowed","duration_ms":8,"approved_by":"bob"}"#,
+        r#"{"ts":"2024-01-15T12:00:04Z","transport":"stdio","event":"weave_run","decision":"denied","duration_ms":3,"violations":["forbid_writes"]}"#,
+    ];
+    fs::write(path, lines.join("\n") + "\n").unwrap();
+}
+
+#[test]
+fn audit_summarizes_valid_jsonl_text_and_json() {
+    let dir = temp_dir();
+    let log = dir.join("audit.jsonl");
+    write_sample_audit_log(&log);
+
+    let (code, stdout, stderr) = weave(&["audit", log.to_str().unwrap()]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("events: 5"), "{stdout}");
+    assert!(stdout.contains("allowed: 2"), "{stdout}");
+    assert!(stdout.contains("denied: 2"), "{stdout}");
+    assert!(stdout.contains("error: 1"), "{stdout}");
+    assert!(stdout.contains("alice: 1"), "{stdout}");
+    assert!(stdout.contains("bob: 1"), "{stdout}");
+    // approved_by sorted deterministically (alice before bob).
+    let alice_pos = stdout.find("alice:").expect("alice");
+    let bob_pos = stdout.find("bob:").expect("bob");
+    assert!(alice_pos < bob_pos, "{stdout}");
+    assert!(stdout.contains("forbid_writes"), "{stdout}");
+    assert!(stdout.contains("first_timestamp: 2024-01-15T12:00:00Z"), "{stdout}");
+    assert!(stdout.contains("last_timestamp: 2024-01-15T12:00:04Z"), "{stdout}");
+
+    let (code, stdout, stderr) = weave(&["audit", log.to_str().unwrap(), "--format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect(&stdout);
+    assert_eq!(parsed["total_events"], 5);
+    assert_eq!(parsed["filtered_events"], 5);
+    assert_eq!(parsed["by_decision"]["allowed"], 2);
+    assert_eq!(parsed["by_decision"]["denied"], 2);
+    assert_eq!(parsed["by_decision"]["error"], 1);
+    assert_eq!(parsed["by_approved_by"]["alice"], 1);
+    assert_eq!(parsed["by_approved_by"]["bob"], 1);
+    assert_eq!(parsed["first_timestamp"], "2024-01-15T12:00:00Z");
+    assert_eq!(parsed["last_timestamp"], "2024-01-15T12:00:04Z");
+    let top = parsed["top_violations"].as_array().unwrap();
+    assert!(!top.is_empty());
+    assert_eq!(top[0]["reason"], "forbid_writes");
+    assert_eq!(top[0]["count"], 2);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_empty_log_exits_zero() {
+    let dir = temp_dir();
+    let log = dir.join("empty.jsonl");
+    fs::write(&log, "").unwrap();
+    let (code, stdout, stderr) = weave(&["audit", log.to_str().unwrap(), "--format", "json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect(&stdout);
+    assert_eq!(parsed["total_events"], 0);
+    assert!(parsed["first_timestamp"].is_null());
+    assert!(parsed["last_timestamp"].is_null());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_filter_decision_and_fail_on_denied() {
+    let dir = temp_dir();
+    let log = dir.join("audit.jsonl");
+    write_sample_audit_log(&log);
+
+    let (code, stdout, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--filter-decision",
+        "denied",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let parsed: serde_json::Value = serde_json::from_str(&stdout).expect(&stdout);
+    assert_eq!(parsed["total_events"], 5);
+    assert_eq!(parsed["filtered_events"], 2);
+    assert_eq!(parsed["filter_decision"], "denied");
+    assert_eq!(parsed["by_decision"]["denied"], 2);
+    assert_eq!(parsed["by_decision"]["allowed"], 0);
+
+    // --fail-on-denied with denials present → exit 2.
+    let (code, _stdout, stderr) = weave(&["audit", log.to_str().unwrap(), "--fail-on-denied"]);
+    assert_eq!(code, 2, "{stderr}");
+
+    // Filter to allowed only + --fail-on-denied → matching set has no denied → 0.
+    let (code, _stdout, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--filter-decision",
+        "allowed",
+        "--fail-on-denied",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+
+    // Unknown filter / format → exit 1.
+    let (code, _stdout, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--filter-decision",
+        "maybe",
+    ]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("filter-decision"), "{stderr}");
+
+    let (code, _stdout, stderr) =
+        weave(&["audit", log.to_str().unwrap(), "--format", "sarif"]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("format"), "{stderr}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit_rejects_malformed_invalid_oversized_and_special_files() {
+    let dir = temp_dir();
+
+    // Truncated / malformed JSONL line.
+    let planted = "PLANTED-RAW-LINE-CONTENTS-do-not-echo";
+    let bad = dir.join("malformed.jsonl");
+    fs::write(&bad, format!("{{\"ts\":\"2024-01-15T12:00:00Z\",\"broken\":\n{planted}\n")).unwrap();
+    let (code, stdout, stderr) = weave(&["audit", bad.to_str().unwrap()]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("line 1"), "{stderr}");
+    assert!(!stderr.contains(planted), "echoed raw line: {stderr}");
+    assert!(!stdout.contains(planted));
+
+    // Invalid decision value.
+    let invalid = dir.join("invalid-decision.jsonl");
+    fs::write(
+        &invalid,
+        r#"{"ts":"2024-01-15T12:00:00Z","transport":"stdio","event":"weave_run","decision":"maybe","duration_ms":1}
+"#,
+    )
+    .unwrap();
+    let (code, stdout, stderr) = weave(&["audit", invalid.to_str().unwrap()]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("line 1"), "{stderr}");
+    assert!(stderr.contains("invalid decision") || stderr.contains("decision"), "{stderr}");
+    assert!(!stderr.contains("maybe"), "echoed decision value: {stderr}");
+    assert!(!stdout.contains("maybe"));
+
+    // Oversized line (>1 MiB).
+    let huge = dir.join("huge.jsonl");
+    let mut line = vec![b'A'; 1024 * 1024 + 64];
+    line.push(b'\n');
+    fs::write(&huge, &line).unwrap();
+    let (code, stdout, stderr) = weave(&["audit", huge.to_str().unwrap()]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stderr.contains("line 1"), "{stderr}");
+    assert!(stderr.contains("limit"), "{stderr}");
+    assert!(!stderr.contains(&"A".repeat(40)), "echoed oversized line: {stderr}");
+    assert!(!stdout.contains(&"A".repeat(40)));
+
+    // Directory.
+    let (code, _stdout, stderr) = weave(&["audit", dir.to_str().unwrap()]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("directory") || stderr.contains("not a regular file"),
+        "{stderr}"
+    );
+
+    // /dev/zero (character device) — reject immediately, no hang.
+    #[cfg(unix)]
+    {
+        use std::time::Duration;
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args(["audit", "/dev/zero"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn weave audit /dev/zero");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let (code, stderr) = loop {
+            match child.try_wait().expect("try_wait") {
+                Some(status) => {
+                    let mut err_buf = Vec::new();
+                    if let Some(mut err) = child.stderr.take() {
+                        use std::io::Read;
+                        let _ = err.read_to_end(&mut err_buf);
+                    }
+                    if let Some(mut out) = child.stdout.take() {
+                        use std::io::Read;
+                        let mut sink = Vec::new();
+                        let _ = out.read_to_end(&mut sink);
+                    }
+                    break (
+                        status.code().unwrap_or(1),
+                        String::from_utf8_lossy(&err_buf).into_owned(),
+                    );
+                }
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("weave audit hung on /dev/zero for >2s");
+                }
+            }
+        };
+        assert_eq!(code, 1, "{stderr}");
+        assert!(
+            stderr.contains("not a regular file"),
+            "{stderr}"
+        );
+    }
+
+    // FIFO — reject before open(2) hang.
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        use std::time::Duration;
+
+        let fifo = dir.join("audit.fifo");
+        let status = Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success(), "mkfifo failed");
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_weave"))
+            .args(["audit", fifo.to_str().unwrap()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn weave audit fifo");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let (code, stderr) = loop {
+            match child.try_wait().expect("try_wait") {
+                Some(status) => {
+                    let mut err_buf = Vec::new();
+                    if let Some(mut err) = child.stderr.take() {
+                        let _ = err.read_to_end(&mut err_buf);
+                    }
+                    if let Some(mut out) = child.stdout.take() {
+                        let mut sink = Vec::new();
+                        let _ = out.read_to_end(&mut sink);
+                    }
+                    break (
+                        status.code().unwrap_or(1),
+                        String::from_utf8_lossy(&err_buf).into_owned(),
+                    );
+                }
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                None => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = fs::remove_file(&fifo);
+                    panic!("weave audit hung on FIFO for >2s");
+                }
+            }
+        };
+        assert_eq!(code, 1, "FIFO should fail closed: {stderr}");
+        assert!(
+            stderr.contains("not a regular file"),
+            "{stderr}"
+        );
+        let _ = fs::remove_file(&fifo);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
