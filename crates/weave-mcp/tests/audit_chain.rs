@@ -877,13 +877,31 @@ fn large_checkpoint_restart_and_cross_language_verify() {
 
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".into());
+    // Load governance without weave/__init__.py so rust CI does not need a
+    // built `weave._native` extension.
     let py_code = format!(
         r#"
 from pathlib import Path
+import importlib.util
 import sys
-sys.path.insert(0, r"{py_path}")
-from weave.governance import verify_audit_log
-r = verify_audit_log(
+import types
+
+py_root = Path(r"{py_root}")
+sys.path.insert(0, str(py_root))
+pkg = types.ModuleType("weave")
+pkg.__path__ = [str(py_root / "weave")]
+sys.modules["weave"] = pkg
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+_load("weave.errors", py_root / "weave" / "errors.py")
+mod = _load("weave.governance", py_root / "weave" / "governance.py")
+r = mod.verify_audit_log(
     Path(r"{audit}"),
     head_anchor_path=Path(r"{head}"),
     checkpoint_path=Path(r"{ckpt}"),
@@ -893,7 +911,7 @@ assert r.chain_last_seq == {n}
 assert r.anchor_verified is True
 assert r.expected_head_verified is True
 "#,
-        py_path = repo.join("python").display(),
+        py_root = repo.join("python").display(),
         audit = audit_path.display(),
         head = head_path.display(),
         ckpt = checkpoint_path.display(),
