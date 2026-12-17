@@ -6,6 +6,7 @@
 //! require a regular file — never trusting the path's pre-open metadata alone.
 
 use std::fs::File;
+use std::io::Write;
 use std::path::Path;
 
 /// Why [`open_regular_file`] rejected a path. Callers map these to UX messages.
@@ -66,6 +67,80 @@ fn open_regular_file_fallback(path: &Path) -> Result<File, RegularFileError> {
         return Err(RegularFileError::NotRegular);
     }
     Ok(file)
+}
+
+/// Create/truncate `path` as a regular file and write `bytes`.
+///
+/// On Unix, opens with `O_NONBLOCK` + create-mode `0600`, then `fstat`s the fd
+/// so an existing FIFO / device / symlink-to-FIFO cannot hang `open(2)` or
+/// receive the payload. After confirming a regular file, `fchmod`s the opened
+/// fd to `0600` so overwriting an existing `0644`/`0666` file still ends
+/// owner-only (OpenOptions `.mode(0o600)` only applies on create). Rejects
+/// directories and non-regular files fail closed.
+pub fn write_regular_file_0600(path: &Path, bytes: &[u8]) -> Result<(), RegularFileError> {
+    #[cfg(unix)]
+    {
+        write_regular_file_0600_unix(path, bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        write_regular_file_0600_fallback(path, bytes)
+    }
+}
+
+#[cfg(unix)]
+fn write_regular_file_0600_unix(path: &Path, bytes: &[u8]) -> Result<(), RegularFileError> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .custom_flags(o_nonblock())
+        .open(path)
+        .map_err(|_| RegularFileError::Unreadable)?;
+    let meta = file
+        .metadata()
+        .map_err(|_| RegularFileError::Unreadable)?;
+    if meta.is_dir() {
+        return Err(RegularFileError::Directory);
+    }
+    if !meta.is_file() {
+        return Err(RegularFileError::NotRegular);
+    }
+    // `.mode(0o600)` only applies when creating; fchmod the opened fd so
+    // overwrites of world-readable files are tightened before any bytes land.
+    file.set_permissions(PermissionsExt::from_mode(0o600))
+        .map_err(|_| RegularFileError::Unreadable)?;
+    file.write_all(bytes)
+        .map_err(|_| RegularFileError::Unreadable)?;
+    file.flush().map_err(|_| RegularFileError::Unreadable)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_regular_file_0600_fallback(path: &Path, bytes: &[u8]) -> Result<(), RegularFileError> {
+    // Best-effort: create/truncate then re-check metadata before writing.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|_| RegularFileError::Unreadable)?;
+    let meta = file
+        .metadata()
+        .map_err(|_| RegularFileError::Unreadable)?;
+    if meta.is_dir() {
+        return Err(RegularFileError::Directory);
+    }
+    if !meta.is_file() {
+        return Err(RegularFileError::NotRegular);
+    }
+    file.write_all(bytes)
+        .map_err(|_| RegularFileError::Unreadable)?;
+    file.flush().map_err(|_| RegularFileError::Unreadable)?;
+    Ok(())
 }
 
 /// `O_NONBLOCK` without depending on the `libc` crate.
@@ -191,6 +266,28 @@ mod tests {
             open_regular_file(&parent).unwrap_err(),
             RegularFileError::Directory
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_0600_tightens_mode_on_overwrite() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = temp_path("overwrite.txt");
+        fs::write(&path, b"stale").unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o644);
+        fs::set_permissions(&path, perms).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+
+        write_regular_file_0600(&path, b"secret-receipt").unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "overwrite must fchmod to 0600 before writing"
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"secret-receipt");
+        let _ = fs::remove_file(&path);
     }
 
     #[cfg(unix)]

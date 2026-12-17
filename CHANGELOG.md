@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- `weave receipt sign|verify` CLI subcommands (no new runtime deps):
+  - Mint and verify canonical HMAC-SHA256 `ApprovalReceipt` files from the
+    zero-dependency `weave` CLI using the same `weave::governance` signing
+    payload / constant-time verify as `weave gate`, `weave-mcp`, Python, and
+    TypeScript (`sign_approval_receipt` + strict input validation).
+  - `sign`: `<plan.wv|->` or `--plan-hash sha256:HEX` (exactly one);
+    `--approved-by` + `--secret-env` (secret never on argv); optional
+    `--ttl-secs` / `--expires-at`, `--policy-id`, repeatable `--allow-write`,
+    `--tools-file` / `--tool`, `--out` (mode `0600`, reject FIFO/device).
+  - `verify`: exit `0` valid / `2` check failed / `1` usage·IO·malformed;
+    optional `--policy-id`, `--max-ttl-secs`, `--format text|json`; zero-echo
+    of secret and `signature` on every error path; control-char escape in text.
+  - Docs: [cli.md](docs/cli.md) / `cli.html`, README.
+
 - Audit-chain external anchors + blank-line / tail-anchor hardening (no new
   runtime deps):
   - `weave audit --expected-head sha256:…` and `--anchor SEQ:sha256:…` (both

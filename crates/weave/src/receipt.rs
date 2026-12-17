@@ -6,6 +6,8 @@
 //! Optional `expires_at` is included in the signed payload only when present
 //! (so receipts minted without it remain interoperable).
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use sha2::Sha256;
@@ -176,6 +178,190 @@ impl ApprovalReceipt {
         self.signature = Some(hmac_sha256_hex(secret, &payload)?);
         Ok(())
     }
+}
+
+/// Maximum TTL accepted by [`sign_approval_receipt`] / CLI `--ttl-secs` (10 years).
+pub const MAX_RECEIPT_TTL_SECS: u64 = 315_360_000;
+
+/// Inputs for [`sign_approval_receipt`].
+///
+/// `plan_hash` is the bare 64-lowercase-hex digest (no `sha256:` prefix) that
+/// appears on the wire in `ApprovalReceipt.plan_hash`.
+#[derive(Clone, Debug)]
+pub struct SignApprovalReceipt<'a> {
+    pub plan_hash: &'a str,
+    pub approved_by: &'a str,
+    pub secret: &'a [u8],
+    pub expires_at: Option<&'a str>,
+    pub policy_id: Option<&'a str>,
+    pub allowed_writes: &'a [String],
+    /// Override wall clock for tests. When `None`, uses [`receipt_now_utc`].
+    pub approved_at: Option<&'a str>,
+}
+
+/// Mint a signed [`ApprovalReceipt`] with the canonical HMAC-SHA256 format
+/// (same payload as Python `issue_receipt` / TypeScript `mintApprovalReceipt`).
+///
+/// Validates inputs fail-closed (messages never include the secret):
+/// - `plan_hash`: exactly 64 lowercase hex digits
+/// - `approved_by`: non-empty, no leading/trailing whitespace, no control chars
+/// - `secret`: non-empty
+/// - `expires_at` (when set): strict RFC 3339
+/// - `policy_id` (when set): non-empty after trim, no leading/trailing whitespace
+/// - `allowed_writes`: non-empty tool names; deduplicated and sorted
+pub fn sign_approval_receipt(args: SignApprovalReceipt<'_>) -> Result<ApprovalReceipt, ReceiptError> {
+    if !is_lowercase_hex(args.plan_hash) || args.plan_hash.len() != 64 {
+        return Err(ReceiptError::Malformed(
+            "plan_hash must be 64 lowercase hex digits".into(),
+        ));
+    }
+    let approved_by = validate_approver(args.approved_by)?;
+    if args.secret.is_empty() {
+        return Err(ReceiptError::EmptySecret);
+    }
+    let expires_at = match args.expires_at {
+        None => None,
+        Some(raw) => {
+            if !is_valid_rfc3339(raw) {
+                return Err(ReceiptError::Malformed(
+                    "expires_at must be a strict RFC 3339 timestamp".into(),
+                ));
+            }
+            Some(raw.to_string())
+        }
+    };
+    let policy_id = match args.policy_id {
+        None => None,
+        Some(raw) => Some(validate_policy_id(raw)?),
+    };
+    let allowed_writes = normalize_allowed_writes(args.allowed_writes)?;
+    let approved_at = match args.approved_at {
+        Some(raw) => {
+            if !is_valid_rfc3339(raw) {
+                return Err(ReceiptError::Malformed(
+                    "approved_at must be a strict RFC 3339 timestamp".into(),
+                ));
+            }
+            raw.to_string()
+        }
+        None => receipt_now_utc(),
+    };
+
+    let mut receipt = ApprovalReceipt {
+        plan_hash: args.plan_hash.to_string(),
+        approved_at,
+        approver: Some(approved_by),
+        policy_id,
+        allowed_writes,
+        signature: None,
+        expires_at,
+    };
+    receipt
+        .sign(args.secret)
+        .map_err(ReceiptError::Malformed)?;
+    Ok(receipt)
+}
+
+/// Build `expires_at = now + ttl_secs` as strict RFC 3339 UTC (`…Z`).
+///
+/// `ttl_secs` must be in `1..=MAX_RECEIPT_TTL_SECS`.
+pub fn expires_at_from_ttl_secs(ttl_secs: u64) -> Result<String, ReceiptError> {
+    if !(1..=MAX_RECEIPT_TTL_SECS).contains(&ttl_secs) {
+        return Err(ReceiptError::Malformed(format!(
+            "ttl_secs must be in 1..={MAX_RECEIPT_TTL_SECS}"
+        )));
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let exp = now.saturating_add(ttl_secs as i64);
+    Ok(format_rfc3339_z(exp))
+}
+
+/// When `expected` is provided (non-empty after trim), require an exact
+/// `receipt.policy_id` match (fail closed on omit/mismatch).
+pub fn check_receipt_policy_id(
+    receipt: &ApprovalReceipt,
+    expected: &str,
+) -> Result<(), ReceiptError> {
+    if expected.trim().is_empty() || expected.trim() != expected {
+        return Err(ReceiptError::Malformed(
+            "expected policy_id must be non-empty without leading/trailing whitespace".into(),
+        ));
+    }
+    match receipt.policy_id.as_deref() {
+        Some(id) if id == expected => Ok(()),
+        _ => Err(ReceiptError::PolicyIdMismatch),
+    }
+}
+
+/// When `receipt.allowed_writes` is non-empty, every plan write tool must be
+/// listed (empty `allowed_writes` is a no-op for backward compatibility).
+pub fn check_receipt_allowed_writes(
+    receipt: &ApprovalReceipt,
+    plan_write_tools: &[String],
+) -> Result<(), ReceiptError> {
+    if receipt.allowed_writes.is_empty() {
+        return Ok(());
+    }
+    let allowed: std::collections::BTreeSet<&str> =
+        receipt.allowed_writes.iter().map(String::as_str).collect();
+    for tool in plan_write_tools {
+        if !allowed.contains(tool.as_str()) {
+            return Err(ReceiptError::WriteNotAllowed(tool.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn validate_approver(raw: &str) -> Result<String, ReceiptError> {
+    if raw.is_empty() || raw.trim() != raw {
+        return Err(ReceiptError::Malformed(
+            "approved_by must be non-empty without leading/trailing whitespace".into(),
+        ));
+    }
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(ReceiptError::Malformed(
+            "approved_by must not contain control characters".into(),
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+fn validate_policy_id(raw: &str) -> Result<String, ReceiptError> {
+    if raw.is_empty() || raw.trim().is_empty() || raw.trim() != raw {
+        return Err(ReceiptError::Malformed(
+            "policy_id must be non-empty without leading/trailing whitespace".into(),
+        ));
+    }
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(ReceiptError::Malformed(
+            "policy_id must not contain control characters".into(),
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+fn normalize_allowed_writes(tools: &[String]) -> Result<Vec<String>, ReceiptError> {
+    let mut out: Vec<String> = Vec::new();
+    for tool in tools {
+        if tool.is_empty() || tool.trim() != tool {
+            return Err(ReceiptError::Malformed(
+                "allowed_writes tool names must be non-empty without leading/trailing whitespace"
+                    .into(),
+            ));
+        }
+        if tool.chars().any(|c| c.is_control()) {
+            return Err(ReceiptError::Malformed(
+                "allowed_writes tool names must not contain control characters".into(),
+            ));
+        }
+        out.push(tool.clone());
+    }
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 /// Verify `receipt` against `expected_plan_hash` with HMAC secret `secret`.
@@ -481,7 +667,6 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
 }
 
 fn now_utc() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -537,6 +722,112 @@ mod tests {
         receipt.plan_hash = "b".repeat(64);
         receipt.sign(secret).unwrap();
         verify_receipt(&receipt, &receipt.plan_hash, Some(secret)).unwrap();
+    }
+
+    /// Shared CLI-shaped fixture (`tests/fixtures/cli_signed_receipt.json`).
+    #[test]
+    fn cli_signed_receipt_fixture_verifies_cross_language() {
+        const SECRET: &[u8] = b"cross-lang-golden-secret-v1";
+        let raw = include_str!("../../../tests/fixtures/cli_signed_receipt.json");
+        let doc: serde_json::Value = serde_json::from_str(raw).expect("fixture json");
+        let mut clean = doc.as_object().unwrap().clone();
+        clean.remove("_meta");
+        let receipt = ApprovalReceipt::from_value(&serde_json::Value::Object(clean)).unwrap();
+        verify_receipt(&receipt, &receipt.plan_hash, Some(SECRET)).unwrap();
+        check_receipt_policy_id(&receipt, "prod-v1").unwrap();
+        check_receipt_allowed_writes(&receipt, &["close_ticket".into()]).unwrap();
+
+        // Remint via sign_approval_receipt must match the fixture signature.
+        let writes = vec!["close_ticket".to_string()];
+        let minted = sign_approval_receipt(SignApprovalReceipt {
+            plan_hash: &receipt.plan_hash,
+            approved_by: "alice",
+            secret: SECRET,
+            expires_at: receipt.expires_at.as_deref(),
+            policy_id: Some("prod-v1"),
+            allowed_writes: &writes,
+            approved_at: Some("2024-01-15T12:00:00Z"),
+        })
+        .unwrap();
+        assert_eq!(minted.signature, receipt.signature);
+    }
+
+    #[test]
+    fn sign_approval_receipt_matches_golden_and_rejects_bad_inputs() {
+        const SECRET: &[u8] = b"cross-lang-golden-secret-v1";
+        const EXPECTED_SIG: &str =
+            "cedb2535023fb8db0f8bf50b5d50b789ef7f2584f77a3d07951117e13e1fcc9f";
+        let writes = vec!["send_email".to_string()];
+        let receipt = sign_approval_receipt(SignApprovalReceipt {
+            plan_hash: &"a".repeat(64),
+            approved_by: "alice",
+            secret: SECRET,
+            expires_at: None,
+            policy_id: Some("payments-v1"),
+            allowed_writes: &writes,
+            approved_at: Some("2024-01-15T12:00:00Z"),
+        })
+        .unwrap();
+        assert_eq!(receipt.signature.as_deref(), Some(EXPECTED_SIG));
+        verify_receipt(&receipt, &receipt.plan_hash, Some(SECRET)).unwrap();
+
+        // Dedup + sort allowed_writes.
+        let messy = vec![
+            "close".to_string(),
+            "send_email".to_string(),
+            "close".to_string(),
+        ];
+        let sorted = sign_approval_receipt(SignApprovalReceipt {
+            plan_hash: &"b".repeat(64),
+            approved_by: "bob",
+            secret: SECRET,
+            expires_at: Some("2099-01-01T00:00:00Z"),
+            policy_id: None,
+            allowed_writes: &messy,
+            approved_at: Some("2024-01-15T12:00:00Z"),
+        })
+        .unwrap();
+        assert_eq!(
+            sorted.allowed_writes,
+            vec!["close".to_string(), "send_email".to_string()]
+        );
+
+        assert!(matches!(
+            sign_approval_receipt(SignApprovalReceipt {
+                plan_hash: &"a".repeat(64),
+                approved_by: " alice",
+                secret: SECRET,
+                expires_at: None,
+                policy_id: None,
+                allowed_writes: &[],
+                approved_at: None,
+            }),
+            Err(ReceiptError::Malformed(_))
+        ));
+        assert!(matches!(
+            sign_approval_receipt(SignApprovalReceipt {
+                plan_hash: &"a".repeat(64),
+                approved_by: "alice",
+                secret: b"",
+                expires_at: None,
+                policy_id: None,
+                allowed_writes: &[],
+                approved_at: None,
+            }),
+            Err(ReceiptError::EmptySecret)
+        ));
+        assert!(matches!(
+            sign_approval_receipt(SignApprovalReceipt {
+                plan_hash: &"a".repeat(64),
+                approved_by: "alice",
+                secret: SECRET,
+                expires_at: Some("not-rfc3339"),
+                policy_id: None,
+                allowed_writes: &[],
+                approved_at: None,
+            }),
+            Err(ReceiptError::Malformed(_))
+        ));
     }
 
     #[test]

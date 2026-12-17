@@ -1,12 +1,13 @@
-//! `weave check|plan|gate|run|replay|trace|diff|audit` for scripts whose tools
-//! are echo or const. Host functions with real bodies are registered from Python.
-//! This binary is a standalone Rust pre-execution governance CLI (no Python
-//! or Node runtime required).
+//! `weave check|plan|gate|run|replay|trace|diff|audit|receipt` for scripts whose
+//! tools are echo or const. Host functions with real bodies are registered from
+//! Python. This binary is a standalone Rust pre-execution governance CLI (no
+//! Python or Node runtime required).
 
 mod audit;
 mod diff;
 mod fsutil;
 mod gate;
+mod receipt;
 mod sarif;
 mod source;
 mod tools;
@@ -86,6 +87,7 @@ fn run(args: impl Iterator<Item = String>) -> Outcome {
         "gate" => cmd_gate(rest),
         "diff" => cmd_diff(rest),
         "audit" => cmd_audit(rest),
+        "receipt" => cmd_receipt(rest),
         other => Outcome::Err(format!("unknown command `{other}`\n{HELP}")),
     }
 }
@@ -105,6 +107,15 @@ weave diff TRACE_A TRACE_B [--json]
 weave audit LOG_PATH [--format text|json] [--filter-decision allowed|denied|error]
             [--fail-on-denied] [--verify-chain]
             [--expected-head sha256:HEX] [--anchor SEQ:sha256:HEX]
+weave receipt sign <plan.wv | -> | --plan-hash sha256:HEX
+            --approved-by APPROVER --secret-env VAR
+            [--ttl-secs N | --expires-at RFC3339]
+            [--policy-id ID] [--allow-write TOOL]... [--tools-file PATH] [--tool ...]
+            [--out PATH]
+weave receipt verify <receipt.json>
+            (--plan <plan.wv | -> | --plan-hash sha256:HEX)
+            --secret-env VAR [--policy-id ID] [--max-ttl-secs N]
+            [--tools-file PATH] [--tool ...] [--format text|json]
 
 FILE may be `-` to read the Weave script from stdin (max 4 MiB).
 --tools-file is a JSON array or { \"tools\": [...] } with name, effect, and
@@ -129,10 +140,15 @@ any denied event. --verify-chain checks the full SHA-256 hash chain from
 `weave-mcp --audit-chain` across every line (independent of --filter-decision),
 rejecting blank lines. --expected-head / --anchor require --verify-chain and
 pin the final chain head or a checkpoint (seq, entry_hash).
+weave receipt sign|verify mints and verifies canonical HMAC-SHA256
+ApprovalReceipt files (same payload as weave-mcp / Python / TypeScript). The
+HMAC secret is read only from --secret-env (never as a CLI flag). Secrets and
+signatures are never echoed on error or verify-failure paths. verify exits 2
+when the receipt parses but checks fail; exit 1 for usage/IO/malformed JSON.
 
-Exit codes: 0 success / identical / policy allowed / audit clean; 2 policy
-denied, traces diverged, or audit --fail-on-denied; 1 usage, IO, parse, or
-check error.
+Exit codes: 0 success / identical / policy allowed / audit clean / receipt
+valid; 2 policy denied, traces diverged, audit --fail-on-denied, or receipt
+verify failed; 1 usage, IO, parse, or check error.
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -630,6 +646,14 @@ fn cmd_diff(args: &[String]) -> Outcome {
         Outcome::Ok(text)
     } else {
         Outcome::Denied(text)
+    }
+}
+
+fn cmd_receipt(args: &[String]) -> Outcome {
+    match receipt::run(args) {
+        receipt::ReceiptOutcome::Ok(text) => Outcome::Ok(text),
+        receipt::ReceiptOutcome::Denied(text) => Outcome::Denied(text),
+        receipt::ReceiptOutcome::Err(err) => Outcome::Err(err),
     }
 }
 

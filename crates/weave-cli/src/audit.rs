@@ -527,7 +527,7 @@ fn read_line_bounded<R: Read>(
 ///
 /// Printable UTF-8 is preserved; control chars use `escape_debug` so a hostile
 /// `approved_by` / violation string cannot forge terminal lines or inject CSI.
-fn escape_text_field(s: &str) -> String {
+pub(crate) fn escape_text_field(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         if ch.is_control() {
