@@ -68,8 +68,67 @@ impl std::fmt::Display for ReceiptError {
 
 impl ApprovalReceipt {
     /// Parse a receipt from a JSON value (`deny_unknown_fields`).
+    ///
+    /// Error messages are structural only: they never echo caller-supplied
+    /// string/number values (so a double-encoded receipt string that embeds a
+    /// signature cannot leak into MCP errors or the audit log).
     pub fn from_value(value: &serde_json::Value) -> Result<Self, ReceiptError> {
-        serde_json::from_value(value.clone()).map_err(|err| ReceiptError::Malformed(err.to_string()))
+        let Some(obj) = value.as_object() else {
+            return Err(ReceiptError::Malformed(
+                "approval_receipt must be a JSON object".into(),
+            ));
+        };
+        const KNOWN: &[&str] = &[
+            "plan_hash",
+            "approved_at",
+            "approver",
+            "policy_id",
+            "allowed_writes",
+            "signature",
+            "expires_at",
+        ];
+        for key in obj.keys() {
+            if !KNOWN.contains(&key.as_str()) {
+                return Err(ReceiptError::Malformed(
+                    "invalid approval_receipt: unknown field".into(),
+                ));
+            }
+        }
+        let plan_hash = require_string(obj, "plan_hash")?;
+        let approved_at = require_string(obj, "approved_at")?;
+        let approver = optional_string(obj, "approver")?;
+        let policy_id = optional_string(obj, "policy_id")?;
+        let signature = optional_string(obj, "signature")?;
+        let expires_at = optional_string(obj, "expires_at")?;
+        let allowed_writes = match obj.get("allowed_writes") {
+            None | Some(serde_json::Value::Null) => Vec::new(),
+            Some(serde_json::Value::Array(items)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    let Some(text) = item.as_str() else {
+                        return Err(ReceiptError::Malformed(
+                            "invalid approval_receipt: missing or wrong-typed field".into(),
+                        ));
+                    };
+                    out.push(text.to_string());
+                }
+                out
+            }
+            Some(_) => {
+                return Err(ReceiptError::Malformed(
+                    "invalid approval_receipt: missing or wrong-typed field".into(),
+                ));
+            }
+        };
+        Ok(Self {
+            plan_hash,
+            approved_at,
+            approver,
+            policy_id,
+            allowed_writes,
+            signature,
+            expires_at,
+        })
     }
 
     /// Canonical signing payload bytes (Python `ApprovalReceipt.signing_payload`).
@@ -190,17 +249,38 @@ fn timestamp_still_valid(expires_at: &str, now: &str) -> bool {
     }
 }
 
+fn require_string(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<String, ReceiptError> {
+    match obj.get(key) {
+        Some(serde_json::Value::String(text)) => Ok(text.clone()),
+        _ => Err(ReceiptError::Malformed(
+            "invalid approval_receipt: missing or wrong-typed field".into(),
+        )),
+    }
+}
+
+fn optional_string(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Result<Option<String>, ReceiptError> {
+    match obj.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(ReceiptError::Malformed(
+            "invalid approval_receipt: missing or wrong-typed field".into(),
+        )),
+    }
+}
+
 fn parse_rfc3339_secs(s: &str) -> Option<i64> {
-    // Accept: YYYY-MM-DDTHH:MM:SSZ and YYYY-MM-DDTHH:MM:SS+00:00 (and with fractional secs).
+    // Accept RFC 3339: `...Z`, `...±HH:MM`, and fractional seconds.
+    // Non-UTC offsets are converted to UTC epoch seconds. Invalid offsets
+    // (e.g. `+25:00`) and malformed strings fail closed.
     let s = s.trim();
-    let datetime = if let Some(rest) = s.strip_suffix('Z') {
-        rest
-    } else if let Some(rest) = s.strip_suffix("+00:00") {
-        rest
-    } else {
-        s.strip_suffix("-00:00")?
-    };
-    // Drop fractional seconds if present.
+    let (datetime, offset_secs) = split_rfc3339_offset(s)?;
+    // Drop fractional seconds if present (before the offset was stripped).
     let datetime = match datetime.split_once('.') {
         Some((main, _)) => main,
         None => datetime,
@@ -226,8 +306,43 @@ fn parse_rfc3339_secs(s: &str) -> Option<i64> {
     if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || !(0..=60).contains(&second) {
         return None;
     }
-    // Civil → Unix seconds (UTC), sufficient for expiry comparisons.
-    Some(days_from_civil(year, month, day)? * 86_400 + hour * 3600 + minute * 60 + second)
+    // Civil local → Unix, then subtract the offset to get UTC.
+    let local =
+        days_from_civil(year, month, day)? * 86_400 + hour * 3600 + minute * 60 + second;
+    Some(local - offset_secs)
+}
+
+/// Split `YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)` into `(datetime_without_offset, offset_secs)`.
+/// `offset_secs` is east-of-UTC (positive for `+05:30`).
+fn split_rfc3339_offset(s: &str) -> Option<(&str, i64)> {
+    if let Some(rest) = s.strip_suffix('Z') {
+        return Some((rest, 0));
+    }
+    // Find the last `+` or `-` that introduces a timezone offset (after the `T`).
+    let t_pos = s.find('T')?;
+    let after_t = &s[t_pos + 1..];
+    let rel = after_t.rfind(['+', '-'])?;
+    let abs_idx = t_pos + 1 + rel;
+    let sign_ch = s.as_bytes().get(abs_idx).copied()?;
+    let sign = if sign_ch == b'+' {
+        1i64
+    } else if sign_ch == b'-' {
+        -1i64
+    } else {
+        return None;
+    };
+    let datetime = &s[..abs_idx];
+    let offset = &s[abs_idx + 1..];
+    let (oh, om) = offset.split_once(':')?;
+    if oh.len() != 2 || om.len() != 2 {
+        return None;
+    }
+    let oh: i64 = oh.parse().ok()?;
+    let om: i64 = om.parse().ok()?;
+    if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+        return None;
+    }
+    Some((datetime, sign * (oh * 3600 + om * 60)))
 }
 
 /// Howard Hinnant civil-from-days inverse (UTC midnight → days since 1970-01-01).
@@ -404,5 +519,86 @@ mod tests {
             assert!(!text.contains(secret), "{text}");
             assert!(!text.contains(&sig), "{text}");
         }
+    }
+
+    #[test]
+    fn from_value_never_echoes_planted_signature_or_wrong_typed_values() {
+        let planted_sig = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef9999";
+        // Double-encoded receipt string (common client mistake).
+        let as_string = json!(format!(
+            r#"{{"plan_hash":"{}","approved_at":"2024-01-15T12:00:00Z","signature":"{planted_sig}"}}"#,
+            "a".repeat(64)
+        ));
+        let err = ApprovalReceipt::from_value(&as_string).unwrap_err().to_string();
+        assert!(err.contains("must be a JSON object"), "{err}");
+        assert!(!err.contains(planted_sig), "leaked signature in: {err}");
+        assert!(!err.contains("deadbeef"), "leaked signature fragment in: {err}");
+
+        // Wrong-typed signature (integer) — must not echo the number either.
+        let wrong_sig = json!({
+            "plan_hash": "a".repeat(64),
+            "approved_at": "2024-01-15T12:00:00Z",
+            "signature": 42
+        });
+        let err = ApprovalReceipt::from_value(&wrong_sig).unwrap_err().to_string();
+        assert!(err.contains("missing or wrong-typed field"), "{err}");
+        assert!(!err.contains("42"), "leaked typed value in: {err}");
+
+        // Wrong-typed allowed_writes containing a planted secret string.
+        let planted = "PLANTED-ALLOWED-WRITES-SECRET-do-not-leak";
+        let wrong_writes = json!({
+            "plan_hash": "a".repeat(64),
+            "approved_at": "2024-01-15T12:00:00Z",
+            "allowed_writes": planted
+        });
+        let err = ApprovalReceipt::from_value(&wrong_writes).unwrap_err().to_string();
+        assert!(err.contains("missing or wrong-typed field"), "{err}");
+        assert!(!err.contains(planted), "leaked planted value in: {err}");
+
+        // Unknown field — structural message only.
+        let unknown = json!({
+            "plan_hash": "a".repeat(64),
+            "approved_at": "2024-01-15T12:00:00Z",
+            "evil": planted_sig
+        });
+        let err = ApprovalReceipt::from_value(&unknown).unwrap_err().to_string();
+        assert!(err.contains("unknown field"), "{err}");
+        assert!(!err.contains(planted_sig), "leaked signature in: {err}");
+    }
+
+    #[test]
+    fn rfc3339_offsets_convert_to_utc_and_reject_invalid() {
+        // 2024-01-15T12:00:00Z == 2024-01-15T17:30:00+05:30 == 2024-01-15T08:00:00-04:00
+        let z = parse_rfc3339_secs("2024-01-15T12:00:00Z").unwrap();
+        let plus = parse_rfc3339_secs("2024-01-15T17:30:00+05:30").unwrap();
+        let minus = parse_rfc3339_secs("2024-01-15T08:00:00-04:00").unwrap();
+        assert_eq!(z, plus);
+        assert_eq!(z, minus);
+
+        assert!(parse_rfc3339_secs("2024-01-15T12:00:00+25:00").is_none());
+        assert!(parse_rfc3339_secs("2024-01-15T12:00:00-99:99").is_none());
+        assert!(parse_rfc3339_secs("not-a-timestamp").is_none());
+        assert!(parse_rfc3339_secs("2024-01-15T12:00:00").is_none());
+
+        // Offset-aware expiry still works against a Z "now".
+        let mut receipt = sample_receipt(None);
+        receipt.expires_at = Some("2024-01-15T17:30:00+05:30".into());
+        receipt.sign(b"secret").unwrap();
+        assert_eq!(
+            verify_receipt_at(
+                &receipt,
+                &receipt.plan_hash,
+                Some(b"secret"),
+                "2024-01-15T12:00:00Z"
+            ),
+            Err(ReceiptError::Expired)
+        );
+        assert!(verify_receipt_at(
+            &receipt,
+            &receipt.plan_hash,
+            Some(b"secret"),
+            "2024-01-15T11:59:59Z"
+        )
+        .is_ok());
     }
 }

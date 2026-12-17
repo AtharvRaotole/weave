@@ -119,7 +119,13 @@ accept an optional `approval_receipt` argument. Receipts match Python
 `weave.governance.ApprovalReceipt` (canonical sorted-key JSON signing payload,
 lowercase hex HMAC, optional `expires_at`, `deny_unknown_fields`). Verification
 is constant-time and fail-closed (missing/empty secret, invalid hex, wrong
-signature, plan-hash mismatch, expired `expires_at <= now`).
+signature, plan-hash mismatch, expired `expires_at <= now`). `expires_at` accepts
+RFC 3339 with `Z` or numeric offsets (e.g. `+05:30`); offsets are converted to
+UTC. Invalid offsets fail closed.
+
+Receipts are **stateless and reusable** for the same `plan_hash` until
+`expires_at`. Operators should set a short `expires_at` so a stolen or replayed
+receipt cannot approve the same plan indefinitely.
 
 A verified receipt **only** satisfies `require_approval_for_effects`. It never
 overrides hard denials (`forbid_writes`, `deny_effects`, `deny_tools`,

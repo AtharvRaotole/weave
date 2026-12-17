@@ -466,3 +466,73 @@ fn audit_log_http_concurrent_and_privacy() {
     let _ = PLAN_SCHEMA_URI;
     let _ = RequestControl::default();
 }
+
+#[test]
+fn malformed_approval_receipt_never_leaks_signature_into_response_or_audit() {
+    let planted_sig = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef9999";
+    let planted_writes = "PLANTED-ALLOWED-WRITES-SECRET-do-not-leak";
+    let dir = tmp_dir("audit-malformed");
+    let audit_path = dir.join("audit.jsonl");
+    let config = config_with(
+        r#"{ "require_approval_for_effects": ["irreversible"] }"#,
+        Some(HMAC_SECRET),
+        Some(&audit_path),
+    );
+    let source = "x = close(\"T-1\")\n";
+
+    // 1) Double-encoded receipt string containing a planted signature.
+    let as_string = json!(format!(
+        r#"{{"plan_hash":"{}","approved_at":"2024-01-15T12:00:00Z","signature":"{planted_sig}"}}"#,
+        "a".repeat(64)
+    ));
+    let resp = handle_with(
+        &json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call",
+            "params":{"name":"weave_run","arguments":{
+                "source": source,
+                "approval_receipt": as_string,
+                "tools": close_tools()
+            }}
+        }),
+        &config,
+    )
+    .unwrap();
+    assert_eq!(resp["result"]["isError"], true);
+    let blob = resp.to_string();
+    assert!(!blob.contains(planted_sig), "leaked signature in RPC: {blob}");
+    assert!(!blob.contains("deadbeef"), "leaked signature fragment in RPC: {blob}");
+
+    // 2) Wrong-typed fields inside an object (integer signature, string allowed_writes).
+    let wrong_typed = json!({
+        "plan_hash": "a".repeat(64),
+        "approved_at": "2024-01-15T12:00:00Z",
+        "signature": 42,
+        "allowed_writes": planted_writes
+    });
+    let resp = handle_with(
+        &json!({
+            "jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":"weave_run","arguments":{
+                "source": source,
+                "approval_receipt": wrong_typed,
+                "tools": close_tools()
+            }}
+        }),
+        &config,
+    )
+    .unwrap();
+    assert_eq!(resp["result"]["isError"], true);
+    let blob = resp.to_string();
+    assert!(!blob.contains(planted_writes), "leaked planted writes in RPC: {blob}");
+    assert!(!blob.contains(planted_sig), "leaked signature in RPC: {blob}");
+
+    let audit = fs::read_to_string(&audit_path).unwrap();
+    assert!(
+        audit.lines().filter(|l| !l.is_empty()).count() >= 2,
+        "expected audit lines for both malformed attempts: {audit}"
+    );
+    for planted in [planted_sig, planted_writes, "deadbeef", HMAC_SECRET] {
+        assert!(!audit.contains(planted), "leaked {planted} in audit:\n{audit}");
+    }
+    let _ = fs::remove_dir_all(dir);
+}
