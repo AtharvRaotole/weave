@@ -324,6 +324,113 @@ def test_unsigned_receipt_verifies_by_hash_only():
     assert not verify_receipt(receipt, plan_hash(plan), secret="x")
 
 
+def test_verify_expected_policy_id_binding():
+    plan = _plan_for('send_email("a", "b")\n')
+    secret = "policy-id-secret"
+    receipt = issue_receipt(plan, approver="alice", policy_id="payments-v1", secret=secret)
+    digest = plan_hash(plan)
+
+    assert receipt.verify(digest, secret, expected_policy_id="payments-v1")
+    assert verify_receipt(receipt, digest, secret, expected_policy_id="payments-v1")
+    assert not receipt.verify(digest, secret, expected_policy_id="other-policy")
+    # Empty / whitespace-only expected_policy_id fail closed.
+    assert not receipt.verify(digest, secret, expected_policy_id="")
+    assert not receipt.verify(digest, secret, expected_policy_id="   ")
+    assert not receipt.verify(digest, secret, expected_policy_id="\t")
+    # Omitting the option preserves backward compatibility.
+    assert receipt.verify(digest, secret)
+
+    # Receipt without policy_id cannot satisfy a concrete expected id.
+    bare = issue_receipt(plan, approver="alice", secret=secret)
+    assert bare.policy_id is None
+    assert not bare.verify(digest, secret, expected_policy_id="payments-v1")
+
+
+def test_verify_plan_write_tools_against_allowed_writes():
+    plan = _plan_for('send_email("a", "b")\n')
+    secret = "writes-secret"
+    receipt = issue_receipt(plan, approver="alice", secret=secret)
+    digest = plan_hash(plan)
+    assert "send_email" in receipt.allowed_writes
+
+    assert receipt.verify(digest, secret, plan_write_tools=["send_email"])
+    assert receipt.verify(digest, secret, plan_write_tools={"send_email"})
+    assert not receipt.verify(digest, secret, plan_write_tools=["send_email", "refund"])
+    assert not receipt.verify(digest, secret, plan_write_tools=["refund"])
+    # Non-string tool names fail closed.
+    assert not receipt.verify(digest, secret, plan_write_tools=[42])  # type: ignore[list-item]
+
+    # Empty allowed_writes: plan_write_tools is ignored (backward compatible).
+    empty_writes = ApprovalReceipt(
+        plan_hash=receipt.plan_hash,
+        approved_at=receipt.approved_at,
+        approver=receipt.approver,
+        policy_id=receipt.policy_id,
+        allowed_writes=(),
+        signature=None,
+        expires_at=None,
+    )
+    # Re-sign with empty writes.
+    import hashlib
+    import hmac as hmac_mod
+
+    sig = hmac_mod.new(
+        secret.encode(), empty_writes.signing_payload(), hashlib.sha256
+    ).hexdigest()
+    empty_writes = ApprovalReceipt(
+        plan_hash=empty_writes.plan_hash,
+        approved_at=empty_writes.approved_at,
+        approver=empty_writes.approver,
+        policy_id=empty_writes.policy_id,
+        allowed_writes=(),
+        signature=sig,
+        expires_at=None,
+    )
+    assert empty_writes.verify(
+        digest, secret, plan_write_tools=["send_email", "refund"]
+    )
+
+
+def test_verify_max_ttl_secs_bounds_and_bool_trap():
+    plan = _plan_for('send_email("a", "b")\n')
+    secret = "ttl-secret"
+    digest = plan_hash(plan)
+    now = "2024-01-15T12:00:00Z"
+
+    # Missing expires_at → fail closed when max_ttl_secs is set.
+    no_exp = issue_receipt(plan, approver="alice", secret=secret)
+    assert no_exp.expires_at is None
+    assert not no_exp.verify(digest, secret, max_ttl_secs=3600, now=now)
+    assert not verify_receipt(no_exp, digest, secret, max_ttl_secs=3600, now=now)
+
+    # Expiry beyond now + max_ttl_secs → reject.
+    too_long = issue_receipt(
+        plan, approver="alice", secret=secret, expires_at="2024-01-15T14:00:00Z"
+    )
+    assert not too_long.verify(digest, secret, max_ttl_secs=3600, now=now)
+
+    # Within TTL → accept (including non-UTC +05:30 offset equivalent).
+    within = issue_receipt(
+        plan, approver="alice", secret=secret, expires_at="2024-01-15T12:30:00Z"
+    )
+    assert within.verify(digest, secret, max_ttl_secs=3600, now=now)
+    offset = issue_receipt(
+        plan,
+        approver="alice",
+        secret=secret,
+        expires_at="2024-01-15T18:00:00+05:30",  # == 12:30Z
+    )
+    assert offset.verify(digest, secret, max_ttl_secs=3600, now=now)
+
+    # Invalid max_ttl_secs values fail closed (0, negative, bool trap).
+    assert not within.verify(digest, secret, max_ttl_secs=0, now=now)
+    assert not within.verify(digest, secret, max_ttl_secs=-1, now=now)
+    assert not within.verify(digest, secret, max_ttl_secs=True, now=now)  # type: ignore[arg-type]
+    assert not within.verify(digest, secret, max_ttl_secs=False, now=now)  # type: ignore[arg-type]
+    # Omitting max_ttl_secs preserves backward compatibility (even without expires_at).
+    assert no_exp.verify(digest, secret)
+
+
 # ---- ledgers ---------------------------------------------------------------
 
 

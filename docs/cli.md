@@ -24,6 +24,7 @@ cargo build -p weave-cli --release
 | `weave replay FILE --trace PATH` | Replay from a recorded trace |
 | `weave trace PATH` | Print a trace as a table |
 | `weave diff TRACE_A TRACE_B` | Compare two traces |
+| `weave audit LOG_PATH` | Validate + summarize a weave-mcp JSONL audit log |
 
 `FILE` may be `-` to read the Weave script from **stdin** (hard-capped at
 **4 MiB** so hostile input cannot OOM the process).
@@ -169,13 +170,46 @@ weave diff TRACE_A TRACE_B [--json]
 Compares two Weave `Trace` JSON files for added/removed calls and argument,
 result, effect/status, and related field differences.
 
+## `audit` — weave-mcp JSONL audit log verifier
+
+```bash
+weave audit LOG_PATH [--format text|json] [--filter-decision allowed|denied|error]
+            [--fail-on-denied]
+```
+
+Validates and summarizes a JSONL audit log written by `weave-mcp --audit-log`
+(schema: `ts`, `transport`, `event`, `decision` ∈ `allowed|denied|error`,
+`duration_ms`, plus optional `session_id` / `tool` / `plan_hash` / `approved_by` /
+`violations`). Every non-empty line must be a valid event object; malformed,
+truncated, unknown-field, or invalid-`decision` lines exit **1** with the
+**1-based line number** and **never echo raw line contents**.
+
+Fail-closed file safety (same spirit as `--approval-receipt`):
+
+- Pre-open `metadata.is_file()` and post-open re-check so directories, FIFOs, and
+  devices (e.g. `/dev/zero`) exit 1 immediately without hanging on `open(2)`.
+- Max **1 MiB** per line (exclusive of newline).
+
+Flags:
+
+| Flag | Notes |
+| --- | --- |
+| `--format text\|json` | Default `text`. Unknown formats exit 1. `--json` is shorthand for `--format json`. |
+| `--filter-decision allowed\|denied\|error` | Optional; unknown values exit 1. Summary counters apply to the matching set; `total_events` stays unfiltered. |
+| `--fail-on-denied` | After successful validation, exit **2** when the matching set contains ≥1 `denied` event (same convention as `weave gate` policy denial); otherwise exit 0. |
+
+Summary (text and JSON) includes total events (and filtered count when filtered),
+breakdown by `decision`, breakdown by `approved_by` (sorted by approver name),
+top denial `violations` (count desc, then reason asc), and first/last `ts`
+(`null` when the log is empty). Empty logs exit 0.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Success: check/plan/run ok; `gate` allowed; `diff` identical |
-| `2` | `gate` denied (check passed); `diff` diverged |
-| `1` | Usage, IO, invalid policy/tools JSON, script check/plan error, malformed trace |
+| `0` | Success: check/plan/run ok; `gate` allowed; `diff` identical; `audit` clean |
+| `2` | `gate` denied (check passed); `diff` diverged; `audit --fail-on-denied` with denied events |
+| `1` | Usage, IO, invalid policy/tools JSON, script check/plan error, malformed trace/audit line |
 
 With `--format sarif`:
 
