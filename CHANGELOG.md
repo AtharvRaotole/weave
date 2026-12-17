@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+- Enterprise production ops pack for `weave-mcp --http` (no new crate deps):
+  - Opt-in Prometheus `GET /metrics` (`--metrics`, requires `--http`):
+    low-cardinality counters/gauges, same constant-time Bearer auth as `/mcp`
+    when `--auth-token-env` / `--bearer-token` / `WEAVE_MCP_TOKEN` is set.
+  - `GET /readyz` readiness (`200 ready` / `503 draining`) beside `/healthz`
+    liveness; graceful `SIGTERM`/`SIGINT` drain with `--shutdown-grace-secs`
+    (default `10`, `>= 1`).
+  - `--receipt-ledger` Unix inode guard: fail closed if the ledger path is
+    unlinked or atomically replaced while the server holds an open handle.
+  - Hardened multi-stage non-root `Dockerfile` (UID `65532`), `.dockerignore`,
+    and [docs/deployment.md](docs/deployment.md) (Kubernetes + Prometheus +
+    checklist). Linked from README and [mcp-http](docs/mcp-http.md).
+
 - Enterprise audit / receipt hardening (no new crate deps):
   - `weave-mcp --audit-fail-closed` (stdio + `--http`): requires `--audit-log`;
     writes+flushes the authorization audit record **before** upstream tool

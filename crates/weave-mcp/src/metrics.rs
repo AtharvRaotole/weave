@@ -1,0 +1,236 @@
+//! Low-cardinality Prometheus metrics for `weave-mcp --http --metrics`.
+//!
+//! Counters/gauges are thread-safe atomics. Labels are fixed enums only — never
+//! tool names, args, session IDs, approver PII, secrets, or signatures.
+
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+/// Process-wide HTTP / policy / approval counters for Prometheus exposition.
+#[derive(Debug, Default)]
+pub struct Metrics {
+    http_2xx: AtomicU64,
+    http_4xx: AtomicU64,
+    http_5xx: AtomicU64,
+    policy_allowed: AtomicU64,
+    policy_denied: AtomicU64,
+    policy_error: AtomicU64,
+    approval_accepted: AtomicU64,
+    approval_rejected: AtomicU64,
+    approval_replayed: AtomicU64,
+    audit_write_errors: AtomicU64,
+    inflight_requests: AtomicUsize,
+}
+
+/// Fixed HTTP status class labels (never raw status codes as high-cardinality labels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpStatusClass {
+    S2xx,
+    S4xx,
+    S5xx,
+}
+
+impl HttpStatusClass {
+    pub fn from_status(status: u16) -> Self {
+        match status {
+            200..=299 => Self::S2xx,
+            400..=499 => Self::S4xx,
+            _ => Self::S5xx,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::S2xx => "2xx",
+            Self::S4xx => "4xx",
+            Self::S5xx => "5xx",
+        }
+    }
+}
+
+/// Policy decision label (`allowed` / `denied` / `error`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolicyDecisionMetric {
+    Allowed,
+    Denied,
+    Error,
+}
+
+impl PolicyDecisionMetric {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::Denied => "denied",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// Approval receipt outcome (`accepted` / `rejected` / `replayed`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalOutcome {
+    Accepted,
+    Rejected,
+    Replayed,
+}
+
+impl ApprovalOutcome {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+            Self::Replayed => "replayed",
+        }
+    }
+}
+
+impl Metrics {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record_http_status(&self, status: u16) {
+        match HttpStatusClass::from_status(status) {
+            HttpStatusClass::S2xx => self.http_2xx.fetch_add(1, Ordering::Relaxed),
+            HttpStatusClass::S4xx => self.http_4xx.fetch_add(1, Ordering::Relaxed),
+            HttpStatusClass::S5xx => self.http_5xx.fetch_add(1, Ordering::Relaxed),
+        };
+    }
+
+    pub fn record_policy_decision(&self, decision: PolicyDecisionMetric) {
+        match decision {
+            PolicyDecisionMetric::Allowed => self.policy_allowed.fetch_add(1, Ordering::Relaxed),
+            PolicyDecisionMetric::Denied => self.policy_denied.fetch_add(1, Ordering::Relaxed),
+            PolicyDecisionMetric::Error => self.policy_error.fetch_add(1, Ordering::Relaxed),
+        };
+    }
+
+    pub fn record_approval(&self, outcome: ApprovalOutcome) {
+        match outcome {
+            ApprovalOutcome::Accepted => self.approval_accepted.fetch_add(1, Ordering::Relaxed),
+            ApprovalOutcome::Rejected => self.approval_rejected.fetch_add(1, Ordering::Relaxed),
+            ApprovalOutcome::Replayed => self.approval_replayed.fetch_add(1, Ordering::Relaxed),
+        };
+    }
+
+    pub fn record_audit_write_error(&self) {
+        self.audit_write_errors.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn inflight_inc(&self) {
+        self.inflight_requests.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn inflight_dec(&self) {
+        self.inflight_requests.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    pub fn inflight(&self) -> usize {
+        self.inflight_requests.load(Ordering::SeqCst)
+    }
+
+    /// Prometheus text exposition format 0.0.4.
+    pub fn render(&self) -> String {
+        let mut out = String::with_capacity(1024);
+        out.push_str("# HELP weave_mcp_http_requests_total Total HTTP responses by status class.\n");
+        out.push_str("# TYPE weave_mcp_http_requests_total counter\n");
+        for (label, value) in [
+            (HttpStatusClass::S2xx.label(), self.http_2xx.load(Ordering::Relaxed)),
+            (HttpStatusClass::S4xx.label(), self.http_4xx.load(Ordering::Relaxed)),
+            (HttpStatusClass::S5xx.label(), self.http_5xx.load(Ordering::Relaxed)),
+        ] {
+            out.push_str(&format!(
+                "weave_mcp_http_requests_total{{status=\"{label}\"}} {value}\n"
+            ));
+        }
+
+        out.push_str(
+            "# HELP weave_mcp_policy_decisions_total Policy gate decisions (allowed/denied/error).\n",
+        );
+        out.push_str("# TYPE weave_mcp_policy_decisions_total counter\n");
+        for (label, value) in [
+            (
+                PolicyDecisionMetric::Allowed.label(),
+                self.policy_allowed.load(Ordering::Relaxed),
+            ),
+            (
+                PolicyDecisionMetric::Denied.label(),
+                self.policy_denied.load(Ordering::Relaxed),
+            ),
+            (
+                PolicyDecisionMetric::Error.label(),
+                self.policy_error.load(Ordering::Relaxed),
+            ),
+        ] {
+            out.push_str(&format!(
+                "weave_mcp_policy_decisions_total{{decision=\"{label}\"}} {value}\n"
+            ));
+        }
+
+        out.push_str(
+            "# HELP weave_mcp_approvals_total Approval receipt outcomes (accepted/rejected/replayed).\n",
+        );
+        out.push_str("# TYPE weave_mcp_approvals_total counter\n");
+        for (label, value) in [
+            (
+                ApprovalOutcome::Accepted.label(),
+                self.approval_accepted.load(Ordering::Relaxed),
+            ),
+            (
+                ApprovalOutcome::Rejected.label(),
+                self.approval_rejected.load(Ordering::Relaxed),
+            ),
+            (
+                ApprovalOutcome::Replayed.label(),
+                self.approval_replayed.load(Ordering::Relaxed),
+            ),
+        ] {
+            out.push_str(&format!(
+                "weave_mcp_approvals_total{{outcome=\"{label}\"}} {value}\n"
+            ));
+        }
+
+        out.push_str("# HELP weave_mcp_audit_write_errors_total Audit log write/flush failures.\n");
+        out.push_str("# TYPE weave_mcp_audit_write_errors_total counter\n");
+        out.push_str(&format!(
+            "weave_mcp_audit_write_errors_total {}\n",
+            self.audit_write_errors.load(Ordering::Relaxed)
+        ));
+
+        out.push_str("# HELP weave_mcp_inflight_requests In-flight HTTP requests currently being handled.\n");
+        out.push_str("# TYPE weave_mcp_inflight_requests gauge\n");
+        out.push_str(&format!(
+            "weave_mcp_inflight_requests {}\n",
+            self.inflight_requests.load(Ordering::SeqCst)
+        ));
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_includes_help_type_and_labels() {
+        let m = Metrics::new();
+        m.record_http_status(200);
+        m.record_http_status(401);
+        m.record_http_status(503);
+        m.record_policy_decision(PolicyDecisionMetric::Allowed);
+        m.record_approval(ApprovalOutcome::Replayed);
+        m.record_audit_write_error();
+        m.inflight_inc();
+        let text = m.render();
+        assert!(text.contains("# HELP weave_mcp_http_requests_total"));
+        assert!(text.contains("# TYPE weave_mcp_http_requests_total counter"));
+        assert!(text.contains("weave_mcp_http_requests_total{status=\"2xx\"} 1"));
+        assert!(text.contains("weave_mcp_http_requests_total{status=\"4xx\"} 1"));
+        assert!(text.contains("weave_mcp_http_requests_total{status=\"5xx\"} 1"));
+        assert!(text.contains("weave_mcp_policy_decisions_total{decision=\"allowed\"} 1"));
+        assert!(text.contains("weave_mcp_approvals_total{outcome=\"replayed\"} 1"));
+        assert!(text.contains("weave_mcp_audit_write_errors_total 1"));
+        assert!(text.contains("weave_mcp_inflight_requests 1"));
+        assert!(!text.contains("signature"));
+        assert!(!text.contains("secret"));
+    }
+}

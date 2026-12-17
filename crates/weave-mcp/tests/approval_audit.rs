@@ -377,6 +377,8 @@ fn audit_log_http_concurrent_and_privacy() {
             allow_unauthenticated_non_loopback: false,
             allowed_origins: Vec::new(),
             request_timeout: weave_mcp::http::REQUEST_DEADLINE,
+            metrics_enabled: false,
+            shutdown_grace_secs: weave_mcp::http::DEFAULT_SHUTDOWN_GRACE_SECS,
         },
     )
     .unwrap();

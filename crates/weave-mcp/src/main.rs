@@ -4,6 +4,8 @@
 
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 fn main() {
     if let Err(err) = serve() {
@@ -19,11 +21,13 @@ fn serve() -> Result<(), String> {
         Mode::Http(opts) => {
             let server = weave_mcp::http::serve(config, opts)?;
             eprintln!(
-                "weave-mcp: streamable HTTP on http://{}/mcp (healthz http://{}/healthz)",
+                "weave-mcp: streamable HTTP on http://{}/mcp (healthz http://{}/healthz, readyz http://{}/readyz)",
+                server.addr(),
                 server.addr(),
                 server.addr()
             );
-            // Accept loop runs until the process exits.
+            install_shutdown_signals(server.shutdown_flag())?;
+            // Accept loop drains on SIGTERM/SIGINT then exits 0.
             server.join()
         }
     }
@@ -120,6 +124,8 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
     let mut max_body_bytes = weave_mcp::http::DEFAULT_MAX_BODY_BYTES;
     let mut allow_unauthenticated_non_loopback = false;
     let mut allowed_origins = Vec::new();
+    let mut metrics_enabled = false;
+    let mut shutdown_grace_secs = weave_mcp::http::DEFAULT_SHUTDOWN_GRACE_SECS;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--config" => {
@@ -160,6 +166,16 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
             "--bearer-token" => {
                 bearer_token = Some(args.next().ok_or("--bearer-token needs a token")?);
             }
+            "--auth-token-env" => {
+                let var = args.next().ok_or("--auth-token-env needs a VAR name")?;
+                let value = std::env::var(&var).map_err(|_| {
+                    format!("--auth-token-env `{var}` is unset")
+                })?;
+                if value.is_empty() {
+                    return Err(format!("--auth-token-env `{var}` is empty"));
+                }
+                bearer_token = Some(value);
+            }
             "--max-body-bytes" => {
                 let raw = args.next().ok_or("--max-body-bytes needs an integer")?;
                 max_body_bytes = raw
@@ -172,6 +188,21 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
             "--allow-unauthenticated-non-loopback" => {
                 allow_unauthenticated_non_loopback = true;
             }
+            "--metrics" => {
+                metrics_enabled = true;
+            }
+            "--shutdown-grace-secs" => {
+                let raw = args
+                    .next()
+                    .ok_or("--shutdown-grace-secs needs a positive integer")?;
+                let secs: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("bad --shutdown-grace-secs `{raw}`"))?;
+                if secs < 1 {
+                    return Err("--shutdown-grace-secs must be >= 1".into());
+                }
+                shutdown_grace_secs = secs;
+            }
             "-V" | "--version" => {
                 println!("weave-mcp {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
@@ -182,6 +213,9 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
             }
             other => return Err(format!("unknown argument `{other}`")),
         }
+    }
+    if metrics_enabled && http_bind.is_none() {
+        return Err("--metrics requires --http (stdio has no HTTP /metrics endpoint)".into());
     }
     let mut config = match path {
         Some(path) => weave_mcp::ServerConfig::load(std::path::Path::new(&path))?,
@@ -227,6 +261,9 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
         let ledger = weave_mcp::ReceiptLedger::open(std::path::Path::new(&path))?;
         config = config.with_receipt_ledger(std::sync::Arc::new(ledger));
     }
+    if metrics_enabled {
+        config = config.with_metrics(Arc::new(weave_mcp::Metrics::new()));
+    }
     let mode = match http_bind {
         None => Mode::Stdio,
         Some(bind) => {
@@ -240,10 +277,61 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
                 allow_unauthenticated_non_loopback,
                 allowed_origins,
                 request_timeout: weave_mcp::http::REQUEST_DEADLINE,
+                metrics_enabled,
+                shutdown_grace_secs,
             })
         }
     };
     Ok((config, mode))
+}
+
+/// Process-wide shutdown latch set by SIGTERM/SIGINT (async-signal-safe).
+#[cfg(unix)]
+static SIGNAL_SHUTDOWN: AtomicBool = AtomicBool::new(false);
+
+/// Install SIGTERM/SIGINT handlers that set [`SIGNAL_SHUTDOWN`] (store only —
+/// async-signal-safe). Uses raw POSIX `signal(2)` via `extern "C"` with no new
+/// crate dependencies. Also mirrors the latch into `flag` so the accept loop
+/// shares one shutdown path with library-driven `HttpServer::shutdown`.
+#[cfg(unix)]
+fn install_shutdown_signals(flag: Arc<AtomicBool>) -> Result<(), String> {
+    // libc constants without depending on the libc crate.
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+
+    unsafe extern "C" fn on_signal(_: i32) {
+        SIGNAL_SHUTDOWN.store(true, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: Option<unsafe extern "C" fn(i32)>) -> usize;
+    }
+
+    unsafe {
+        if signal(SIGINT, Some(on_signal)) == usize::MAX {
+            return Err("failed to install SIGINT handler".into());
+        }
+        if signal(SIGTERM, Some(on_signal)) == usize::MAX {
+            return Err("failed to install SIGTERM handler".into());
+        }
+    }
+
+    // Bridge the signal latch into the server's shutdown Arc without touching
+    // non-async-signal-safe APIs inside the handler itself. The accept loop
+    // polls every 10ms, so latency stays bounded without a wake connect.
+    std::thread::spawn(move || {
+        while !SIGNAL_SHUTDOWN.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        flag.store(true, Ordering::SeqCst);
+    });
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn install_shutdown_signals(_flag: Arc<AtomicBool>) -> Result<(), String> {
+    // Windows / others: HttpServer::shutdown still works from Drop / tests.
+    Ok(())
 }
 
 fn print_help() {
@@ -251,9 +339,10 @@ fn print_help() {
         "weave-mcp [--config tools.json] [--policy POLICY.json]\n\
          \x20         [--approval-secret-env VAR] [--audit-log PATH] [--audit-fail-closed]\n\
          \x20         [--receipt-max-ttl-secs SECS] [--receipt-ledger PATH]\n\
-         \x20         [--http BIND] [--bearer-token TOKEN] [--max-body-bytes N]\n\
-         \x20         [--allowed-origin ORIGIN]...\n\
-         \x20         [--allow-unauthenticated-non-loopback] [--version]\n\
+         \x20         [--http BIND] [--bearer-token TOKEN] [--auth-token-env VAR]\n\
+         \x20         [--max-body-bytes N] [--allowed-origin ORIGIN]...\n\
+         \x20         [--allow-unauthenticated-non-loopback]\n\
+         \x20         [--metrics] [--shutdown-grace-secs SECS] [--version]\n\
          \n\
          Default transport: stdio MCP.\n\
          --policy PATH Fail-closed server policy for weave_run / weave_gate.\n\
@@ -276,9 +365,15 @@ fn print_help() {
                        Cross-process File::lock + sync_data; corrupt lines exit 1.\n\
                        Requires --approval-secret-env. Replay → deny, 0 upstream.\n\
          --http BIND   Serve MCP Streamable HTTP on BIND (e.g. 127.0.0.1:8080).\n\
-                       Endpoints: POST/DELETE /mcp, GET /healthz; GET /mcp -> 405.\n\
-         Auth:         --bearer-token or WEAVE_MCP_TOKEN. Non-loopback binds\n\
-                       require a token unless --allow-unauthenticated-non-loopback.\n\
+                       Endpoints: POST/DELETE /mcp, GET /healthz, GET /readyz;\n\
+                       optional GET /metrics with --metrics; GET /mcp -> 405.\n\
+         --metrics     Expose Prometheus GET /metrics (requires --http).\n\
+         --shutdown-grace-secs SECS\n\
+                       Wait up to SECS (>= 1, default 10) for in-flight HTTP\n\
+                       requests after SIGTERM/SIGINT before exiting 0.\n\
+         Auth:         --bearer-token, --auth-token-env VAR, or WEAVE_MCP_TOKEN.\n\
+                       Non-loopback binds require a token unless\n\
+                       --allow-unauthenticated-non-loopback.\n\
          Origins:      Browser Origin must be loopback or listed via --allowed-origin.\n\
          Body limit:   --max-body-bytes (default 1048576); chunked TE supported."
     );
