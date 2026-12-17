@@ -17,6 +17,7 @@ Weave's privacy boundary is **host internals vs. tool results**.
 | Channel | Default | Opt-in | Test |
 |---|---|---|---|
 | Python tool exception (in-process, cooperative, isolated worker) | only the exception type: `RuntimeError (details redacted; ...)` | raise `weave.ToolError("safe message")`, or `Engine(debug=True)` / `WeaveTool(debug=True)` for full text + traceback | `tests/python/test_privacy.py`, `test_isolation.py` |
+| `approve=` callback exception | same redaction as host tools | raise `weave.ToolError(...)`, or `debug=True` | `tests/python/test_plan.py` |
 | Same error caught in a script (`except ToolError as e`) and its trace | redacted text only | same | `test_privacy.py` |
 | `weave-mcp` upstream stderr | discarded | `"stderr": "inherit"` or `{"file": path}` per upstream | `crates/weave-mcp/tests/privacy.rs` |
 | `weave-mcp` upstream environment | allowlist only (`PATH`, `HOME`, locale, temp dirs, Windows system vars, CA bundle vars) plus explicit `"env"` | `"inherit_env": true` | `privacy.rs` |

@@ -19,10 +19,12 @@ label.
 ## Good first issues
 
 Have a real example? [Share a workflow](https://github.com/AtharvRaotole/weave/issues/new?template=workflow.yml)
-with synthetic data. For the Anthropic adapter, see [PR #69](https://github.com/AtharvRaotole/weave/pull/69)
-before starting work on #46.
+with synthetic data.
 
-Shipped since this list was first written, so they are no longer open tasks: `key=` on `sorted` / `min` / `max` (including `key=lambda p: p[1]`), and nested `for` / `if` in comprehensions.
+Shipped on `main` (no longer open tasks):
+
+- `key=` on `sorted` / `min` / `max` (including `key=lambda p: p[1]`), and nested `for` / `if` in comprehensions
+- Anthropic Messages adapter (`anthropic_tool()` / `handle_anthropic`), including structured tool results and content-block validation
 
 ## Not planned
 

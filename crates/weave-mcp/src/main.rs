@@ -30,7 +30,8 @@ fn serve() -> Result<(), String> {
                 let method = message.get("method").and_then(|v| v.as_str()).unwrap_or("");
                 if method == "notifications/cancelled" && message.get("id").is_none() {
                     if let Some(id) = message.pointer("/params/requestId") {
-                        if let Some(control) = active.lock().unwrap().get(&id.to_string()) { control.cancel(); }
+                        let key = request_id_key(id);
+                        if let Some(control) = active.lock().unwrap().get(&key) { control.cancel(); }
                     }
                     continue;
                 }
@@ -40,7 +41,7 @@ fn serve() -> Result<(), String> {
                     }
                     continue;
                 }
-                let id = message["id"].to_string();
+                let id = request_id_key(&message["id"]);
                 let control = weave_mcp::RequestControl::default();
                 let rejected = {
                     let mut requests = active.lock().unwrap();
@@ -81,6 +82,16 @@ fn serve() -> Result<(), String> {
         for handle in pending { handle.join().map_err(|_| "MCP request worker panicked")??; }
         result
     })
+}
+
+/// Canonical active-map key for a JSON-RPC id / cancel `requestId`.
+/// Numeric `1` and string `"1"` both map to `"1"` so cancels match across types.
+fn request_id_key(id: &serde_json::Value) -> String {
+    match id {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        other => other.to_string(),
+    }
 }
 
 fn config_from_args() -> Result<weave_mcp::ServerConfig, String> {

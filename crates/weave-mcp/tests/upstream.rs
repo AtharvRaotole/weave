@@ -145,3 +145,28 @@ fn check_args_false_turns_the_schema_checks_off() {
         .unwrap_err()
         .contains("check_args must be true or false"));
 }
+
+#[test]
+fn direct_calls_are_checked_against_input_schema() {
+    let config = config();
+    let message = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "n_search_notes", "arguments": {"query": "a", "mode": "regex"}}
+    });
+    let response = handle_with(&message, &config).unwrap();
+    assert_eq!(response["error"]["code"], json!(-32602), "{response}");
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("argument `mode` of tool `n_search_notes`"),
+        "{response}"
+    );
+    // With check_args off, the same call is forwarded (upstream may still reject it).
+    let open = config_with(json!({"check_args": false}));
+    let forwarded = handle_with(&message, &open).unwrap();
+    assert!(forwarded.get("error").is_none(), "{forwarded}");
+    assert!(forwarded["result"].is_object(), "{forwarded}");
+}

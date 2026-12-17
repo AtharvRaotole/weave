@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+- Harden sandbox budgets: `*` / `replace` / `join` refuse work above
+  `max_value_size` before allocating; empty strings count toward value size;
+  parallel `for` loops use the same 64-iteration window as pipelined loops.
+- Harden `weave-mcp`: cap scripted `delay_ms`, bound header-line allocation,
+  normalize cancel `requestId` types, and validate direct upstream calls against
+  `inputSchema` when `check_args` is on.
+- Harden `WeaveTool`: redact `approve=` exceptions like host tools; reject
+  overlapping gated / notebook / reply runs so a second invoke cannot clear
+  WriteGate state mid-script.
+- Supply-chain: bump `serde_json` (RUSTSEC-2026-0649/0650/0659) and yanked
+  `serde` / `pin-project-lite`; pin GitHub Actions by commit SHA; add
+  Dependabot for cargo, pip, npm (`tests/compat`), and Actions; set
+  top-level `permissions: contents: read` on CI.
+- Docs: align CPython 3.14 install notes; refresh `SECURITY.md` and `ROADMAP.md`.
+
 - Add an [Anthropic Messages adapter](docs/getting-started.md#anthropic-messages).
   `WeaveTool.handle_anthropic()` checks direct calls and reports errors independently
   of printed text. The SDK is optional.

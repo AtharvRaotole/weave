@@ -594,8 +594,10 @@ class WeaveTool:
         other text the model sees, such as the user's messages. Not available with `worker_pool` or an `engine`.
         `approve=fn` shows each script's static plan (`Engine.plan`) to `fn` before anything runs, when the script
         may write. `fn(plan)` returns True to run it; False, None or a string (the reason) stops it, and the model gets
-        "[not approved] Nothing ran" with the reason. An exception in `fn` also stops it. Scripts that only read run
-        without asking."""
+        "[not approved] Nothing ran" with the reason. An exception in `fn` also stops it; the message is redacted
+        like host tool errors unless it is a `ToolError` or `debug=True`. Scripts that only read run without asking.
+        With `write_gate`, `persist_variables`, or `reply`, overlapping `run` / adapter invokes on the same instance
+        are rejected so a second call cannot clear gate or notebook state mid-script."""
         self.functions = list(functions)
         self.approve = approve
         self.gate = WriteGate(write_gate, gate_is_error, gate_read_names) if write_gate else None
@@ -604,6 +606,11 @@ class WeaveTool:
         self.compact = compact
         self.reply = reply
         self.listing = listing
+        self._debug = bool(debug)
+        # Gated / notebook / reply instances are not safe for overlapping runs:
+        # a second begin() would clear WriteGate state mid-flight. Reject overlap
+        # instead of holding a lock across tool calls (which can deadlock).
+        self._run_lock = threading.Lock()
         self._reply_text = None
         if reply:
             box = self
@@ -715,14 +722,27 @@ class WeaveTool:
         on success, or `error: ...` lines it can repair from."""
         return self._run_result(source, _cancel).text
 
+    def _needs_exclusive_run(self) -> bool:
+        return self.gate is not None or self.persist_variables or self.reply
+
     def _run_result(self, source: str, _cancel: dict | None = None) -> _Outcome:
-        if self.gate is None:
-            return self._run(source, _cancel)
-        self.gate.begin(source if isinstance(source, str) else "")
-        result = self.gate._finish(self._run(source, _cancel))
-        if result.is_error:
-            self._reply_text = None
-        return result
+        exclusive = self._needs_exclusive_run()
+        if exclusive and not self._run_lock.acquire(blocking=False):
+            return _Outcome(
+                "error: this WeaveTool is already running; await the current script before starting another",
+                is_error=True,
+            )
+        try:
+            if self.gate is None:
+                return self._run(source, _cancel)
+            self.gate.begin(source if isinstance(source, str) else "")
+            result = self.gate._finish(self._run(source, _cancel))
+            if result.is_error:
+                self._reply_text = None
+            return result
+        finally:
+            if exclusive:
+                self._run_lock.release()
 
     def _run(self, source: str, _cancel: dict | None = None) -> _Outcome:
         self._reply_text = None
@@ -798,8 +818,10 @@ class WeaveTool:
             return None
         try:
             verdict = self.approve(plan)
-        except Exception as exc:  # noqa: BLE001 - fail closed
-            verdict = f"the approval check failed ({type(exc).__name__}: {exc})"
+        except Exception as exc:  # noqa: BLE001 - fail closed; redact like host tools
+            from weave.errors import describe_exception
+
+            verdict = f"the approval check failed ({describe_exception(exc, debug=self._debug)})"
         if verdict is True:
             return None
         writes = sorted({c["tool"] for c in plan["calls"] if c["effect"] in _WRITE_EFFECTS})

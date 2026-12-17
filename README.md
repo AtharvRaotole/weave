@@ -98,12 +98,14 @@ until the next package release.
 
 ## Quickstart
 
-Install [`weave-lang`](https://pypi.org/project/weave-lang/) in a fresh environment with
-standard CPython 3.9–3.14. For 3.14, [build from source](docs/reference.md#install)
-until the next release. The unrelated W&B package also imports as `weave`.
+Install [`weave-lang`](https://pypi.org/project/weave-lang/) in a fresh environment.
+Published **v1.3.0** wheels cover standard CPython **3.9–3.13**. CPython **3.14** is
+in the release matrix and works from a checkout build today; use
+[build from source](docs/reference.md#install) until a published wheel set includes it.
+The unrelated W&B package also imports as `weave`.
 
 ```bash
-python -m pip install weave-lang  # v1.3.0 wheels cover CPython 3.9–3.13
+python -m pip install weave-lang  # v1.3.0: CPython 3.9–3.13 wheels
 ```
 
 Paste this into Python. It works offline with the published 1.3.0 wheel.
@@ -253,9 +255,10 @@ pip install weave-lang
 # or from source (needs Rust):  pip install "git+https://github.com/AtharvRaotole/weave@v1.3.0"
 ```
 
-The package is `weave-lang` (import `weave`). The next wheel set covers standard
-CPython 3.9–3.14 on Linux, macOS and Windows. For 3.14 today, run
-`python -m pip install .` from the checkout with Rust installed.
+The package is `weave-lang` (import `weave`). Published v1.3.0 wheels cover
+standard CPython 3.9–3.13 on Linux, macOS and Windows. CPython 3.14 is supported
+from source (`python -m pip install .` with Rust installed) and in the release
+wheel matrix; install from a checkout until PyPI ships those wheels.
 More options: [getting started](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md).
 
 ## Connect an OpenAI model

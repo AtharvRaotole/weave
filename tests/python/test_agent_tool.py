@@ -542,13 +542,6 @@ def test_write_gate_choice_mode_pauses_only_picks_from_lists():
     assert "The request is not finished" in out
 
 
-if __name__ == "__main__":
-    for name, fn in list(globals().items()):
-        if name.startswith("test_"):
-            fn()
-            print("ok", name)
-
-
 def test_request_options_ask_for_one_script_per_turn():
     """Round 4: GPT-4.1 sent two parallel run_weave calls and then ran away to max_output_tokens
     (bench/results/v7/diag-turn1). The tool recommends parallel_tool_calls off and says why."""
@@ -556,3 +549,45 @@ def test_request_options_ask_for_one_script_per_turn():
     assert tool.request_options == {"parallel_tool_calls": False}
     assert "once per turn" in tool.description
     assert "do not share variables" in tool.description
+
+
+def test_write_gate_rejects_overlapping_runs():
+    """A second gated run must not clear WriteGate state mid-flight."""
+    started = threading.Event()
+    release = threading.Event()
+    log: list = []
+
+    @weave.declare(effect="read")
+    def slow_ls():
+        started.set()
+        assert release.wait(timeout=2)
+        return ["a.txt", "report_2026.txt"]
+
+    @weave.declare(effect="irreversible")
+    def rm(name: str):
+        log.append(name)
+        return {"ok": True}
+
+    tool = weave.WeaveTool([slow_ls, rm], write_gate="flow")
+    first: list[str] = []
+    second: list[str] = []
+
+    def run_first():
+        first.append(tool.run("rm(slow_ls()[1])"))
+
+    t = threading.Thread(target=run_first)
+    t.start()
+    assert started.wait(timeout=2)
+    second.append(tool.run('print("overlap")'))
+    release.set()
+    t.join(timeout=2)
+    assert second[0].startswith("error: this WeaveTool is already running"), second
+    assert first[0].startswith("[paused"), first
+    assert log == []
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+            print("ok", name)
