@@ -1619,20 +1619,25 @@ def _contains_lone_surrogate(text: str) -> bool:
 
 
 def _assert_no_lone_surrogates_in_value(value: Any) -> None:
-    """Reject lone UTF-16 surrogates in decoded JSON strings (Rust UTF-8 parity)."""
-    if type(value) is str:
-        if _contains_lone_surrogate(value):
-            _policy_fail("invalid policy JSON")
-        return
-    if type(value) is list:
-        for item in value:
-            _assert_no_lone_surrogates_in_value(item)
-        return
-    if type(value) is dict:
-        for key, item in value.items():
-            if type(key) is str and _contains_lone_surrogate(key):
+    """Reject lone UTF-16 surrogates in decoded JSON strings (Rust UTF-8 parity).
+
+    Iterative stack walk — never raises ``RecursionError`` on deep nesting.
+    """
+    stack: list[Any] = [value]
+    while stack:
+        item = stack.pop()
+        if type(item) is str:
+            if _contains_lone_surrogate(item):
                 _policy_fail("invalid policy JSON")
-            _assert_no_lone_surrogates_in_value(item)
+            continue
+        if type(item) is list:
+            stack.extend(item)
+            continue
+        if type(item) is dict:
+            for key, child in item.items():
+                if type(key) is str and _contains_lone_surrogate(key):
+                    _policy_fail("invalid policy JSON")
+                stack.append(child)
 
 
 def _is_rust_whitespace(ch: str) -> bool:
@@ -1968,6 +1973,10 @@ def parse_policy_str(text: str) -> PolicyReport:
             parse_constant=_reject_policy_constant,
             object_pairs_hook=_policy_object_pairs,
         )
+        raw = _validate_policy_mapping(value)
+        _assert_no_lone_surrogates_in_value(raw)
+        u64_fields = _assert_u64_field_tokens(text)
+        return _build_policy_report(text, raw, u64_fields)
     except RecursionError:
         _policy_fail("invalid policy JSON")
     except ValueError as err:
@@ -1977,10 +1986,7 @@ def parse_policy_str(text: str) -> PolicyReport:
         _policy_fail("invalid policy JSON")
     except Exception:
         _policy_fail("invalid policy JSON")
-    raw = _validate_policy_mapping(value)
-    _assert_no_lone_surrogates_in_value(raw)
-    u64_fields = _assert_u64_field_tokens(text)
-    return _build_policy_report(text, raw, u64_fields)
+    raise AssertionError("unreachable")
 
 
 def parse_policy_bytes(data: bytes) -> PolicyReport:

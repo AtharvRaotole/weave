@@ -117,6 +117,25 @@ def test_deeply_nested_json_does_not_recursion_error() -> None:
     assert "RecursionError" not in err
 
 
+def test_deeply_nested_array_never_raises_recursion_error(tmp_path: Path) -> None:
+    """Regression: lone-surrogate walk must be iterative (parity with Rust/TS)."""
+    depth = 5_000
+    text = '{"deny_tools":' + ("[" * depth) + ("]" * depth) + "}"
+    data = text.encode("utf-8")
+
+    with pytest.raises(ValueError, match="invalid policy JSON") as excinfo:
+        parse_policy_bytes(data)
+    assert type(excinfo.value) is ValueError
+    assert "RecursionError" not in repr(excinfo.value)
+
+    path = tmp_path / "deep-array.json"
+    path.write_bytes(data)
+    with pytest.raises(ValueError, match="invalid policy JSON") as excinfo:
+        load_policy_file(path)
+    assert type(excinfo.value) is ValueError
+    assert "RecursionError" not in repr(excinfo.value)
+
+
 def test_zero_echo_canary_on_unknown_field() -> None:
     canary = "SUPER_SECRET_CANARY_999"
     with pytest.raises(ValueError) as excinfo:
