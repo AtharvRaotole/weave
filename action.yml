@@ -13,11 +13,11 @@ inputs:
       Whitespace- or newline-separated Weave script paths or globs to check/gate.
     required: true
   command:
-    description: Command to run (`gate` or `check`).
+    description: "Command to run (gate or check)."
     required: false
     default: gate
   policy:
-    description: Path to policy JSON (required when command is `gate`).
+    description: "Path to policy JSON (required when command is gate)."
     required: false
     default: ""
   tools-file:
@@ -29,19 +29,19 @@ inputs:
     required: false
     default: ""
   fail-on-violation:
-    description: When `true`, fail the step on policy denial or check diagnostics.
+    description: "When true, fail the step on policy denial or check diagnostics."
     required: false
     default: "true"
   weave-bin:
     description: >-
-      Optional path to a pre-built `weave` binary. When empty, builds
-      `weave-cli` from this action repository with cargo.
+      Optional path to a pre-built weave binary. When empty, builds
+      weave-cli from this action repository with cargo.
     required: false
     default: ""
 
 outputs:
   passed:
-    description: `true` when every file passed; otherwise `false`.
+    description: "true when every file passed; otherwise false."
     value: ${{ steps.run.outputs.passed }}
   sarif-file:
     description: Path to the written SARIF file (empty when not requested).
