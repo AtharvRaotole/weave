@@ -262,6 +262,16 @@
         "reason_substrings": ["malformed"]
       },
       "must_not_echo": ["0_71"]
+    },
+    {
+      "id": "checkpoint-line-over-per-line-cap",
+      "kind": "checkpoint",
+      "valid": false,
+      "note": "Single JSONL line longer than MAX_CHECKPOINT_LINE_BYTES (64 KiB); whole-file size is unrestricted.",
+      "synthesize_oversize_line": 65540,
+      "expect": {
+        "reason_substrings": ["line", "size limit"]
+      }
     }
   ],
   "verify_cases": [

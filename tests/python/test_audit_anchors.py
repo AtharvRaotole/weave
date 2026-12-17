@@ -9,11 +9,12 @@ import pytest
 
 from weave.governance import (
     AUDIT_CHAIN_GENESIS_HASH,
-    MAX_CHECKPOINT_ANCHOR_BYTES,
+    MAX_CHECKPOINT_LINE_BYTES,
     MAX_HEAD_ANCHOR_BYTES,
     AuditAnchor,
     compute_audit_entry_hash,
     format_audit_anchor,
+    load_checkpoint_anchor_file,
     parse_checkpoint_anchor_bytes,
     parse_head_anchor_bytes,
     verify_audit_chain_lines,
@@ -39,6 +40,18 @@ def chain_vectors():
 
 
 def _decode_fixture_bytes(case: dict) -> bytes:
+    if "synthesize_oversize_line" in case:
+        n = int(case["synthesize_oversize_line"])
+        prefix = (
+            b'{"seq":1,"hash":"sha256:'
+            + b"0" * 64
+            + b'","pad":"'
+        )
+        out = bytearray(prefix)
+        while len(out) < n:
+            out.append(ord("a"))
+        out.extend(b'"}\n')
+        return bytes(out)
     if "synthesize_oversize" in case:
         n = int(case["synthesize_oversize"])
         prefix = (
@@ -61,7 +74,9 @@ def _decode_fixture_bytes(case: dict) -> bytes:
         if case.get("trailing_newline", True) is not False:
             out += b"\n"
         return out
-    raise AssertionError("case needs text, bytes_hex, lines, or synthesize_oversize")
+    raise AssertionError(
+        "case needs text, bytes_hex, lines, synthesize_oversize, or synthesize_oversize_line"
+    )
 
 
 def test_genesis_matches_fixture(anchor_vectors):
@@ -203,4 +218,22 @@ def test_path_parse_failure_zero_echo(tmp_path: Path):
 
 def test_size_constants():
     assert MAX_HEAD_ANCHOR_BYTES == 4096
-    assert MAX_CHECKPOINT_ANCHOR_BYTES == 1024 * 1024
+    assert MAX_CHECKPOINT_LINE_BYTES == 64 * 1024
+
+
+def test_large_checkpoint_file_streams(tmp_path):
+    """Checkpoint files over the former 1 MiB whole-file cap must still parse."""
+    h = AUDIT_CHAIN_GENESIS_HASH
+    path = tmp_path / "large.ckpt.jsonl"
+    n = 12_500
+    with path.open("wb") as fh:
+        for seq in range(1, n + 1):
+            fh.write(format_audit_anchor(seq, h).encode("utf-8"))
+            fh.write(b"\n")
+    assert path.stat().st_size > 1024 * 1024
+    pins = load_checkpoint_anchor_file(path)
+    assert len(pins) == n
+    assert pins[0].seq == 1
+    assert pins[-1].seq == n
+    # In-memory parse path must match.
+    assert len(parse_checkpoint_anchor_bytes(path.read_bytes())) == n

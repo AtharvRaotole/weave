@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import {
   AUDIT_CHAIN_GENESIS_HASH,
-  MAX_CHECKPOINT_ANCHOR_BYTES,
+  MAX_CHECKPOINT_LINE_BYTES,
   MAX_HEAD_ANCHOR_BYTES,
   computeAuditEntryHash,
   formatAuditAnchor,
@@ -44,6 +44,7 @@ interface ParseCase {
   lines?: string[];
   trailing_newline?: boolean;
   synthesize_oversize?: number;
+  synthesize_oversize_line?: number;
   expected?: AnchorExpected | AnchorExpected[];
   expect?: { reason_substrings: string[] };
   must_not_echo?: string[];
@@ -81,6 +82,20 @@ const anchorDoc = JSON.parse(
 const chainDoc = JSON.parse(readFileSync(CHAIN_VECTORS_PATH, "utf8")) as ChainDoc;
 
 function decodeFixtureBytes(case_: ParseCase): Buffer {
+  if (case_.synthesize_oversize_line !== undefined) {
+    const n = case_.synthesize_oversize_line;
+    const prefix = Buffer.from(
+      `{"seq":1,"hash":"sha256:${"0".repeat(64)}","pad":"`,
+      "utf8",
+    );
+    const out = Buffer.alloc(Math.max(n + 3, prefix.length + 3));
+    prefix.copy(out, 0);
+    out.fill(0x61, prefix.length, n); // 'a'
+    out[n] = 0x22; // "
+    out[n + 1] = 0x7d; // }
+    out[n + 2] = 0x0a; // newline
+    return out.subarray(0, n + 3);
+  }
   if (case_.synthesize_oversize !== undefined) {
     const n = case_.synthesize_oversize;
     const prefix = Buffer.from(
@@ -110,7 +125,9 @@ function decodeFixtureBytes(case_: ParseCase): Buffer {
     }
     return out;
   }
-  throw new Error("case needs text, bytes_hex, lines, or synthesize_oversize");
+  throw new Error(
+    "case needs text, bytes_hex, lines, synthesize_oversize, or synthesize_oversize_line",
+  );
 }
 
 function auditLinesForVerify(case_: VerifyCase): string[] {
@@ -145,7 +162,23 @@ describe("audit anchors", () => {
 
   it("size constants", () => {
     assert.equal(MAX_HEAD_ANCHOR_BYTES, 4096);
-    assert.equal(MAX_CHECKPOINT_ANCHOR_BYTES, 1024 * 1024);
+    assert.equal(MAX_CHECKPOINT_LINE_BYTES, 64 * 1024);
+  });
+
+  it("large checkpoint over former 1 MiB whole-file cap", () => {
+    const n = 12_500;
+    const parts: Buffer[] = [];
+    for (let seq = 1; seq <= n; seq++) {
+      parts.push(
+        Buffer.from(`${formatAuditAnchor(seq, AUDIT_CHAIN_GENESIS_HASH)}\n`, "utf8"),
+      );
+    }
+    const body = Buffer.concat(parts);
+    assert.ok(body.byteLength > 1024 * 1024);
+    const pins = parseCheckpointAnchorBytes(body);
+    assert.equal(pins.length, n);
+    assert.equal(pins[0]!.seq, 1);
+    assert.equal(pins[n - 1]!.seq, n);
   });
 
   for (const case_ of anchorDoc.parse_cases) {

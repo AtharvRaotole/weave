@@ -18,9 +18,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value as Json};
 use weave::{
-    compute_audit_entry_hash, format_audit_anchor, next_audit_seq, parse_checkpoint_anchor_bytes,
+    compute_audit_entry_hash, format_audit_anchor, next_audit_seq, parse_checkpoint_anchor_reader,
     parse_head_anchor_bytes, sha256_hex_prefixed, verify_audit_chain_value, AuditAnchor,
-    AUDIT_CHAIN_GENESIS_HASH, MAX_CHECKPOINT_ANCHOR_BYTES, MAX_HEAD_ANCHOR_BYTES,
+    AUDIT_CHAIN_GENESIS_HASH, MAX_HEAD_ANCHOR_BYTES,
 };
 
 /// Max bytes per JSONL line (exclusive of trailing newline), matching `weave audit`.
@@ -375,6 +375,10 @@ fn prepare_anchor_parent(path: &Path, flag: &str) -> Result<(), String> {
 /// external anchors against the log tip / entry hashes, then initialize missing
 /// files. Never clobber a mismatched pin — fail closed so truncation /
 /// rewrite-from-genesis across restarts stays detectable.
+///
+/// A missing checkpoint file is created only **after** head/checkpoint
+/// verification succeeds, so a failed startup cannot leave behind an empty
+/// checkpoint that later looks like a legitimate first-run pin set.
 fn init_anchors_locked(
     inner: &mut AuditInner,
     audit_path: &Path,
@@ -395,25 +399,11 @@ fn init_anchors_locked(
         collect_entry_hashes_locked(inner, audit_path)?
     };
 
+    let mut checkpoint_needs_create = false;
     if let Some(path) = checkpoint_path {
         match try_load_checkpoint_anchors(path)? {
             None => {
-                // First run: create an empty private checkpoint file.
-                let mut opts = OpenOptions::new();
-                opts.write(true).create(true).append(true);
-                let _ = crate::fsutil::open_regular_file_private(path, opts).map_err(|err| {
-                    match err {
-                        crate::fsutil::RegularFileError::Directory => {
-                            "--audit-checkpoint path is a directory".to_string()
-                        }
-                        crate::fsutil::RegularFileError::NotRegular => {
-                            "--audit-checkpoint path is not a regular file".to_string()
-                        }
-                        crate::fsutil::RegularFileError::Unreadable => {
-                            "--audit-checkpoint path is unreadable or not writable".to_string()
-                        }
-                    }
-                })?;
+                checkpoint_needs_create = true;
             }
             Some(pins) => {
                 verify_checkpoints_against_log(&pins, tip_seq, &entry_hashes)?;
@@ -433,6 +423,27 @@ fn init_anchors_locked(
                     write_head_anchor_atomic(path, tip_seq, &tip_hash)?;
                 }
             }
+        }
+    }
+
+    // Create a missing checkpoint only after all startup verification passed.
+    if checkpoint_needs_create {
+        if let Some(path) = checkpoint_path {
+            let mut opts = OpenOptions::new();
+            opts.write(true).create(true).append(true);
+            let _ = crate::fsutil::open_regular_file_private(path, opts).map_err(|err| {
+                match err {
+                    crate::fsutil::RegularFileError::Directory => {
+                        "--audit-checkpoint path is a directory".to_string()
+                    }
+                    crate::fsutil::RegularFileError::NotRegular => {
+                        "--audit-checkpoint path is not a regular file".to_string()
+                    }
+                    crate::fsutil::RegularFileError::Unreadable => {
+                        "--audit-checkpoint path is unreadable or not writable".to_string()
+                    }
+                }
+            })?;
         }
     }
 
@@ -490,6 +501,8 @@ fn verify_checkpoints_against_log(
     tip_seq: u64,
     entry_hashes: &[(u64, String)],
 ) -> Result<(), String> {
+    // Single-pass merge: both sides are strictly increasing in `seq`.
+    let mut i = 0usize;
     for pin in pins {
         if pin.seq > tip_seq {
             return Err(format!(
@@ -497,13 +510,16 @@ fn verify_checkpoints_against_log(
                 pin.seq
             ));
         }
-        let Some((_, hash)) = entry_hashes.iter().find(|(s, _)| *s == pin.seq) else {
+        while i < entry_hashes.len() && entry_hashes[i].0 < pin.seq {
+            i += 1;
+        }
+        if i >= entry_hashes.len() || entry_hashes[i].0 != pin.seq {
             return Err(format!(
                 "existing checkpoint seq {} missing from audit log (refusing to continue)",
                 pin.seq
             ));
-        };
-        if hash != &pin.hash {
+        }
+        if entry_hashes[i].1 != pin.hash {
             return Err(format!(
                 "existing checkpoint hash mismatch at seq {} (refusing to continue)",
                 pin.seq
@@ -618,8 +634,9 @@ fn try_load_head_anchor(path: &Path) -> Result<Option<AuditAnchor>, String> {
                 "--audit-head-anchor file exceeds size limit".to_string()
             }
         })?;
+    // Existing 0-byte head is corrupt/tampered — fail closed (never overwrite).
     if bytes.is_empty() {
-        return Ok(None);
+        return Err("--audit-head-anchor: anchor file is empty".into());
     }
     parse_head_anchor_bytes(&bytes)
         .map(Some)
@@ -630,25 +647,20 @@ fn try_load_checkpoint_anchors(path: &Path) -> Result<Option<Vec<AuditAnchor>>, 
     if !path.exists() {
         return Ok(None);
     }
-    let bytes =
-        crate::fsutil::read_regular_file_bounded(path, MAX_CHECKPOINT_ANCHOR_BYTES as u64).map_err(
-            |err| match err {
-                crate::fsutil::BoundedReadError::Directory => {
-                    "--audit-checkpoint path is a directory".to_string()
-                }
-                crate::fsutil::BoundedReadError::NotRegular => {
-                    "--audit-checkpoint path is not a regular file".to_string()
-                }
-                crate::fsutil::BoundedReadError::Unreadable => {
-                    "--audit-checkpoint path is unreadable".to_string()
-                }
-                crate::fsutil::BoundedReadError::TooLarge => {
-                    "--audit-checkpoint file exceeds size limit".to_string()
-                }
-            },
-        )?;
+    let mut file = crate::fsutil::open_regular_file(path).map_err(|err| match err {
+        crate::fsutil::RegularFileError::Directory => {
+            "--audit-checkpoint path is a directory".to_string()
+        }
+        crate::fsutil::RegularFileError::NotRegular => {
+            "--audit-checkpoint path is not a regular file".to_string()
+        }
+        crate::fsutil::RegularFileError::Unreadable => {
+            "--audit-checkpoint path is unreadable".to_string()
+        }
+    })?;
+    // Stream JSONL with a per-line cap (no whole-file size limit).
     // Empty existing file counts as "present but empty pins" (verified as OK).
-    let pins = parse_checkpoint_anchor_bytes(&bytes)
+    let pins = parse_checkpoint_anchor_reader(&mut file)
         .map_err(|err| format!("--audit-checkpoint: {err}"))?;
     Ok(Some(pins))
 }
@@ -1069,6 +1081,7 @@ mod tests {
     use std::fs;
     use std::sync::Arc;
     use std::thread;
+    use weave::parse_checkpoint_anchor_bytes;
 
     fn tmp(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1529,6 +1542,48 @@ mod tests {
         let err = AuditLog::open_with_anchors(&path, true, Some(&head), None, 1).unwrap_err();
         assert!(err.contains("empty audit log"), "{err}");
         assert_eq!(fs::read_to_string(&head).unwrap(), head_before);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn empty_head_anchor_file_fails_startup() {
+        let dir = tmp("empty-head");
+        let path = dir.join("audit.jsonl");
+        let head = dir.join("head.anchor.json");
+        fs::write(&head, b"").unwrap();
+        let err = AuditLog::open_with_anchors(&path, true, Some(&head), None, 1).unwrap_err();
+        assert!(err.contains("empty"), "{err}");
+        assert_eq!(fs::metadata(&head).unwrap().len(), 0, "must not overwrite empty head");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_startup_does_not_create_checkpoint() {
+        let dir = tmp("no-ckpt-on-fail");
+        let path = dir.join("audit.jsonl");
+        let head = dir.join("head.anchor.json");
+        let checkpoint = dir.join("ckpt.anchor.jsonl");
+        // Corrupt existing head so startup verification fails.
+        fs::write(
+            &head,
+            format!(
+                "{}\n",
+                format_audit_anchor(1, AUDIT_CHAIN_GENESIS_HASH)
+            ),
+        )
+        .unwrap();
+        // Empty log cannot match seq=1 head.
+        let err =
+            AuditLog::open_with_anchors(&path, true, Some(&head), Some(&checkpoint), 1)
+                .unwrap_err();
+        assert!(
+            err.contains("refusing") || err.contains("empty audit log"),
+            "{err}"
+        );
+        assert!(
+            !checkpoint.exists(),
+            "failed startup must not create checkpoint file"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

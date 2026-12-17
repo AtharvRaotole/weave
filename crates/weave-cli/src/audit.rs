@@ -11,9 +11,8 @@ use std::path::Path;
 
 use serde_json::{json, Map, Value as Json};
 use weave::{
-    is_audit_chain_hash, next_audit_seq, parse_checkpoint_anchor_bytes, parse_head_anchor_bytes,
-    verify_audit_chain_value, AuditAnchor, AUDIT_CHAIN_GENESIS_HASH, MAX_CHECKPOINT_ANCHOR_BYTES,
-    MAX_HEAD_ANCHOR_BYTES,
+    is_audit_chain_hash, next_audit_seq, parse_checkpoint_anchor_reader, parse_head_anchor_bytes,
+    verify_audit_chain_value, AuditAnchor, AUDIT_CHAIN_GENESIS_HASH, MAX_HEAD_ANCHOR_BYTES,
 };
 
 use crate::fsutil::{self, BoundedReadError, RegularFileError};
@@ -133,25 +132,23 @@ pub fn load_head_anchor_file(path: &Path) -> Result<AuditAnchor, String> {
     parse_head_anchor_bytes(&bytes).map_err(|err| err.to_string())
 }
 
-/// Load a checkpoint-anchor JSONL file via hardened IO.
+/// Load a checkpoint-anchor JSONL file via hardened streaming IO (per-line cap).
 pub fn load_checkpoint_anchor_file(path: &Path) -> Result<Vec<AuditAnchor>, String> {
-    let bytes = fsutil::read_regular_file_bounded(path, MAX_CHECKPOINT_ANCHOR_BYTES as u64)
-        .map_err(|err| match err {
-            BoundedReadError::Directory => {
-                format!("checkpoint anchor `{}` is a directory", path.display())
-            }
-            BoundedReadError::NotRegular => {
-                format!(
-                    "checkpoint anchor `{}` is not a regular file",
-                    path.display()
-                )
-            }
-            BoundedReadError::Unreadable => {
-                format!("checkpoint anchor `{}` is unreadable", path.display())
-            }
-            BoundedReadError::TooLarge => "checkpoint anchor file exceeds size limit".into(),
-        })?;
-    parse_checkpoint_anchor_bytes(&bytes).map_err(|err| err.to_string())
+    let mut file = fsutil::open_regular_file(path).map_err(|err| match err {
+        RegularFileError::Directory => {
+            format!("checkpoint anchor `{}` is a directory", path.display())
+        }
+        RegularFileError::NotRegular => {
+            format!(
+                "checkpoint anchor `{}` is not a regular file",
+                path.display()
+            )
+        }
+        RegularFileError::Unreadable => {
+            format!("checkpoint anchor `{}` is unreadable", path.display())
+        }
+    })?;
+    parse_checkpoint_anchor_reader(&mut file).map_err(|err| err.to_string())
 }
 
 /// Parse `--anchor <seq>:<sha256:64-lowercase-hex>`.

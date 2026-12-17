@@ -19,11 +19,12 @@ export const AUDIT_CHAIN_GENESIS_HASH =
 /** Max bytes for a head-anchor file (parity with Rust `MAX_HEAD_ANCHOR_BYTES`). */
 export const MAX_HEAD_ANCHOR_BYTES = 4096;
 
-/** Max bytes for a checkpoint-anchor JSONL file. */
-export const MAX_CHECKPOINT_ANCHOR_BYTES = 1024 * 1024;
-
-/** Max bytes per checkpoint JSONL line (exclusive of trailing newline). */
-export const MAX_CHECKPOINT_LINE_BYTES = 4096;
+/**
+ * Max bytes per checkpoint JSONL line (exclusive of trailing newline).
+ * Checkpoint files are streamed with this per-line bound only — there is no
+ * whole-file size cap.
+ */
+export const MAX_CHECKPOINT_LINE_BYTES = 64 * 1024;
 
 const MAX_LINE_BYTES = 1_048_576;
 const DECISIONS = new Set(["allowed", "denied", "error"]);
@@ -615,55 +616,60 @@ export function parseHeadAnchorBytes(data: Uint8Array): AuditAnchor {
   return parseAnchorObject(text);
 }
 
-/** Split `text` into lines, reporting whether each was newline-terminated. */
-function splitLinesKeepEmpty(text: string): Array<{ content: string; terminated: boolean }> {
-  const out: Array<{ content: string; terminated: boolean }> = [];
-  let start = 0;
-  let i = 0;
-  while (i < text.length) {
-    if (text.charCodeAt(i) === 0x0a) {
-      let end = i;
-      if (end > start && text.charCodeAt(end - 1) === 0x0d) end -= 1;
-      out.push({ content: text.slice(start, end), terminated: true });
-      i += 1;
-      start = i;
-      continue;
-    }
-    i += 1;
-  }
-  if (start < text.length) {
-    let end = text.length;
-    if (end > start && text.charCodeAt(end - 1) === 0x0d) end -= 1;
-    out.push({ content: text.slice(start, end), terminated: false });
-  }
-  return out;
-}
+type CheckpointLine = { raw: Buffer; terminated: boolean };
 
 /**
- * Parse a checkpoint-anchor JSONL body into ordered pins (`seq >= 1`, strict ↑).
- * An empty file yields an empty list (no checkpoints to enforce).
+ * Pull one JSONL line from `pending`, refilling via `readChunk` as needed.
+ * Returns `null` at clean EOF, `"oversize"` when a line exceeds the per-line cap.
  */
-export function parseCheckpointAnchorBytes(data: Uint8Array): AuditAnchor[] {
-  if (!(data instanceof Uint8Array)) anchorFail("malformed anchor JSON");
-  if (data.byteLength > MAX_CHECKPOINT_ANCHOR_BYTES) {
-    anchorFail("anchor file exceeds size limit");
+function readCheckpointLineCapped(
+  state: { pending: Buffer },
+  readChunk: () => Buffer | null,
+  maxBytes: number,
+): CheckpointLine | null | "oversize" {
+  for (;;) {
+    const nl = state.pending.indexOf(0x0a);
+    if (nl >= 0) {
+      if (nl > maxBytes) return "oversize";
+      const raw = Buffer.from(state.pending.subarray(0, nl));
+      state.pending = Buffer.from(state.pending.subarray(nl + 1));
+      return { raw, terminated: true };
+    }
+    if (state.pending.length > maxBytes) return "oversize";
+    const chunk = readChunk();
+    if (!chunk || chunk.length === 0) {
+      if (state.pending.length === 0) return null;
+      if (state.pending.length > maxBytes) return "oversize";
+      const raw = state.pending;
+      state.pending = Buffer.alloc(0);
+      return { raw, terminated: false };
+    }
+    state.pending = Buffer.concat([state.pending, chunk]);
   }
-  if (
-    data.byteLength >= 3 &&
-    data[0] === UTF8_BOM[0] &&
-    data[1] === UTF8_BOM[1] &&
-    data[2] === UTF8_BOM[2]
-  ) {
-    anchorFail("anchor file must not begin with a UTF-8 BOM");
+}
+
+function parseCheckpointStream(readChunk: () => Buffer | null): AuditAnchor[] {
+  const state = { pending: Buffer.alloc(0) };
+  // Peek BOM from the first chunk(s).
+  {
+    const first = readChunk();
+    if (first && first.length > 0) {
+      state.pending = Buffer.from(first);
+    }
+    while (state.pending.length < 3) {
+      const more = readChunk();
+      if (!more || more.length === 0) break;
+      state.pending = Buffer.concat([state.pending, more]);
+    }
+    if (
+      state.pending.length >= 3 &&
+      state.pending[0] === UTF8_BOM[0] &&
+      state.pending[1] === UTF8_BOM[1] &&
+      state.pending[2] === UTF8_BOM[2]
+    ) {
+      anchorFail("anchor file must not begin with a UTF-8 BOM");
+    }
   }
-  if (data.byteLength === 0) return [];
-  let text: string;
-  try {
-    text = UTF8_FATAL.decode(data);
-  } catch {
-    anchorFail("anchor file is not valid UTF-8");
-  }
-  if (containsLoneSurrogate(text)) anchorFail("malformed anchor JSON");
 
   const out: AuditAnchor[] = [];
   let lastSeq: number | undefined;
@@ -671,19 +677,43 @@ export function parseCheckpointAnchorBytes(data: Uint8Array): AuditAnchor[] {
   let sawContent = false;
   let lastByteWasNewline = true;
 
-  for (const { content, terminated } of splitLinesKeepEmpty(text)) {
+  for (;;) {
+    const got = readCheckpointLineCapped(
+      state,
+      readChunk,
+      MAX_CHECKPOINT_LINE_BYTES,
+    );
+    if (got === null) break;
     lineNo += 1;
-    sawContent = true;
-    lastByteWasNewline = terminated;
-    if (Buffer.byteLength(content, "utf8") > MAX_CHECKPOINT_LINE_BYTES) {
+    if (got === "oversize") {
       anchorFail(`checkpoint line ${lineNo}: line exceeds size limit`);
     }
-    if (isAsciiWhitespaceOnly(content)) {
+    let { raw, terminated } = got;
+    sawContent = true;
+    lastByteWasNewline = terminated;
+    if (raw.length > 0 && raw[raw.length - 1] === 0x0d) {
+      raw = raw.subarray(0, raw.length - 1);
+    }
+    if (raw.length > MAX_CHECKPOINT_LINE_BYTES) {
+      anchorFail(`checkpoint line ${lineNo}: line exceeds size limit`);
+    }
+    let text: string;
+    try {
+      text = UTF8_FATAL.decode(raw);
+    } catch {
+      anchorFail(
+        `checkpoint line ${lineNo}: anchor file is not valid UTF-8`,
+      );
+    }
+    if (containsLoneSurrogate(text)) {
+      anchorFail(`checkpoint line ${lineNo}: malformed anchor JSON`);
+    }
+    if (isAsciiWhitespaceOnly(text)) {
       anchorFail(`checkpoint line ${lineNo}: blank line`);
     }
     let anchor: AuditAnchor;
     try {
-      anchor = parseAnchorObject(content);
+      anchor = parseAnchorObject(text);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "malformed anchor JSON";
       anchorFail(`checkpoint line ${lineNo}: ${msg}`);
@@ -704,6 +734,24 @@ export function parseCheckpointAnchorBytes(data: Uint8Array): AuditAnchor[] {
     anchorFail(`checkpoint line ${lineNo}: truncated line`);
   }
   return out;
+}
+
+/**
+ * Parse a checkpoint-anchor JSONL body into ordered pins (`seq >= 1`, strict ↑).
+ * An empty file yields an empty list (no checkpoints to enforce). No whole-file
+ * size cap — only {@link MAX_CHECKPOINT_LINE_BYTES} per line.
+ */
+export function parseCheckpointAnchorBytes(data: Uint8Array): AuditAnchor[] {
+  if (!(data instanceof Uint8Array)) anchorFail("malformed anchor JSON");
+  let offset = 0;
+  const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  return parseCheckpointStream(() => {
+    if (offset >= buf.length) return null;
+    // Hand the whole remaining buffer in one chunk (still line-capped).
+    const chunk = buf.subarray(offset);
+    offset = buf.length;
+    return chunk;
+  });
 }
 
 function openRegularAnchorFile(path: string, label: string): number {
@@ -790,12 +838,25 @@ function loadHeadAnchorFile(path: string): AuditAnchor {
 }
 
 function loadCheckpointAnchorFile(path: string): AuditAnchor[] {
-  const data = loadAnchorFileBytes(
-    path,
-    MAX_CHECKPOINT_ANCHOR_BYTES,
-    "checkpoint anchor",
-  );
-  return parseCheckpointAnchorBytes(data);
+  const fd = openRegularAnchorFile(path, "checkpoint anchor");
+  try {
+    const scratch = Buffer.alloc(64 * 1024);
+    return parseCheckpointStream(() => {
+      const n = fs.readSync(fd, scratch, 0, scratch.length, null);
+      if (n === 0) return null;
+      return Buffer.from(scratch.subarray(0, n));
+    });
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("anchor ")) throw err;
+    if (err instanceof Error && err.message.startsWith("checkpoint ")) throw err;
+    return anchorFail("checkpoint anchor is unreadable");
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // ignore
+    }
+  }
 }
 
 type PinOrFail = AuditChainAnchor | AuditChainResult;

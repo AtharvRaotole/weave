@@ -28,7 +28,6 @@ from weave.errors import ToolError, describe_exception
 
 __all__ = [
     "AUDIT_CHAIN_GENESIS_HASH",
-    "MAX_CHECKPOINT_ANCHOR_BYTES",
     "MAX_CHECKPOINT_LINE_BYTES",
     "MAX_HEAD_ANCHOR_BYTES",
     "MAX_POLICY_BYTES",
@@ -73,10 +72,10 @@ AUDIT_CHAIN_GENESIS_HASH = (
 )
 
 # External audit-chain head / checkpoint anchor file caps (parity with Rust
-# ``weave::governance::audit_anchor``).
+# ``weave::governance::audit_anchor``). Checkpoint files are streamed with a
+# per-line cap only — there is no whole-file size limit.
 MAX_HEAD_ANCHOR_BYTES = 4096
-MAX_CHECKPOINT_ANCHOR_BYTES = 1024 * 1024
-MAX_CHECKPOINT_LINE_BYTES = 4096
+MAX_CHECKPOINT_LINE_BYTES = 64 * 1024
 
 _AUDIT_MAX_LINE_BYTES = 1_048_576
 _AUDIT_DECISIONS = frozenset({"allowed", "denied", "error"})
@@ -2333,50 +2332,42 @@ def parse_head_anchor_bytes(data: bytes) -> AuditAnchor:
     return parse_anchor_object(text)
 
 
-def _split_lines_keep_empty(text: str) -> list[tuple[str, bool]]:
-    """Split ``text`` into lines, reporting whether each was newline-terminated."""
-    out: list[tuple[str, bool]] = []
-    start = 0
-    i = 0
-    n = len(text)
-    while i < n:
-        if text[i] == "\n":
-            end = i
-            if end > start and text[end - 1] == "\r":
-                end -= 1
-            out.append((text[start:end], True))
-            i += 1
-            start = i
-            continue
-        i += 1
-    if start < n:
-        end = n
-        if end > start and text[end - 1] == "\r":
-            end -= 1
-        out.append((text[start:end], False))
-    return out
+def _read_checkpoint_line_capped(
+    stream: Any, pending: bytearray, max_bytes: int
+) -> tuple[bytes, bool] | None | str:
+    """Read one JSONL line (without ``\\n``) with a hard byte cap.
 
-
-def parse_checkpoint_anchor_bytes(data: bytes) -> list[AuditAnchor]:
-    """Parse checkpoint-anchor JSONL into ordered pins (``seq >= 1``, strict ↑).
-
-    An empty file yields an empty list (no checkpoints to enforce).
+    Returns ``None`` at EOF with no pending content, ``\"oversize\"`` when a
+    line exceeds ``max_bytes``, or ``(raw_bytes, terminated)``.
     """
-    if not isinstance(data, (bytes, bytearray, memoryview)):
-        _anchor_fail("malformed anchor JSON")
-    raw = bytes(data)
-    if len(raw) > MAX_CHECKPOINT_ANCHOR_BYTES:
-        _anchor_fail("anchor file exceeds size limit")
-    if raw.startswith(b"\xef\xbb\xbf"):
+    while True:
+        nl = pending.find(b"\n")
+        if nl >= 0:
+            if nl > max_bytes:
+                return "oversize"
+            raw = bytes(pending[:nl])
+            del pending[: nl + 1]
+            return raw, True
+        if len(pending) > max_bytes:
+            return "oversize"
+        chunk = stream.read(64 * 1024)
+        if not chunk:
+            if not pending:
+                return None
+            if len(pending) > max_bytes:
+                return "oversize"
+            raw = bytes(pending)
+            pending.clear()
+            return raw, False
+        pending.extend(chunk)
+
+
+def _parse_checkpoint_stream(stream: Any) -> list[AuditAnchor]:
+    """Stream-parse checkpoint JSONL from a binary readable."""
+    first = stream.read(3)
+    if first == b"\xef\xbb\xbf":
         _anchor_fail("anchor file must not begin with a UTF-8 BOM")
-    if not raw:
-        return []
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        _anchor_fail("anchor file is not valid UTF-8")
-    if _contains_lone_surrogate(text):
-        _anchor_fail("malformed anchor JSON")
+    pending = bytearray(first)
 
     out: list[AuditAnchor] = []
     last_seq: int | None = None
@@ -2384,18 +2375,35 @@ def parse_checkpoint_anchor_bytes(data: bytes) -> list[AuditAnchor]:
     saw_content = False
     last_byte_was_newline = True
 
-    for content, terminated in _split_lines_keep_empty(text):
+    while True:
+        got = _read_checkpoint_line_capped(
+            stream, pending, MAX_CHECKPOINT_LINE_BYTES
+        )
+        if got is None:
+            break
         line_no += 1
+        if got == "oversize":
+            _anchor_fail(f"checkpoint line {line_no}: line exceeds size limit")
+        assert isinstance(got, tuple)
+        raw, terminated = got
         saw_content = True
         last_byte_was_newline = terminated
-        # Line size cap is on UTF-8 bytes (parity with Rust ``content.len()``).
-        if len(content.encode("utf-8")) > MAX_CHECKPOINT_LINE_BYTES:
+        if raw.endswith(b"\r"):
+            raw = raw[:-1]
+        if len(raw) > MAX_CHECKPOINT_LINE_BYTES:
             _anchor_fail(f"checkpoint line {line_no}: line exceeds size limit")
-        # Blank / whitespace-only (ASCII) — including empty content.
-        if all(ch in _ASCII_WHITESPACE for ch in content):
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            _anchor_fail(
+                f"checkpoint line {line_no}: anchor file is not valid UTF-8"
+            )
+        if _contains_lone_surrogate(text):
+            _anchor_fail(f"checkpoint line {line_no}: malformed anchor JSON")
+        if all(ch in _ASCII_WHITESPACE for ch in text):
             _anchor_fail(f"checkpoint line {line_no}: blank line")
         try:
-            anchor = parse_anchor_object(content)
+            anchor = parse_anchor_object(text)
         except ValueError as err:
             _anchor_fail(f"checkpoint line {line_no}: {err}")
         if anchor.seq < 1:
@@ -2412,6 +2420,20 @@ def parse_checkpoint_anchor_bytes(data: bytes) -> list[AuditAnchor]:
     if saw_content and not last_byte_was_newline:
         _anchor_fail(f"checkpoint line {line_no}: truncated line")
     return out
+
+
+def parse_checkpoint_anchor_bytes(data: bytes) -> list[AuditAnchor]:
+    """Parse checkpoint-anchor JSONL into ordered pins (``seq >= 1``, strict ↑).
+
+    An empty file yields an empty list (no checkpoints to enforce). No whole-file
+    size cap — only :data:`MAX_CHECKPOINT_LINE_BYTES` per line.
+    """
+    import io
+
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        _anchor_fail("malformed anchor JSON")
+    raw = bytes(data)
+    return _parse_checkpoint_stream(io.BytesIO(raw))
 
 
 def _open_regular_anchor_file(path: str | os.PathLike[str], *, label: str) -> int:
@@ -2510,11 +2532,26 @@ def load_head_anchor_file(path: str | os.PathLike[str] | Path) -> AuditAnchor:
 def load_checkpoint_anchor_file(
     path: str | os.PathLike[str] | Path,
 ) -> list[AuditAnchor]:
-    """Load a checkpoint-anchor JSONL file via hardened IO."""
-    data = _load_anchor_file_bytes(
-        path, max_bytes=MAX_CHECKPOINT_ANCHOR_BYTES, label="checkpoint anchor"
-    )
-    return parse_checkpoint_anchor_bytes(data)
+    """Load a checkpoint-anchor JSONL file via hardened streaming IO."""
+    fd = _open_regular_anchor_file(path, label="checkpoint anchor")
+    try:
+        stream = os.fdopen(fd, "rb")
+        fd = -1  # ownership transferred to stream
+        try:
+            return _parse_checkpoint_stream(stream)
+        finally:
+            stream.close()
+    except ValueError:
+        raise
+    except OSError:
+        _anchor_fail("checkpoint anchor is unreadable")
+        raise AssertionError("unreachable")
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def compute_audit_entry_hash(entry: Mapping[str, Any]) -> str:

@@ -6,9 +6,10 @@
 //! - **Head anchor** (single JSON object, max [`MAX_HEAD_ANCHOR_BYTES`]):
 //!   `{"seq":<u64>,"hash":"sha256:<64 lowercase hex>"}`
 //!   `seq == 0` pins an empty log to the genesis head; `seq >= 1` pins the tip.
-//! - **Checkpoint anchors** (JSONL, max [`MAX_CHECKPOINT_ANCHOR_BYTES`]):
-//!   one object per line with the same schema, but `seq >= 1`, strictly
-//!   increasing, no blank lines, no duplicate `seq`.
+//! - **Checkpoint anchors** (JSONL, streamed with a per-line cap of
+//!   [`MAX_CHECKPOINT_LINE_BYTES`]): one object per line with the same schema,
+//!   but `seq >= 1`, strictly increasing, no blank lines, no duplicate `seq`.
+//!   There is **no** whole-file size cap — large checkpoint logs verify in O(N).
 //!
 //! Parsing is iterative / fail-closed: UTF-8 BOM, unknown fields, duplicate
 //! keys, non-strict `u64` tokens (`-0`, `1.0`, `1e2`, leading zeros), lone
@@ -16,16 +17,19 @@
 //! oversized inputs are rejected with structural messages that never echo
 //! raw file bytes.
 
+use std::io::{BufRead, Read};
+
 use crate::governance::is_audit_chain_hash;
 
 /// Max bytes for a head-anchor file (exclusive of any unread overflow byte).
 pub const MAX_HEAD_ANCHOR_BYTES: usize = 4096;
 
-/// Max bytes for a checkpoint-anchor JSONL file.
-pub const MAX_CHECKPOINT_ANCHOR_BYTES: usize = 1024 * 1024;
-
 /// Max bytes per checkpoint JSONL line (exclusive of trailing newline).
-pub const MAX_CHECKPOINT_LINE_BYTES: usize = 4096;
+///
+/// Checkpoint files are streamed with this per-line bound only — there is no
+/// whole-file size cap (a tip pin is ~90 bytes; tens of thousands of pins must
+/// verify cleanly).
+pub const MAX_CHECKPOINT_LINE_BYTES: usize = 64 * 1024;
 
 /// One external anchor pin: chain `seq` + verified `entry_hash` / `chain_head`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,18 +140,26 @@ pub fn parse_head_anchor_bytes(data: &[u8]) -> Result<AuditAnchor, AuditAnchorEr
 
 /// Parse a checkpoint-anchor JSONL body into ordered pins (`seq >= 1`, strict ↑).
 ///
-/// An empty file yields an empty list (no checkpoints to enforce).
+/// An empty file yields an empty list (no checkpoints to enforce). No whole-file
+/// size cap — only [`MAX_CHECKPOINT_LINE_BYTES`] per line.
 pub fn parse_checkpoint_anchor_bytes(data: &[u8]) -> Result<Vec<AuditAnchor>, AuditAnchorError> {
-    if data.len() > MAX_CHECKPOINT_ANCHOR_BYTES {
-        return Err(AuditAnchorError::TooLarge);
+    parse_checkpoint_anchor_reader(&mut std::io::Cursor::new(data))
+}
+
+/// Stream-parse a checkpoint-anchor JSONL reader (constant memory per line).
+///
+/// Rejects a leading UTF-8 BOM, blank lines, truncated final lines, and lines
+/// exceeding [`MAX_CHECKPOINT_LINE_BYTES`]. Empty input yields `[]`.
+pub fn parse_checkpoint_anchor_reader<R: Read>(
+    reader: &mut R,
+) -> Result<Vec<AuditAnchor>, AuditAnchorError> {
+    let mut buffered = std::io::BufReader::new(reader);
+    {
+        let available = buffered.fill_buf().map_err(|_| AuditAnchorError::NotUtf8)?;
+        if available.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            return Err(AuditAnchorError::Bom);
+        }
     }
-    if data.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return Err(AuditAnchorError::Bom);
-    }
-    if data.is_empty() {
-        return Ok(Vec::new());
-    }
-    let text = std::str::from_utf8(data).map_err(|_| AuditAnchorError::NotUtf8)?;
 
     let mut out = Vec::new();
     let mut last_seq: Option<u64> = None;
@@ -155,18 +167,36 @@ pub fn parse_checkpoint_anchor_bytes(data: &[u8]) -> Result<Vec<AuditAnchor>, Au
     let mut saw_content = false;
     let mut last_byte_was_newline = true;
 
-    for raw_line in split_lines_keep_empty(text) {
-        line_no += 1;
+    loop {
+        let next = line_no + 1;
+        let Some((raw, terminated)) =
+            read_checkpoint_line_buf(&mut buffered, MAX_CHECKPOINT_LINE_BYTES).map_err(
+                |err| match err {
+                    LineReadError::TooLarge => AuditAnchorError::LineTooLarge { line_no: next },
+                    LineReadError::Io => AuditAnchorError::NotUtf8,
+                },
+            )?
+        else {
+            break;
+        };
+        line_no = next;
         saw_content = true;
-        let (content, terminated) = raw_line;
         last_byte_was_newline = terminated;
-        if content.len() > MAX_CHECKPOINT_LINE_BYTES {
+        let mut bytes = raw;
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
+        if bytes.len() > MAX_CHECKPOINT_LINE_BYTES {
             return Err(AuditAnchorError::LineTooLarge { line_no });
         }
-        if content.chars().all(|c| c.is_ascii_whitespace()) {
+        if bytes.iter().all(|b| b.is_ascii_whitespace()) {
             return Err(AuditAnchorError::BlankLine { line_no });
         }
-        let anchor = parse_anchor_object(content).map_err(|err| AuditAnchorError::Line {
+        let text = std::str::from_utf8(&bytes).map_err(|_| AuditAnchorError::Line {
+            line_no,
+            reason: Box::new(AuditAnchorError::NotUtf8),
+        })?;
+        let anchor = parse_anchor_object(text).map_err(|err| AuditAnchorError::Line {
             line_no,
             reason: Box::new(err),
         })?;
@@ -189,6 +219,43 @@ pub fn parse_checkpoint_anchor_bytes(data: &[u8]) -> Result<Vec<AuditAnchor>, Au
         return Err(AuditAnchorError::TruncatedLine { line_no });
     }
     Ok(out)
+}
+
+enum LineReadError {
+    TooLarge,
+    Io,
+}
+
+/// Read one JSONL line via `BufRead::fill_buf` so lookahead bytes are never lost.
+fn read_checkpoint_line_buf<R: BufRead>(
+    reader: &mut R,
+    max: usize,
+) -> Result<Option<(Vec<u8>, bool)>, LineReadError> {
+    let mut out = Vec::new();
+    loop {
+        let available = reader.fill_buf().map_err(|_| LineReadError::Io)?;
+        if available.is_empty() {
+            if out.is_empty() {
+                return Ok(None);
+            }
+            return Ok(Some((out, false)));
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if out.len() + pos > max {
+                return Err(LineReadError::TooLarge);
+            }
+            out.extend_from_slice(&available[..pos]);
+            reader.consume(take);
+            return Ok(Some((out, true)));
+        }
+        if out.len() + available.len() > max {
+            return Err(LineReadError::TooLarge);
+        }
+        out.extend_from_slice(available);
+        let n = available.len();
+        reader.consume(n);
+    }
 }
 
 /// Parse one `{"seq":…,"hash":…}` object from `text` (optional surrounding WS).
@@ -370,38 +437,6 @@ fn read_u64_token(bytes: &[u8], i: usize) -> Result<(u64, usize), AuditAnchorErr
     Ok((value, j))
 }
 
-/// Split `text` into lines, reporting whether each was newline-terminated.
-///
-/// The final segment without a trailing `\n` is still returned (caller detects
-/// truncated JSONL). Strips a single trailing `\r` (CRLF).
-fn split_lines_keep_empty(text: &str) -> Vec<(&str, bool)> {
-    let mut out = Vec::new();
-    let bytes = text.as_bytes();
-    let mut start = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
-            let mut end = i;
-            if end > start && bytes[end - 1] == b'\r' {
-                end -= 1;
-            }
-            out.push((&text[start..end], true));
-            i += 1;
-            start = i;
-            continue;
-        }
-        i += 1;
-    }
-    if start < bytes.len() {
-        let mut end = bytes.len();
-        if end > start && bytes[end - 1] == b'\r' {
-            end -= 1;
-        }
-        out.push((&text[start..end], false));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,6 +575,21 @@ mod tests {
     }
 
     fn decode_fixture_bytes(case: &serde_json::Value) -> Vec<u8> {
+        if let Some(n) = case
+            .get("synthesize_oversize_line")
+            .and_then(|v| v.as_u64())
+        {
+            // One JSONL line longer than MAX_CHECKPOINT_LINE_BYTES, newline-terminated.
+            let mut out = br#"{"seq":1,"hash":"sha256:0000000000000000000000000000000000000000000000000000000000000000","pad":""#
+                .to_vec();
+            while out.len() < n as usize {
+                out.push(b'a');
+            }
+            out.push(b'"');
+            out.push(b'}');
+            out.push(b'\n');
+            return out;
+        }
         if let Some(n) = case.get("synthesize_oversize").and_then(|v| v.as_u64()) {
             let mut out = br#"{"seq":1,"hash":"sha256:0000000000000000000000000000000000000000000000000000000000000000","pad":""#
                 .to_vec();
@@ -569,7 +619,41 @@ mod tests {
             }
             return out;
         }
-        panic!("case needs text, bytes_hex, lines, or synthesize_oversize");
+        panic!(
+            "case needs text, bytes_hex, lines, synthesize_oversize, or synthesize_oversize_line"
+        );
+    }
+
+    #[test]
+    fn checkpoint_line_over_per_line_cap() {
+        let mut line = format!(
+            "{{\"seq\":1,\"hash\":\"{AUDIT_CHAIN_GENESIS_HASH}\",\"pad\":\""
+        )
+        .into_bytes();
+        while line.len() <= MAX_CHECKPOINT_LINE_BYTES {
+            line.push(b'a');
+        }
+        line.extend_from_slice(b"\"}\n");
+        assert!(matches!(
+            parse_checkpoint_anchor_bytes(&line),
+            Err(AuditAnchorError::LineTooLarge { line_no: 1 })
+        ));
+    }
+
+    #[test]
+    fn checkpoint_many_lines_over_former_whole_file_cap() {
+        // Former whole-file cap was 1 MiB; ~12k tip pins exceed that.
+        let h = AUDIT_CHAIN_GENESIS_HASH;
+        let mut body = Vec::new();
+        for seq in 1u64..=12_500 {
+            body.extend_from_slice(format_audit_anchor(seq, h).as_bytes());
+            body.push(b'\n');
+        }
+        assert!(body.len() > 1024 * 1024, "fixture must exceed former 1 MiB cap");
+        let pins = parse_checkpoint_anchor_bytes(&body).unwrap();
+        assert_eq!(pins.len(), 12_500);
+        assert_eq!(pins[0].seq, 1);
+        assert_eq!(pins[12_499].seq, 12_500);
     }
 
     fn assert_parse_case(

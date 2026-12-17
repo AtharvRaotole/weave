@@ -9,8 +9,13 @@
     `--audit-checkpoint-every N`) appends mid-chain JSONL pins (requires
     `--audit-chain`). Startup verifies any existing head/checkpoint under the
     exclusive audit-log lock and **refuses to overwrite** on truncation /
-    rewrite-from-genesis / empty-log mismatch. Anchor updates run inside that
-    same lock so concurrent writers keep checkpoint `seq` monotonic.
+    rewrite-from-genesis / empty-log mismatch / existing **0-byte head**.
+    Missing checkpoint files are created only after verification succeeds.
+    Anchor updates run inside that same lock so concurrent writers keep
+    checkpoint `seq` monotonic.
+  - Checkpoint anchors are **streamed** with a **64 KiB per-line** cap (no
+    whole-file 1 MiB limit) so tens of thousands of pins restart and verify
+    in O(N). Head anchors keep the tight whole-file size cap.
   - `weave audit --head-anchor PATH` / `--checkpoint PATH` verify those files
     (hardened regular-file reads; strict `u64` tokens; BOM / unknown /
     duplicate-key / oversize fail closed; zero-echo errors).

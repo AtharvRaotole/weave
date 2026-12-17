@@ -5,7 +5,6 @@ from weave.agent_tool import WeaveTool
 from weave.errors import ToolError
 from weave.governance import (
     AUDIT_CHAIN_GENESIS_HASH,
-    MAX_CHECKPOINT_ANCHOR_BYTES,
     MAX_CHECKPOINT_LINE_BYTES,
     MAX_HEAD_ANCHOR_BYTES,
     MAX_POLICY_BYTES,
@@ -50,7 +49,6 @@ except PackageNotFoundError:  # running from a source tree without an install
 
 __all__ = [
     "AUDIT_CHAIN_GENESIS_HASH",
-    "MAX_CHECKPOINT_ANCHOR_BYTES",
     "MAX_CHECKPOINT_LINE_BYTES",
     "MAX_HEAD_ANCHOR_BYTES",
     "MAX_POLICY_BYTES",

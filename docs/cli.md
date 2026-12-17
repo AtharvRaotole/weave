@@ -309,7 +309,7 @@ Flags:
 | `--expected-head sha256:HEX` | Requires `--verify-chain`. After a successful chain verify, require the final `chain_head` equal this digest (strict `sha256:` + 64 lowercase hex). Empty logs match only the genesis sentinel. Mismatch exits 1 naming expected vs actual. |
 | `--anchor SEQ:sha256:HEX` | Requires `--verify-chain`. During streaming verify, require entry `SEQ` (`u64 >= 1`, no leading zeros) to have this `entry_hash`. If the log never reaches `SEQ` (truncated/rolled back/empty), exit 1. May be combined with `--expected-head`. |
 | `--head-anchor PATH` | Requires `--verify-chain`. Load a weave-mcp head-anchor file (`{"seq":N,"hash":"sha256:…"}`, max 4 KiB, regular file only) and require the verified tip `(chain_last_seq, chain_head)` to match. `seq == 0` pins an empty log to the genesis head. |
-| `--checkpoint PATH` | Requires `--verify-chain`. Load a weave-mcp checkpoint-anchor JSONL file (strictly increasing `seq >= 1`, max 1 MiB) and require each pin's `entry_hash` during streaming verify. Empty checkpoint files are a no-op. |
+| `--checkpoint PATH` | Requires `--verify-chain`. Load a weave-mcp checkpoint-anchor JSONL file (strictly increasing `seq >= 1`, streamed with a per-line cap; no whole-file size limit) and require each pin's `entry_hash` during streaming verify. Empty checkpoint files are a no-op. |
 
 Examples:
 
