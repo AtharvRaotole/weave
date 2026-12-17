@@ -63,10 +63,7 @@ fn policy_flag_fails_closed_at_startup() {
     let missing = dir.join("missing.json");
     let (code, _, stderr) = mcp_bin(&["--policy", missing.to_str().unwrap()]);
     assert_ne!(code, 0, "{stderr}");
-    assert!(
-        stderr.contains("No such file") || stderr.contains("not found") || stderr.contains("os error"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("policy file is unreadable"), "{stderr}");
 
     let malformed = dir.join("bad.json");
     fs::write(&malformed, "{ not json").unwrap();
@@ -78,19 +75,15 @@ fn policy_flag_fails_closed_at_startup() {
     fs::write(&unknown, r#"{ "forbid_write": true }"#).unwrap();
     let (code, _, stderr) = mcp_bin(&["--policy", unknown.to_str().unwrap()]);
     assert_ne!(code, 0, "{stderr}");
-    assert!(
-        stderr.contains("invalid policy JSON") || stderr.contains("unknown field"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("unknown field"), "{stderr}");
+    assert!(!stderr.contains("forbid_write"), "zero-echo violated: {stderr}");
 
     let typo_effect = dir.join("typo_effect.json");
     fs::write(&typo_effect, r#"{ "deny_effects": ["ireversible"] }"#).unwrap();
     let (code, _, stderr) = mcp_bin(&["--policy", typo_effect.to_str().unwrap()]);
     assert_ne!(code, 0, "{stderr}");
-    assert!(
-        stderr.contains("unknown deny_effects") || stderr.contains("ireversible"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("invalid effect"), "{stderr}");
+    assert!(!stderr.contains("ireversible"), "zero-echo violated: {stderr}");
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -224,12 +224,14 @@ impl Upstream {
         let stderr = match &config.stderr {
             StderrMode::Discard => Stdio::null(),
             StderrMode::Inherit => Stdio::inherit(),
-            StderrMode::File(path) => std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .map(Stdio::from)
-                .map_err(|err| format!("upstream `{}`: cannot open stderr file: {err}", config.name))?,
+            StderrMode::File(path) => {
+                // Upstream stderr can carry secrets (see privacy.rs). Open with
+                // O_NONBLOCK + fd fstat + 0600 so a FIFO/`/dev/null` cannot hang
+                // connect(), and the log is never world-readable.
+                Stdio::from(open_stderr_log(path).map_err(|err| {
+                    format!("upstream `{}`: {err}", config.name)
+                })?)
+            }
         };
         let mut command = Command::new(&config.command);
         command.args(&config.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr);
@@ -576,6 +578,24 @@ pub fn plain_json(value: &Value) -> Json {
     }
 }
 
+/// Open an upstream stderr log as a private regular file (`0600`).
+///
+/// Fail closed on directories / FIFOs / devices without hanging (`O_NONBLOCK` +
+/// fd `fstat`). Error text is zero-echo (never interpolates the path).
+pub(crate) fn open_stderr_log(path: &std::path::Path) -> Result<std::fs::File, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    crate::fsutil::open_regular_file_private(path, options).map_err(|err| match err {
+        crate::fsutil::RegularFileError::Directory => "stderr path is a directory".to_string(),
+        crate::fsutil::RegularFileError::NotRegular => {
+            "stderr path is not a regular file".to_string()
+        }
+        crate::fsutil::RegularFileError::Unreadable => {
+            "stderr path is unreadable or not writable".to_string()
+        }
+    })
+}
+
 #[cfg(test)]
 mod shape_tests {
     use super::*;
@@ -619,5 +639,114 @@ mod shape_tests {
         assert_eq!(config.results["read_text_file"], ResultShape::Text);
         assert_eq!(config.examples["list_directory"], json!({"path": "/tmp"}));
         assert!(UpstreamConfig::parse(&json!({"name": "fs", "command": "x", "results": {"a": "csv"}})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod stderr_file_tests {
+    use super::*;
+    use std::fs;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "weave-mcp-stderr-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir.join(name)
+    }
+
+    #[test]
+    fn creates_new_stderr_log_as_0600_on_unix() {
+        let path = temp_path("stderr.log");
+        let file = open_stderr_log(&path).unwrap();
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let _ = fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tightens_existing_0644_stderr_log_to_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let path = temp_path("stderr-existing.log");
+        fs::write(&path, b"stale\n").unwrap();
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o644);
+        fs::set_permissions(&path, perms).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+
+        let file = open_stderr_log(&path).unwrap();
+        drop(file);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "existing 0644 stderr log must be fchmod'd to 0600"
+        );
+        let _ = fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_fifo_stderr_without_hanging() {
+        let path = temp_path("stderr.fifo");
+        mkfifo(&path);
+        let started = Instant::now();
+        let err = open_stderr_log(&path).unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "stderr FIFO open hung: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            err.contains("not a regular file") || err.contains("unreadable"),
+            "{err}"
+        );
+        // Zero-echo: path must not appear in the error.
+        assert!(!err.contains(path.to_str().unwrap()), "{err}");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_directory_and_dev_null() {
+        let path = temp_path("dir-marker");
+        let parent = path.parent().unwrap().to_path_buf();
+        let err = open_stderr_log(&parent).unwrap_err();
+        assert!(err.contains("directory"), "{err}");
+
+        let err = open_stderr_log(std::path::Path::new("/dev/null")).unwrap_err();
+        assert!(
+            err.contains("not a regular file") || err.contains("unreadable"),
+            "{err}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn mkfifo(path: &std::path::Path) {
+        use std::ffi::CString;
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        unsafe extern "C" {
+            fn mkfifo(path: *const i8, mode: u32) -> i32;
+        }
+        let rc = unsafe { mkfifo(c_path.as_ptr(), 0o644) };
+        assert_eq!(rc, 0, "mkfifo failed for {}", path.display());
     }
 }

@@ -100,7 +100,89 @@ fn explicit_env_and_stderr_file() {
     assert!(logged.contains("UPSTREAM-STDERR-SECRET"), "{logged}");
     let run = replies[2]["result"]["content"][0]["text"].as_str().unwrap();
     assert!(run.contains("env: explicitly-passed") && !run.contains(ENV_SECRET), "{run}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "stderr file log must be owner-only (secrets)"
+        );
+    }
     let _ = std::fs::remove_file(log);
+}
+
+#[cfg(unix)]
+#[test]
+fn stderr_file_fifo_fails_closed_under_100ms_at_startup() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!("weave-privacy-fifo-{}", rand_suffix()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fifo = dir.join("stderr.fifo");
+    mkfifo(&fifo);
+
+    let config = dir.join("config.json");
+    std::fs::write(
+        &config,
+        json!({"upstreams": [upstream(json!({"stderr": {"file": fifo.to_str().unwrap()}}))]}).to_string(),
+    )
+    .unwrap();
+
+    let started = Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_weave-mcp"))
+        .args(["--config", config.to_str().unwrap()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code().unwrap_or(1), 0, "{stderr}");
+    assert!(
+        elapsed < Duration::from_millis(100),
+        "stderr FIFO hang: {elapsed:?}"
+    );
+    assert!(
+        stderr.contains("not a regular file") || stderr.contains("unreadable"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains(fifo.to_str().unwrap()),
+        "zero-echo violated: {stderr}"
+    );
+
+    // Pre-existing 0644 stderr log must tighten to 0600 on a successful open.
+    let existing = dir.join("stderr-existing.log");
+    std::fs::write(&existing, b"").unwrap();
+    let mut perms = std::fs::metadata(&existing).unwrap().permissions();
+    perms.set_mode(0o644);
+    std::fs::set_permissions(&existing, perms).unwrap();
+    let (replies, _) = run_session(upstream(json!({
+        "stderr": {"file": existing.to_str().unwrap()}
+    })));
+    assert!(!replies.is_empty());
+    assert_eq!(
+        std::fs::metadata(&existing).unwrap().permissions().mode() & 0o777,
+        0o600,
+        "pre-existing 0644 stderr log must be fchmod'd to 0600"
+    );
+
+    let _ = std::fs::remove_file(&fifo);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+fn mkfifo(path: &std::path::Path) {
+    use std::ffi::CString;
+    let c_path = CString::new(path.to_str().unwrap()).unwrap();
+    unsafe extern "C" {
+        fn mkfifo(path: *const i8, mode: u32) -> i32;
+    }
+    let rc = unsafe { mkfifo(c_path.as_ptr(), 0o644) };
+    assert_eq!(rc, 0, "mkfifo failed for {}", path.display());
 }
 
 #[test]

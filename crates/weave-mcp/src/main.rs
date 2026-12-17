@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 fn main() {
     if let Err(err) = serve() {
-        eprintln!("weave-mcp: {err}");
+        // Escape C0/C1/DEL/ANSI so hostile policy/config paths cannot inject
+        // terminal control sequences via stderr.
+        eprintln!("weave-mcp: {}", weave_mcp::escape_cli_error(&err));
         std::process::exit(1);
     }
 }
@@ -297,9 +299,11 @@ fn config_from_args() -> Result<Mode, String> {
         None => weave_mcp::ServerConfig::default(),
     };
     // Fail closed at startup: missing / unreadable / malformed / unknown keys /
-    // invalid deny_effects must exit non-zero before serving anything.
+    // invalid deny_effects / empty or duplicate tool entries must exit
+    // non-zero before serving anything. Uses O_NONBLOCK + fstat + 1 MiB cap
+    // with strictly zero-echo error messages (parity with weave-cli).
     if let Some(policy_path) = policy_path {
-        let policy = weave::load_policy_file(std::path::Path::new(&policy_path))?;
+        let policy = weave_mcp::load_server_policy(std::path::Path::new(&policy_path))?;
         config = config.with_policy(policy);
     }
     // Fail closed: --approval-secret-env VAR with unset/empty VAR exits non-zero.
