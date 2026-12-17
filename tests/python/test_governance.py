@@ -207,8 +207,32 @@ def test_cedar_policy_request_shape_and_mock_evaluator():
     req = seen["request"]
     assert req["principal"].startswith("User::")
     assert "close_ticket" in req["context"]["tools"] and "send_email" in req["context"]["tools"]
-    assert req["context"]["role"] == "ops"
+    assert req["context"]["context"]["role"] == "ops"
     assert req["context"]["plan_hash"] == plan_hash(plan)
+
+
+def test_cedar_policy_caller_context_cannot_clobber_plan_fields():
+    seen = {}
+
+    def evaluator(request):
+        seen["request"] = request
+        return "Allow"
+
+    policy = CedarPolicy(evaluator=evaluator)
+    plan = _plan_for('send_email("a", "b")\n')
+    digest = plan_hash(plan)
+    decision = policy.evaluate(
+        plan,
+        {"may_write": False, "plan_hash": "forged", "calls": [], "role": "attacker"},
+    )
+    assert decision.effect == "allow"
+    ctx = seen["request"]["context"]
+    assert ctx["may_write"] is True
+    assert ctx["plan_hash"] == digest
+    assert ctx["calls"] and ctx["calls"][0]["tool"] == "send_email"
+    assert ctx["context"]["may_write"] is False
+    assert ctx["context"]["plan_hash"] == "forged"
+    assert ctx["context"]["role"] == "attacker"
 
 
 def test_cedar_policy_fail_closed_without_evaluator():
@@ -261,26 +285,47 @@ def test_unsigned_receipt_verifies_by_hash_only():
 
 def test_memory_ledger_commit_dedup_and_pending_halt():
     ledger = MemoryWriteLedger()
+    digest = "plan-digest"
+    run_id = "halt-run"
+    arguments = {"args": ["o1", 1], "kwargs": {}}
+    arguments_digest = args_hash(arguments)
     key = idempotency_key(
-        plan_hash_value="p", call_index=0, tool_name="refund", arguments_hash=args_hash({"x": 1})
+        plan_hash_value=digest,
+        call_index=0,
+        tool_name="refund",
+        arguments_hash=arguments_digest,
+        run_id=run_id,
     )
-    row, created = ledger.begin(key, tool_name="refund")
+    row, created = ledger.begin(
+        key, tool_name="refund", plan_hash=digest, args_hash=arguments_digest
+    )
     assert created and row.status == "pending"
     ledger.commit(key, {"ok": True})
     assert ledger.get(key).status == "committed" and ledger.get(key).result == {"ok": True}
 
-    again, created = ledger.begin(key, tool_name="refund")
+    again, created = ledger.begin(
+        key, tool_name="refund", plan_hash=digest, args_hash=arguments_digest
+    )
     assert not created and again.status == "committed"
 
-    key2 = key + ":other"
-    ledger.begin(key2, tool_name="refund")
-    with pytest.raises(IndeterminateWriteError):
-        guard = LedgerGuard(ledger)
-        guard.begin_run(plan_hash_value="p")
-        # Simulate a second attempt against an existing pending key via public API:
-        existing = ledger.get(key2)
-        assert existing.status == "pending"
-        raise IndeterminateWriteError(f"refusing: {existing.status}")
+    # Pending row: LedgerGuard must halt instead of invoking the write.
+    pending_key = idempotency_key(
+        plan_hash_value=digest,
+        call_index=0,
+        tool_name="refund",
+        arguments_hash=args_hash({"args": ["o2", 2], "kwargs": {}}),
+        run_id="pending-halt",
+    )
+    pending_args = args_hash({"args": ["o2", 2], "kwargs": {}})
+    ledger.begin(
+        pending_key, tool_name="refund", plan_hash=digest, args_hash=pending_args
+    )
+    guard = LedgerGuard(ledger)
+    guard.begin_run(plan_hash_value=digest, run_id="pending-halt")
+    wrapped = guard.wrap(refund)
+    with pytest.raises(IndeterminateWriteError, match="pending"):
+        wrapped("o2", 2)
+    assert ("refund", "o2", 2) not in CALLS
 
 
 def test_sqlite_ledger_crash_recovery_and_resolution(tmp_path: Path):
@@ -329,14 +374,17 @@ def test_ledger_guard_halts_on_pending(tmp_path: Path):
     plan = _plan_for('refund("o2", 9)\n')
     digest = plan_hash(plan)
     guard.begin_run(plan_hash_value=digest, run_id="pending-run")
+    arguments_digest = args_hash({"args": ["o2", 9], "kwargs": {}})
     key = idempotency_key(
         plan_hash_value=digest,
         call_index=0,
         tool_name="refund",
-        arguments_hash=args_hash({"args": ["o2", 9], "kwargs": {}}),
+        arguments_hash=arguments_digest,
         run_id="pending-run",
     )
-    ledger.begin(key, tool_name="refund")
+    ledger.begin(
+        key, tool_name="refund", plan_hash=digest, args_hash=arguments_digest
+    )
     wrapped = guard.wrap(refund)
     with pytest.raises(IndeterminateWriteError, match="pending"):
         wrapped("o2", 9)
@@ -461,8 +509,30 @@ def test_weave_tool_write_ledger_dedup_and_indeterminate(tmp_path: Path):
     out = tool.run('print(refund("o9", 3))\n')
     assert out.startswith("error:") and "indeterminate" in out
     assert CALLS == [("refund", "o9", 3)]
-    assert "operator review" not in out or True  # message is structured, may omit detail
+    # Ledger error detail is host-internal; model output names the status only.
+    assert "operator review" not in out
     ledger.close()
+
+
+def test_run_id_collision_with_different_args_fails_closed():
+    """Same run_id + call index must never return another call's committed result."""
+
+    @weave.declare(effect="irreversible")
+    def charge(user_id: str, cents: int) -> dict:
+        CALLS.append(("charge", user_id, cents))
+        return {"charged": cents}
+
+    ledger = MemoryWriteLedger()
+    tool = weave.WeaveTool(
+        [charge], write_ledger=ledger, run_id="job-42", approve=lambda p: True
+    )
+    assert tool.run('print(charge("u1", 500))\n') == "{'charged': 500}\n"
+    assert CALLS == [("charge", "u1", 500)]
+
+    out = tool.run('print(charge("u2", 9900))\n')
+    assert CALLS == [("charge", "u1", 500)], "second charge must not run or false-dedup"
+    assert out.startswith("error:") and "collides with a different write" in out
+    assert "{'charged': 500}" not in out and "{'charged': 9900}" not in out
 
 
 def test_weave_tool_receipt_exposed_without_secret_material():

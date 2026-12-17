@@ -14,8 +14,8 @@ Related: [production](production.md), [privacy](privacy.md),
 | --- | --- | --- | --- |
 | Policy engine | `WeaveTool(..., policy=...)` | After static check, before any tool call | `deny` / evaluator errors abort; messages redact host exceptions |
 | Human / host approval | `approve=` (existing) | Writing plans, or whenever policy returns `require_approval` | `[not approved]`; approval exceptions redact like tools |
-| Approval receipt | automatic when a writing plan is allowed; optional `receipt_secret=` | Issued after policy/approve, verified immediately before execution | Fail closed on hash / HMAC mismatch (TOCTOU) |
-| Write ledger | `write_ledger=` | Around each `reversible` / `irreversible` call | `committed` returns the stored result; `pending` / `indeterminate` / `failed` refuse to double-fire |
+| Approval receipt | automatic when a writing plan is allowed; HMAC when `receipt_secret=` is set | Issued after policy/approve; re-hashed and verified immediately before execution | Fail closed on plan-hash / HMAC mismatch |
+| Write ledger | `write_ledger=` | Around each `reversible` / `irreversible` call | `committed` returns the stored result only when tool/args match; `pending` / `indeterminate` / `failed` / identity mismatch refuse to double-fire |
 
 Nothing here changes scripts that only read, unless a policy explicitly
 `require_approval`s them.
@@ -52,17 +52,20 @@ tool = weave.WeaveTool(
     approve=lambda plan: True,          # host UI / ticket / break-glass
     write_ledger=ledger,
     receipt_secret="replace-me",        # HMAC-SHA256 over the receipt body
-    run_id="job-42",                    # stable idempotency scope for retries
+    run_id="job-42",                    # retry scope; rows still bind tool+args
 )
 
 print(tool.run('u = get_user("u1")\nprint(charge(u["id"], 500))\n'))
 print(tool.last_receipt.to_dict())      # audit trail; never contains the secret
 print(tool.last_policy_decision)        # PolicyDecision(...)
+# A later script with different arguments under the same run_id fails closed
+# (never silently returns the first charge's result).
 ```
 
 On a successful writing run, `tool.last_receipt` holds an
 `ApprovalReceipt(plan_hash=..., approved_at=..., approver=..., policy_id=...,
-allowed_writes=..., signature=...)`. Verify offline with
+allowed_writes=..., signature=...)`. HMAC signing requires `receipt_secret=`;
+without it the receipt is hash-only. Verify offline with
 `weave.verify_receipt(receipt, expected_plan_hash, secret)`.
 
 ## Policy engine
@@ -134,7 +137,8 @@ policy = CedarPolicy(
     action='Action::"run_plan"',
     resource='Resource::"weave_plan"',
 )
-# request["context"] includes plan_hash, tools, effects, normalized calls, ...
+# request["context"] includes plan_hash, tools, effects, normalized calls;
+# caller policy_context is nested under request["context"]["context"].
 ```
 
 ### Interaction with `approve=`
@@ -158,9 +162,11 @@ assert verify_receipt(receipt, plan_hash(plan), secret="...")
 
 `plan_hash` is SHA-256 over canonical sorted-key JSON of the normalized call
 list (tool, effect, counts, args, writes, positions) plus plan totals. Receipts
-store `allowed_writes` (tool names) and an optional HMAC-SHA256 `signature`
-verified with `hmac.compare_digest`. WeaveTool re-checks the receipt against
-the live plan hash immediately before execution so a swapped plan fails closed.
+store `allowed_writes` (tool names) and, when `receipt_secret=` is supplied, an
+HMAC-SHA256 `signature` verified with `hmac.compare_digest`. WeaveTool re-hashes
+the live plan and verifies the receipt immediately before execution: that catches
+in-process plan mutation during an `approve=` / policy callback (a TOCTOU window
+inside the host process), not a distributed race against an external planner.
 
 Receipts are exposed on `tool.last_receipt` for audit logs and traces. The
 signing secret never appears in the receipt dict or model-facing output.
@@ -168,8 +174,11 @@ signing secret never appears in the receipt dict or model-facing output.
 ## Idempotent write ledger
 
 Keys default to `(plan_hash, call_index, tool_name, args_hash)`. Pass `run_id=`
-to WeaveTool to use `(run_id, call_index)` instead — useful when a job retries
-the same script after a crash.
+to WeaveTool to key rows as `(run_id, call_index)` so a job can retry the **same**
+script after a crash. Every row still stores `plan_hash`, `tool_name`, and
+`args_hash`; on a key hit the guard checks those fields and raises
+`IndeterminateWriteError` if they differ — so a second script under the same
+`run_id` cannot silently return another call's committed result.
 
 Lifecycle:
 
@@ -181,8 +190,8 @@ pending → committed (stores a JSON-safe result)
 
 Before each write:
 
-- **committed** → return the stored result; do not call the tool again
-- **pending** / **indeterminate** / **failed** → raise
+- **committed** and identity matches → return the stored result; do not call again
+- **pending** / **indeterminate** / **failed**, or identity mismatch → raise
   `IndeterminateWriteError` (a `ToolError`) so the model sees a clear refusal
   instead of a double charge
 
@@ -192,7 +201,7 @@ Before each write:
 from weave import MemoryWriteLedger, SqliteWriteLedger
 
 memory = MemoryWriteLedger()
-sqlite = SqliteWriteLedger("var/writes.sqlite")  # WAL mode, atomic transactions
+sqlite = SqliteWriteLedger("var/writes.sqlite")  # WAL + synchronous=FULL
 
 # After a crash, pending rows are still pending on disk:
 n = sqlite.recover_pending()          # mark them indeterminate

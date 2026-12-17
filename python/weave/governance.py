@@ -133,7 +133,14 @@ def idempotency_key(
     arguments_hash: str,
     run_id: str | None = None,
 ) -> str:
-    """Deterministic ledger key. Prefer ``run_id`` + call index when supplied."""
+    """Deterministic ledger key.
+
+    With ``run_id``, the key is ``{run_id}:{call_index}`` so a job can retry the
+    same script after a crash. Rows still store ``plan_hash``, ``tool_name`` and
+    ``args_hash``; :class:`LedgerGuard` verifies those on every hit so a later
+    script cannot reuse another call's committed result under the same index.
+    Without ``run_id``, the key already includes tool and argument identity.
+    """
     if run_id is not None:
         if type(run_id) is not str or not run_id.strip():
             raise ValueError("run_id must be a non-empty string")
@@ -517,6 +524,9 @@ class CedarPolicy:
             "action": self.action,
             "resource": self.resource,
             "context": {
+                # Plan fields are authoritative. Caller policy_context is nested
+                # under "context" (same shape as OpaPolicy) so it cannot clobber
+                # plan_hash / may_write / calls.
                 "plan_hash": plan_hash(plan),
                 "may_write": bool(plan.get("may_write")),
                 "max_effect": plan.get("max_effect"),
@@ -524,7 +534,7 @@ class CedarPolicy:
                 "tools": tools,
                 "effects": effects,
                 "calls": _normalized_plan_calls(plan),
-                **dict(context or {}),
+                "context": dict(context or {}),
             },
         }
 
@@ -708,6 +718,8 @@ class WriteRecord:
     key: str
     status: WriteStatus
     tool_name: str = ""
+    plan_hash: str = ""
+    args_hash: str = ""
     result: Any = None
     error: str | None = None
     updated_at: str = field(default_factory=_utc_now_iso)
@@ -717,10 +729,30 @@ class WriteRecord:
             "key": self.key,
             "status": self.status,
             "tool_name": self.tool_name,
+            "plan_hash": self.plan_hash,
+            "args_hash": self.args_hash,
             "result": self.result,
             "error": self.error,
             "updated_at": self.updated_at,
         }
+
+
+def assert_write_identity(
+    record: WriteRecord,
+    *,
+    tool_name: str,
+    plan_hash_value: str,
+    args_hash_value: str,
+) -> None:
+    """Fail closed when a ledger hit belongs to a different write."""
+    if (
+        record.tool_name != tool_name
+        or record.plan_hash != plan_hash_value
+        or record.args_hash != args_hash_value
+    ):
+        raise IndeterminateWriteError(
+            f"refusing to re-run {tool_name}: ledger key collides with a different write"
+        )
 
 
 @runtime_checkable
@@ -728,12 +760,20 @@ class WriteLedger(Protocol):
     def get(self, key: str) -> WriteRecord | None:
         ...
 
-    def begin(self, key: str, *, tool_name: str = "") -> tuple[WriteRecord, bool]:
+    def begin(
+        self,
+        key: str,
+        *,
+        tool_name: str = "",
+        plan_hash: str = "",
+        args_hash: str = "",
+    ) -> tuple[WriteRecord, bool]:
         """Insert ``pending`` or return the existing row.
 
         Returns ``(record, created)``. ``created`` is True only when this call
         inserted the pending row; callers that see ``created=False`` must not
-        invoke the side effect.
+        invoke the side effect. Stored ``tool_name`` / ``plan_hash`` /
+        ``args_hash`` identify the write for collision checks.
         """
 
     def commit(self, key: str, result: Any) -> WriteRecord:
@@ -776,12 +816,25 @@ class MemoryWriteLedger:
             row = self._rows.get(key)
             return None if row is None else WriteRecord(**row.to_dict())
 
-    def begin(self, key: str, *, tool_name: str = "") -> tuple[WriteRecord, bool]:
+    def begin(
+        self,
+        key: str,
+        *,
+        tool_name: str = "",
+        plan_hash: str = "",
+        args_hash: str = "",
+    ) -> tuple[WriteRecord, bool]:
         with self._lock:
             existing = self._rows.get(key)
             if existing is not None:
                 return WriteRecord(**existing.to_dict()), False
-            row = WriteRecord(key=key, status="pending", tool_name=tool_name)
+            row = WriteRecord(
+                key=key,
+                status="pending",
+                tool_name=tool_name,
+                plan_hash=plan_hash,
+                args_hash=args_hash,
+            )
             self._rows[key] = row
             return WriteRecord(**row.to_dict()), True
 
@@ -854,18 +907,35 @@ class SqliteWriteLedger:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
-            self._conn.execute("PRAGMA synchronous=NORMAL")
+            # FULL + busy_timeout: committed receipts survive power loss; writers wait
+            # briefly under contention instead of failing spuriously.
+            self._conn.execute("PRAGMA synchronous=FULL")
+            self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS write_ledger (
                     key TEXT PRIMARY KEY,
                     status TEXT NOT NULL,
                     tool_name TEXT NOT NULL DEFAULT '',
+                    plan_hash TEXT NOT NULL DEFAULT '',
+                    args_hash TEXT NOT NULL DEFAULT '',
                     result_json TEXT,
                     error TEXT,
                     updated_at TEXT NOT NULL
                 )
                 """
+            )
+            self._migrate_identity_columns()
+
+    def _migrate_identity_columns(self) -> None:
+        cols = {row[1] for row in self._conn.execute("PRAGMA table_info(write_ledger)")}
+        if "plan_hash" not in cols:
+            self._conn.execute(
+                "ALTER TABLE write_ledger ADD COLUMN plan_hash TEXT NOT NULL DEFAULT ''"
+            )
+        if "args_hash" not in cols:
+            self._conn.execute(
+                "ALTER TABLE write_ledger ADD COLUMN args_hash TEXT NOT NULL DEFAULT ''"
             )
 
     def close(self) -> None:
@@ -875,17 +945,26 @@ class SqliteWriteLedger:
     def get(self, key: str) -> WriteRecord | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT key, status, tool_name, result_json, error, updated_at FROM write_ledger WHERE key = ?",
+                "SELECT key, status, tool_name, plan_hash, args_hash, result_json, error, updated_at "
+                "FROM write_ledger WHERE key = ?",
                 (key,),
             ).fetchone()
             return None if row is None else self._row(row)
 
-    def begin(self, key: str, *, tool_name: str = "") -> tuple[WriteRecord, bool]:
+    def begin(
+        self,
+        key: str,
+        *,
+        tool_name: str = "",
+        plan_hash: str = "",
+        args_hash: str = "",
+    ) -> tuple[WriteRecord, bool]:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 existing = self._conn.execute(
-                    "SELECT key, status, tool_name, result_json, error, updated_at FROM write_ledger WHERE key = ?",
+                    "SELECT key, status, tool_name, plan_hash, args_hash, result_json, error, updated_at "
+                    "FROM write_ledger WHERE key = ?",
                     (key,),
                 ).fetchone()
                 if existing is not None:
@@ -893,11 +972,19 @@ class SqliteWriteLedger:
                     return self._row(existing), False
                 now = _utc_now_iso()
                 self._conn.execute(
-                    "INSERT INTO write_ledger(key, status, tool_name, result_json, error, updated_at) VALUES (?, ?, ?, NULL, NULL, ?)",
-                    (key, "pending", tool_name, now),
+                    "INSERT INTO write_ledger(key, status, tool_name, plan_hash, args_hash, "
+                    "result_json, error, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?)",
+                    (key, "pending", tool_name, plan_hash, args_hash, now),
                 )
                 self._conn.execute("COMMIT")
-                return WriteRecord(key=key, status="pending", tool_name=tool_name, updated_at=now), True
+                return WriteRecord(
+                    key=key,
+                    status="pending",
+                    tool_name=tool_name,
+                    plan_hash=plan_hash,
+                    args_hash=args_hash,
+                    updated_at=now,
+                ), True
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
@@ -920,7 +1007,8 @@ class SqliteWriteLedger:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 row = self._conn.execute(
-                    "SELECT key, status, tool_name, result_json, error, updated_at FROM write_ledger WHERE key = ?",
+                    "SELECT key, status, tool_name, plan_hash, args_hash, result_json, error, updated_at "
+                    "FROM write_ledger WHERE key = ?",
                     (key,),
                 ).fetchone()
                 if row is None:
@@ -942,6 +1030,8 @@ class SqliteWriteLedger:
                     key=key,
                     status=status,
                     tool_name=row["tool_name"],
+                    plan_hash=row["plan_hash"],
+                    args_hash=row["args_hash"],
                     result=json.loads(result_json) if result_json else None,
                     error=error,
                     updated_at=now,
@@ -970,7 +1060,8 @@ class SqliteWriteLedger:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 row = self._conn.execute(
-                    "SELECT key, status, tool_name, result_json, error, updated_at FROM write_ledger WHERE key = ?",
+                    "SELECT key, status, tool_name, plan_hash, args_hash, result_json, error, updated_at "
+                    "FROM write_ledger WHERE key = ?",
                     (key,),
                 ).fetchone()
                 if row is None:
@@ -990,6 +1081,8 @@ class SqliteWriteLedger:
                     key=key,
                     status=status,
                     tool_name=row["tool_name"],
+                    plan_hash=row["plan_hash"],
+                    args_hash=row["args_hash"],
                     result=result if status == "committed" else None,
                     error=error,
                     updated_at=now,
@@ -1005,6 +1098,8 @@ class SqliteWriteLedger:
             key=row["key"],
             status=row["status"],
             tool_name=row["tool_name"],
+            plan_hash=row["plan_hash"] if "plan_hash" in row.keys() else "",
+            args_hash=row["args_hash"] if "args_hash" in row.keys() else "",
             result=result,
             error=row["error"],
             updated_at=row["updated_at"],
@@ -1077,14 +1172,31 @@ class LedgerGuard:
 
             existing = guard.ledger.get(key)
             if existing is not None:
+                assert_write_identity(
+                    existing,
+                    tool_name=name,
+                    plan_hash_value=plan_digest,
+                    args_hash_value=arguments_digest,
+                )
                 if existing.status == "committed":
                     return existing.result
                 raise IndeterminateWriteError(
                     f"refusing to re-run {name}: ledger status is {existing.status} for this write"
                 )
 
-            begun, created = guard.ledger.begin(key, tool_name=name)
+            begun, created = guard.ledger.begin(
+                key,
+                tool_name=name,
+                plan_hash=plan_digest,
+                args_hash=arguments_digest,
+            )
             if not created:
+                assert_write_identity(
+                    begun,
+                    tool_name=name,
+                    plan_hash_value=plan_digest,
+                    args_hash_value=arguments_digest,
+                )
                 if begun.status == "committed":
                     return begun.result
                 raise IndeterminateWriteError(

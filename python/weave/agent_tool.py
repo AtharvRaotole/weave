@@ -756,6 +756,8 @@ class WeaveTool:
             or self.ledger_guard is not None
             or self.persist_variables
             or self.reply
+            or self.policy is not None
+            or self.receipt_secret is not None
         )
 
     def _run_result(self, source: str, _cancel: dict | None = None) -> _Outcome:
@@ -998,6 +1000,8 @@ class WeaveTool:
             or self.reply
             or self.gate is not None
             or self.ledger_guard is not None
+            or self.policy is not None
+            or self.receipt_secret is not None
             or len(sources) < 2
         ):
             return [self.run(source) for source in sources]
