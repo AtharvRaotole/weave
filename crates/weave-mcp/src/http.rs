@@ -3,15 +3,18 @@
 //! Default mode remains stdio. This module serves:
 //! - `POST /mcp` — JSON-RPC requests/notifications (same dispatch as stdio)
 //! - `DELETE /mcp` — close an `Mcp-Session-Id`
+//! - `GET /mcp` — `405 Method Not Allowed` (no SSE stream)
 //! - `GET /healthz` — liveness probe
 //!
 //! Security defaults are fail-closed: non-loopback binds require a bearer
-//! token unless `--allow-unauthenticated-non-loopback` is set.
+//! token unless `--allow-unauthenticated-non-loopback` is set. Browser
+//! `Origin` headers are validated against loopback hosts and
+//! `--allowed-origin` (MCP DNS-rebinding protection).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -22,8 +25,15 @@ use crate::{handle_with_control, request_id_key, RequestControl, ServerConfig};
 
 /// Default HTTP body budget (1 MiB).
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
+/// Cap for the request line and each individual header line.
+pub const MAX_LINE_BYTES: usize = 8 * 1024;
+/// Cap for the sum of all header bytes (including CRLFs).
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_SESSIONS: usize = 1024;
+/// Hard cap on simultaneously handled TCP connections.
+pub const MAX_CONCURRENT_CONNECTIONS: usize = 128;
+/// Wall-clock budget for reading one HTTP request (headers + body).
+pub const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 const SESSION_IDLE: Duration = Duration::from_secs(30 * 60);
 
 /// Options for the Streamable HTTP listener.
@@ -33,6 +43,8 @@ pub struct HttpOptions {
     pub bearer_token: Option<String>,
     pub max_body_bytes: usize,
     pub allow_unauthenticated_non_loopback: bool,
+    /// Extra Origins allowed for browser clients (exact match, including scheme).
+    pub allowed_origins: Vec<String>,
 }
 
 impl HttpOptions {
@@ -121,6 +133,7 @@ pub fn serve(config: ServerConfig, opts: HttpOptions) -> Result<HttpServer, Stri
         sessions: Mutex::new(HashMap::new()),
         gate: RwLock::new(()),
         session_seq: AtomicU64::new(1),
+        active_connections: AtomicUsize::new(0),
     });
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_flag = shutdown.clone();
@@ -138,11 +151,49 @@ struct State {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     gate: RwLock<()>,
     session_seq: AtomicU64,
+    active_connections: AtomicUsize,
 }
 
 struct Session {
     active: Mutex<HashMap<String, RequestControl>>,
     last_used: Mutex<Instant>,
+}
+
+struct ConnectionGuard<'a> {
+    counter: &'a AtomicUsize,
+}
+
+impl Drop for ConnectionGuard<'_> {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct Deadline {
+    end: Instant,
+}
+
+impl Deadline {
+    fn new(limit: Duration) -> Self {
+        Self {
+            end: Instant::now() + limit,
+        }
+    }
+
+    fn remaining(&self) -> Result<Duration, ReadError> {
+        let now = Instant::now();
+        if now >= self.end {
+            return Err(ReadError::Timeout);
+        }
+        Ok(self.end - now)
+    }
+
+    fn apply_read_timeout(&self, stream: &mut TcpStream) -> Result<(), ReadError> {
+        let rem = self.remaining()?.max(Duration::from_millis(1));
+        stream
+            .set_read_timeout(Some(rem))
+            .map_err(|e| ReadError::Io(e.to_string()))
+    }
 }
 
 fn accept_loop(listener: TcpListener, state: Arc<State>, shutdown: Arc<AtomicBool>) -> Result<(), String> {
@@ -151,10 +202,29 @@ fn accept_loop(listener: TcpListener, state: Arc<State>, shutdown: Arc<AtomicBoo
         .map_err(|err| format!("listener: {err}"))?;
     while !shutdown.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok((mut stream, _)) => {
+                if shutdown.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let previous = state.active_connections.fetch_add(1, Ordering::SeqCst);
+                if previous >= MAX_CONCURRENT_CONNECTIONS {
+                    state.active_connections.fetch_sub(1, Ordering::SeqCst);
+                    let _ = write_raw(
+                        &mut stream,
+                        503,
+                        "Service Unavailable",
+                        "application/json",
+                        br#"{"error":"too many connections"}"#,
+                        &[],
+                    );
+                    continue;
+                }
                 let state = state.clone();
                 let shutdown = shutdown.clone();
                 thread::spawn(move || {
+                    let _guard = ConnectionGuard {
+                        counter: &state.active_connections,
+                    };
                     if shutdown.load(Ordering::SeqCst) {
                         return;
                     }
@@ -180,19 +250,73 @@ fn accept_loop(listener: TcpListener, state: Arc<State>, shutdown: Arc<AtomicBoo
 
 fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), String> {
     stream
-        .set_read_timeout(Some(Duration::from_secs(60)))
+        .set_write_timeout(Some(Duration::from_secs(30)))
         .map_err(|err| err.to_string())?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(60)))
-        .map_err(|err| err.to_string())?;
-    let request = match read_http_request(&mut stream, state.opts.max_body_bytes) {
+    let deadline = Deadline::new(REQUEST_DEADLINE);
+    let request = match read_http_request(&mut stream, state.opts.max_body_bytes, &deadline) {
         Ok(req) => req,
         Err(ReadError::PayloadTooLarge) => {
-            return write_raw(&mut stream, 413, "Payload Too Large", "application/json", br#"{"error":"payload too large"}"#);
+            // Do not drain the body: reply and close immediately.
+            return write_raw(
+                &mut stream,
+                413,
+                "Payload Too Large",
+                "application/json",
+                br#"{"error":"payload too large"}"#,
+                &[],
+            );
+        }
+        Err(ReadError::UriTooLong) => {
+            return write_raw(
+                &mut stream,
+                414,
+                "URI Too Long",
+                "application/json",
+                br#"{"error":"request line too long"}"#,
+                &[],
+            );
+        }
+        Err(ReadError::HeaderTooLarge) => {
+            return write_raw(
+                &mut stream,
+                431,
+                "Request Header Fields Too Large",
+                "application/json",
+                br#"{"error":"header fields too large"}"#,
+                &[],
+            );
+        }
+        Err(ReadError::NotImplemented(msg)) => {
+            let body = json!({"error": msg}).to_string();
+            return write_raw(
+                &mut stream,
+                501,
+                "Not Implemented",
+                "application/json",
+                body.as_bytes(),
+                &[],
+            );
         }
         Err(ReadError::BadRequest(msg)) => {
             let body = json!({"error": msg}).to_string();
-            return write_raw(&mut stream, 400, "Bad Request", "application/json", body.as_bytes());
+            return write_raw(
+                &mut stream,
+                400,
+                "Bad Request",
+                "application/json",
+                body.as_bytes(),
+                &[],
+            );
+        }
+        Err(ReadError::Timeout) => {
+            return write_raw(
+                &mut stream,
+                408,
+                "Request Timeout",
+                "application/json",
+                br#"{"error":"request timed out"}"#,
+                &[],
+            );
         }
         Err(ReadError::Io(err)) => return Err(err),
     };
@@ -205,6 +329,7 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), St
                 "Unauthorized",
                 "application/json",
                 br#"{"error":"unauthorized"}"#,
+                &[("WWW-Authenticate", "Bearer".into())],
             );
         }
     }
@@ -218,17 +343,97 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<State>) -> Result<(), St
                 "transport": "streamable-http"
             })
             .to_string();
-            write_raw(&mut stream, 200, "OK", "application/json", body.as_bytes())
+            write_raw(&mut stream, 200, "OK", "application/json", body.as_bytes(), &[])
         }
-        ("POST", "/mcp") => handle_mcp_post(&mut stream, state, &request),
-        ("DELETE", "/mcp") => handle_mcp_delete(&mut stream, state, &request),
+        ("GET", "/mcp") => write_raw(
+            &mut stream,
+            405,
+            "Method Not Allowed",
+            "application/json",
+            br#"{"error":"SSE stream not offered; use POST or DELETE"}"#,
+            &[("Allow", "POST, DELETE".into())],
+        ),
+        ("POST", "/mcp") => {
+            if let Err(resp) = check_origin(&request.headers, &state.opts.allowed_origins) {
+                return write_raw(
+                    &mut stream,
+                    403,
+                    "Forbidden",
+                    "application/json",
+                    resp.as_bytes(),
+                    &[],
+                );
+            }
+            handle_mcp_post(&mut stream, state, &request)
+        }
+        ("DELETE", "/mcp") => {
+            if let Err(resp) = check_origin(&request.headers, &state.opts.allowed_origins) {
+                return write_raw(
+                    &mut stream,
+                    403,
+                    "Forbidden",
+                    "application/json",
+                    resp.as_bytes(),
+                    &[],
+                );
+            }
+            handle_mcp_delete(&mut stream, state, &request)
+        }
         _ => write_raw(
             &mut stream,
             404,
             "Not Found",
             "application/json",
             br#"{"error":"not found"}"#,
+            &[],
         ),
+    }
+}
+
+/// MCP DNS-rebinding protection: when `Origin` is present, only loopback
+/// origins and explicitly configured `--allowed-origin` values are accepted.
+pub fn origin_is_allowed(origin: &str, allowed_origins: &[String]) -> bool {
+    let origin = origin.trim();
+    if origin.is_empty() {
+        return false;
+    }
+    if allowed_origins.iter().any(|item| item == origin) {
+        return true;
+    }
+    is_loopback_origin(origin)
+}
+
+fn is_loopback_origin(origin: &str) -> bool {
+    let Some((scheme, rest)) = origin.split_once("://") else {
+        return false;
+    };
+    if scheme != "http" && scheme != "https" {
+        return false;
+    }
+    let host = rest.split('/').next().unwrap_or("");
+    let host = host.split('?').next().unwrap_or("");
+    let host_lower = host.to_ascii_lowercase();
+    // Strip brackets for IPv6 literals before comparing the host part.
+    let (name, _port) = split_host_port(&host_lower);
+    matches!(name, "localhost" | "127.0.0.1" | "::1")
+}
+
+fn split_host_port(host: &str) -> (&str, Option<&str>) {
+    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.split_once(']')) {
+        let port = inner.1.strip_prefix(':').filter(|p| !p.is_empty());
+        return (inner.0, port);
+    }
+    match host.rsplit_once(':') {
+        Some((name, port)) if port.chars().all(|c| c.is_ascii_digit()) => (name, Some(port)),
+        _ => (host, None),
+    }
+}
+
+fn check_origin(headers: &[(String, String)], allowed: &[String]) -> Result<(), String> {
+    match header_value(headers, "origin") {
+        None => Ok(()),
+        Some(origin) if origin_is_allowed(&origin, allowed) => Ok(()),
+        Some(_) => Err(r#"{"error":"origin not allowed"}"#.into()),
     }
 }
 
@@ -240,38 +445,39 @@ fn handle_mcp_post(stream: &mut TcpStream, state: &Arc<State>, request: &HttpReq
             "Unsupported Media Type",
             "application/json",
             br#"{"error":"Content-Type must be application/json"}"#,
+            &[],
         );
     }
     let parsed: Json = match serde_json::from_slice(&request.body) {
         Ok(value) => value,
         Err(_) => {
-            // JSON-RPC parse error for a single request-shaped body.
             let body = json!({
                 "jsonrpc": "2.0",
                 "id": null,
                 "error": {"code": -32700, "message": "Parse error"}
             })
             .to_string();
-            return write_raw(stream, 200, "OK", "application/json", body.as_bytes());
+            return write_raw(stream, 200, "OK", "application/json", body.as_bytes(), &[]);
         }
     };
 
     prune_sessions(state);
     let session_header = header_value(&request.headers, "mcp-session-id");
     let (session, session_id, is_new) = match resolve_session(state, session_header.as_deref(), &parsed) {
-        Ok(Some(resolved)) => resolved,
-        Ok(None) => {
+        Ok(SessionLookup::Ready(resolved)) => resolved,
+        Ok(SessionLookup::Unknown) => {
             return write_raw(
                 stream,
-                400,
-                "Bad Request",
+                404,
+                "Not Found",
                 "application/json",
-                br#"{"error":"missing or unknown Mcp-Session-Id"}"#,
+                br#"{"error":"unknown or expired Mcp-Session-Id"}"#,
+                &[],
             );
         }
         Err(message) => {
             let body = json!({"error": message}).to_string();
-            return write_raw(stream, 503, "Service Unavailable", "application/json", body.as_bytes());
+            return write_raw(stream, 503, "Service Unavailable", "application/json", body.as_bytes(), &[]);
         }
     };
     touch_session(&session);
@@ -287,6 +493,7 @@ fn handle_mcp_post(stream: &mut TcpStream, state: &Arc<State>, request: &HttpReq
             "Bad Request",
             "application/json",
             br#"{"error":"empty JSON-RPC batch"}"#,
+            &[],
         );
     }
 
@@ -298,7 +505,6 @@ fn handle_mcp_post(stream: &mut TcpStream, state: &Arc<State>, request: &HttpReq
     }
 
     if responses.is_empty() {
-        // Notifications only.
         let mut extra = Vec::new();
         if is_new {
             extra.push(("Mcp-Session-Id", session_id));
@@ -326,25 +532,39 @@ fn handle_mcp_delete(stream: &mut TcpStream, state: &Arc<State>, request: &HttpR
             "Bad Request",
             "application/json",
             br#"{"error":"Mcp-Session-Id required"}"#,
+            &[],
         );
     };
     let removed = {
         let mut sessions = state.sessions.lock().unwrap();
         sessions.remove(&session_id)
     };
-    if let Some(session) = removed {
-        for control in session.active.lock().unwrap().values() {
-            control.cancel();
-        }
+    let Some(session) = removed else {
+        return write_raw(
+            stream,
+            404,
+            "Not Found",
+            "application/json",
+            br#"{"error":"unknown or expired Mcp-Session-Id"}"#,
+            &[],
+        );
+    };
+    for control in session.active.lock().unwrap().values() {
+        control.cancel();
     }
-    write_raw(stream, 200, "OK", "application/json", br#"{"status":"closed"}"#)
+    write_raw(stream, 200, "OK", "application/json", br#"{"status":"closed"}"#, &[])
+}
+
+enum SessionLookup {
+    Ready((Arc<Session>, String, bool)),
+    Unknown,
 }
 
 fn resolve_session(
     state: &Arc<State>,
     session_header: Option<&str>,
     parsed: &Json,
-) -> Result<Option<(Arc<Session>, String, bool)>, String> {
+) -> Result<SessionLookup, String> {
     let first = match parsed {
         Json::Array(items) => items.first(),
         other => Some(other),
@@ -356,7 +576,10 @@ fn resolve_session(
 
     if let Some(id) = session_header {
         let sessions = state.sessions.lock().unwrap();
-        return Ok(sessions.get(id).map(|s| (s.clone(), id.to_string(), false)));
+        return Ok(match sessions.get(id) {
+            Some(session) => SessionLookup::Ready((session.clone(), id.to_string(), false)),
+            None => SessionLookup::Unknown,
+        });
     }
     if is_initialize {
         let mut sessions = state.sessions.lock().unwrap();
@@ -369,14 +592,14 @@ fn resolve_session(
             last_used: Mutex::new(Instant::now()),
         });
         sessions.insert(id.clone(), session.clone());
-        return Ok(Some((session, id, true)));
+        return Ok(SessionLookup::Ready((session, id, true)));
     }
     // Stateless one-shot: allow requests without a session (sidecar/curl).
     let session = Arc::new(Session {
         active: Mutex::new(HashMap::new()),
         last_used: Mutex::new(Instant::now()),
     });
-    Ok(Some((session, String::new(), false)))
+    Ok(SessionLookup::Ready((session, String::new(), false)))
 }
 
 fn dispatch_message(state: &Arc<State>, session: &Session, message: Json) -> Option<Json> {
@@ -391,7 +614,6 @@ fn dispatch_message(state: &Arc<State>, session: &Session, message: Json) -> Opt
         return None;
     }
     if message.get("id").is_none() {
-        // Other notifications: no response.
         let _ = handle_with_control(&message, &state.config, &RequestControl::default());
         return None;
     }
@@ -436,14 +658,13 @@ fn dispatch_message(state: &Arc<State>, session: &Session, message: Json) -> Opt
                     .any(|t| t.name == name && t.effect <= weave::Effect::Read)
         });
     let response = {
-        let result = if read {
+        if read {
             let _guard = state.gate.read().unwrap();
             handle_with_control(&message, &state.config, &control)
         } else {
             let _guard = state.gate.write().unwrap();
             handle_with_control(&message, &state.config, &control)
-        };
-        result
+        }
     };
     session.active.lock().unwrap().remove(&id);
     response
@@ -547,16 +768,21 @@ struct HttpRequest {
 
 enum ReadError {
     PayloadTooLarge,
+    UriTooLong,
+    HeaderTooLarge,
+    NotImplemented(String),
     BadRequest(String),
+    Timeout,
     Io(String),
 }
 
-fn read_http_request(stream: &mut TcpStream, max_body: usize) -> Result<HttpRequest, ReadError> {
+fn read_http_request(
+    stream: &mut TcpStream,
+    max_body: usize,
+    deadline: &Deadline,
+) -> Result<HttpRequest, ReadError> {
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| ReadError::Io(e.to_string()))?);
-    let mut request_line = String::new();
-    reader
-        .read_line(&mut request_line)
-        .map_err(|e| ReadError::Io(e.to_string()))?;
+    let request_line = read_line_limited(&mut reader, stream, deadline, MAX_LINE_BYTES, true)?;
     if request_line.is_empty() {
         return Err(ReadError::Io("empty request".into()));
     }
@@ -578,17 +804,12 @@ fn read_http_request(stream: &mut TcpStream, max_body: usize) -> Result<HttpRequ
     let mut headers = Vec::new();
     let mut header_bytes = 0usize;
     let mut content_length = None::<usize>;
+    let mut transfer_encoding = None::<String>;
     loop {
-        let mut line = String::new();
-        let n = reader
-            .read_line(&mut line)
-            .map_err(|e| ReadError::Io(e.to_string()))?;
-        if n == 0 {
-            return Err(ReadError::BadRequest("truncated headers".into()));
-        }
-        header_bytes = header_bytes.saturating_add(n);
+        let line = read_line_limited(&mut reader, stream, deadline, MAX_LINE_BYTES, false)?;
+        header_bytes = header_bytes.saturating_add(line.len().saturating_add(2)); // approx CRLF
         if header_bytes > MAX_HEADER_BYTES {
-            return Err(ReadError::BadRequest("headers too large".into()));
+            return Err(ReadError::HeaderTooLarge);
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
@@ -605,32 +826,38 @@ fn read_http_request(stream: &mut TcpStream, max_body: usize) -> Result<HttpRequ
                     .parse::<usize>()
                     .map_err(|_| ReadError::BadRequest("bad Content-Length".into()))?,
             );
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            transfer_encoding = Some(value.to_ascii_lowercase());
         }
         headers.push((name, value));
     }
 
-    let len = content_length.unwrap_or(0);
-    if len > max_body {
-        // Drain a little so the peer can read our 413, but never allocate the
-        // claimed length.
-        let mut sink = vec![0u8; 4096.min(len)];
-        let mut remaining = len;
-        while remaining > 0 {
-            let chunk = remaining.min(sink.len());
-            match reader.read(&mut sink[..chunk]) {
-                Ok(0) => break,
-                Ok(n) => remaining = remaining.saturating_sub(n),
-                Err(_) => break,
-            }
+    let body = if let Some(te) = transfer_encoding.as_deref() {
+        if content_length.is_some() {
+            return Err(ReadError::BadRequest(
+                "Content-Length and Transfer-Encoding are mutually exclusive".into(),
+            ));
         }
-        return Err(ReadError::PayloadTooLarge);
-    }
-    let mut body = vec![0u8; len];
-    if len > 0 {
-        reader
-            .read_exact(&mut body)
-            .map_err(|e| ReadError::Io(e.to_string()))?;
-    }
+        let encodings: Vec<&str> = te.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        if encodings != ["chunked"] {
+            return Err(ReadError::NotImplemented(format!(
+                "unsupported Transfer-Encoding `{te}`"
+            )));
+        }
+        read_chunked_body(&mut reader, stream, deadline, max_body)?
+    } else {
+        let len = content_length.unwrap_or(0);
+        if len > max_body {
+            // Close immediately without draining.
+            return Err(ReadError::PayloadTooLarge);
+        }
+        let mut body = vec![0u8; len];
+        if len > 0 {
+            read_exact_deadline(&mut reader, stream, deadline, &mut body)?;
+        }
+        body
+    };
+
     Ok(HttpRequest {
         method,
         path,
@@ -639,14 +866,113 @@ fn read_http_request(stream: &mut TcpStream, max_body: usize) -> Result<HttpRequ
     })
 }
 
+fn read_line_limited(
+    reader: &mut BufReader<TcpStream>,
+    stream: &mut TcpStream,
+    deadline: &Deadline,
+    max_bytes: usize,
+    is_request_line: bool,
+) -> Result<String, ReadError> {
+    deadline.apply_read_timeout(stream)?;
+    let mut line = String::new();
+    let n = (&mut *reader)
+        .take(max_bytes as u64 + 1)
+        .read_line(&mut line)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => ReadError::Timeout,
+            _ => ReadError::Io(e.to_string()),
+        })?;
+    if n == 0 {
+        return Err(ReadError::Io("connection closed".into()));
+    }
+    if n > max_bytes || line.len() > max_bytes {
+        return Err(if is_request_line {
+            ReadError::UriTooLong
+        } else {
+            ReadError::HeaderTooLarge
+        });
+    }
+    // A line without a terminating newline that already hit the take cap is
+    // treated as too long above; remaining case is a short EOF mid-line.
+    if !line.ends_with('\n') && n == max_bytes + 1 {
+        return Err(if is_request_line {
+            ReadError::UriTooLong
+        } else {
+            ReadError::HeaderTooLarge
+        });
+    }
+    Ok(line)
+}
+
+fn read_exact_deadline(
+    reader: &mut BufReader<TcpStream>,
+    stream: &mut TcpStream,
+    deadline: &Deadline,
+    buf: &mut [u8],
+) -> Result<(), ReadError> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        deadline.apply_read_timeout(stream)?;
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => return Err(ReadError::Io("truncated body".into())),
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock || err.kind() == std::io::ErrorKind::TimedOut => {
+                return Err(ReadError::Timeout);
+            }
+            Err(err) => return Err(ReadError::Io(err.to_string())),
+        }
+    }
+    Ok(())
+}
+
+fn read_chunked_body(
+    reader: &mut BufReader<TcpStream>,
+    stream: &mut TcpStream,
+    deadline: &Deadline,
+    max_body: usize,
+) -> Result<Vec<u8>, ReadError> {
+    let mut body = Vec::new();
+    loop {
+        let size_line = read_line_limited(reader, stream, deadline, MAX_LINE_BYTES, false)?;
+        let size_text = size_line.trim_end_matches(['\r', '\n']);
+        let size_hex = size_text.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| ReadError::BadRequest("bad chunk size".into()))?;
+        if size == 0 {
+            // Consume trailers until empty line.
+            loop {
+                let trailer = read_line_limited(reader, stream, deadline, MAX_LINE_BYTES, false)?;
+                if trailer.trim_end_matches(['\r', '\n']).is_empty() {
+                    break;
+                }
+            }
+            break;
+        }
+        if body.len().saturating_add(size) > max_body {
+            return Err(ReadError::PayloadTooLarge);
+        }
+        let mut chunk = vec![0u8; size];
+        read_exact_deadline(reader, stream, deadline, &mut chunk)?;
+        body.extend_from_slice(&chunk);
+        // Chunk data is followed by CRLF.
+        let mut crlf = [0u8; 2];
+        read_exact_deadline(reader, stream, deadline, &mut crlf)?;
+        if &crlf != b"\r\n" {
+            return Err(ReadError::BadRequest("chunk missing CRLF".into()));
+        }
+    }
+    Ok(body)
+}
+
 fn write_raw(
     stream: &mut TcpStream,
     status: u16,
     reason: &str,
     content_type: &str,
     body: &[u8],
+    extra_headers: &[(&str, String)],
 ) -> Result<(), String> {
-    write_response(stream, status, reason, content_type, body, &[])
+    write_response(stream, status, reason, content_type, body, extra_headers)
 }
 
 fn write_response(
@@ -697,6 +1023,7 @@ mod tests {
             bearer_token: None,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             allow_unauthenticated_non_loopback: false,
+            allowed_origins: Vec::new(),
         };
         let err = opts.validate().unwrap_err();
         assert!(err.contains("bearer token"), "{err}");
@@ -714,7 +1041,21 @@ mod tests {
             bearer_token: None,
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             allow_unauthenticated_non_loopback: false,
+            allowed_origins: Vec::new(),
         };
         assert!(opts.validate().is_ok());
+    }
+
+    #[test]
+    fn origin_allows_loopback_and_configured() {
+        assert!(origin_is_allowed("http://localhost:1234", &[]));
+        assert!(origin_is_allowed("https://127.0.0.1", &[]));
+        assert!(origin_is_allowed("http://[::1]:8080", &[]));
+        assert!(!origin_is_allowed("http://evil.example", &[]));
+        assert!(origin_is_allowed(
+            "https://app.example",
+            &["https://app.example".into()]
+        ));
+        assert!(!origin_is_allowed("http://app.example", &["https://app.example".into()]));
     }
 }

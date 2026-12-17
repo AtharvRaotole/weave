@@ -407,9 +407,14 @@ fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) ->
         .and_then(|v| v.as_str())
         .ok_or((-32602, "tools/call needs a name".to_string()))?;
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    if name == "weave_plan" {
+        return match weave_plan_parts(&args, config) {
+            Ok((text, plan)) => Ok(tool_ok_structured(&text, plan)),
+            Err(message) => Ok(tool_err(&message)),
+        };
+    }
     let text = match name {
         "weave_check" => weave_check(&args, config),
-        "weave_plan" => weave_plan(&args, config),
         "weave_run" => weave_run(&args, config, control),
         "weave_replay" => weave_replay(&args, config),
         other => match config.tools.iter().find(|tool| tool.name == other) {
@@ -452,6 +457,14 @@ fn tool_ok(text: &str) -> Json {
     })
 }
 
+fn tool_ok_structured(text: &str, structured: Json) -> Json {
+    json!({
+        "content": [{"type": "text", "text": text}],
+        "structuredContent": structured,
+        "isError": false
+    })
+}
+
 fn tool_err(text: &str) -> Json {
     json!({
         "content": [{"type": "text", "text": text}],
@@ -476,12 +489,14 @@ fn weave_check(args: &Json, config: &ServerConfig) -> Result<String, String> {
     }
 }
 
-/// The rendered plan, then the plan as JSON.
-fn weave_plan(args: &Json, config: &ServerConfig) -> Result<String, String> {
+/// Rendered summary plus plan.v1 JSON (also returned as `structuredContent`).
+fn weave_plan_parts(args: &Json, config: &ServerConfig) -> Result<(String, Json), String> {
     let source = weave::echo_last_expression(source_of(args)?);
     let engine = engine_from_args(args, config)?;
     let plan = engine.plan(&source).map_err(|err| err.to_string())?;
-    Ok(format!("{}\n{}", plan.render().trim_end(), plan.to_json()))
+    let plan_json: Json = serde_json::from_str(&plan.to_json()).map_err(|err| err.to_string())?;
+    let text = format!("{}\n{}", plan.render().trim_end(), plan.to_json());
+    Ok((text, plan_json))
 }
 
 fn weave_run(args: &Json, config: &ServerConfig, control: &RequestControl) -> Result<String, String> {
@@ -806,9 +821,9 @@ mod tests {
         let mut args = json!({"source": "fetch(1)", "tools": [
             {"name": "fetch", "effect": "read", "arity": 1, "behavior": "echo"}
         ]});
-        let plan = weave_plan(&args, &config).unwrap();
+        let plan = weave_plan_parts(&args, &config).unwrap().0;
         args["source"] = json!("print(fetch(1))\n");
-        assert_eq!(plan, weave_plan(&args, &config).unwrap());
+        assert_eq!(plan, weave_plan_parts(&args, &config).unwrap().0);
         args["source"] = json!("unknown(1)");
         let diagnostic = weave_check(&args, &config).unwrap_err();
         let error = weave_run(&args, &config, &RequestControl::default()).unwrap_err();
@@ -941,6 +956,7 @@ mod tests {
         let plan = plan_json_from_tool_text(text).unwrap();
         assert_eq!(plan["may_write"], true);
         validate_plan_json(&plan).unwrap();
+        assert_eq!(response["result"]["structuredContent"], plan);
 
         let bad = handle_message(&json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",

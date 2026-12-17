@@ -2,22 +2,26 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value as Json};
-use weave_mcp::http::{HttpOptions, DEFAULT_MAX_BODY_BYTES};
+use weave_mcp::http::{HttpOptions, DEFAULT_MAX_BODY_BYTES, MAX_LINE_BYTES};
 use weave_mcp::{
     plan_json_from_tool_text, plan_output_schema, validate_plan_json, ServerConfig, PLAN_SCHEMA_URI,
 };
 
-fn start(token: Option<&str>) -> (weave_mcp::http::HttpServer, String) {
-    let opts = HttpOptions {
+fn opts(token: Option<&str>) -> HttpOptions {
+    HttpOptions {
         bind: "127.0.0.1:0".parse().unwrap(),
         bearer_token: token.map(str::to_string),
         max_body_bytes: DEFAULT_MAX_BODY_BYTES,
         allow_unauthenticated_non_loopback: false,
-    };
-    let server = weave_mcp::http::serve(ServerConfig::default(), opts).unwrap();
+        allowed_origins: Vec::new(),
+    }
+}
+
+fn start(token: Option<&str>) -> (weave_mcp::http::HttpServer, String) {
+    let server = weave_mcp::http::serve(ServerConfig::default(), opts(token)).unwrap();
     let base = format!("http://{}", server.addr());
     std::thread::sleep(Duration::from_millis(20));
     (server, base)
@@ -62,7 +66,7 @@ fn raw_request(host: &str, request: &str, body: &[u8]) -> HttpResponse {
     let split = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
-        .expect("HTTP headers")
+        .unwrap_or_else(|| panic!("HTTP headers missing in {}", String::from_utf8_lossy(&raw)))
         + 4;
     let head = std::str::from_utf8(&raw[..split - 4]).unwrap();
     let status: u16 = head
@@ -96,7 +100,22 @@ fn get(base: &str, path: &str) -> HttpResponse {
     )
 }
 
-fn post_mcp(base: &str, token: Option<&str>, session: Option<&str>, message: &Json) -> HttpResponse {
+fn post_mcp(
+    base: &str,
+    token: Option<&str>,
+    session: Option<&str>,
+    message: &Json,
+) -> HttpResponse {
+    post_mcp_with_origin(base, token, session, message, None)
+}
+
+fn post_mcp_with_origin(
+    base: &str,
+    token: Option<&str>,
+    session: Option<&str>,
+    message: &Json,
+    origin: Option<&str>,
+) -> HttpResponse {
     let host = base.strip_prefix("http://").unwrap();
     let body = message.to_string();
     let mut req = format!(
@@ -108,6 +127,9 @@ fn post_mcp(base: &str, token: Option<&str>, session: Option<&str>, message: &Js
     }
     if let Some(session) = session {
         req.push_str(&format!("Mcp-Session-Id: {session}\r\n"));
+    }
+    if let Some(origin) = origin {
+        req.push_str(&format!("Origin: {origin}\r\n"));
     }
     req.push_str("\r\n");
     raw_request(host, &req, body.as_bytes())
@@ -216,6 +238,7 @@ fn initialize_tools_and_engine_over_http() {
     let plan_json = plan_json_from_tool_text(plan_text).unwrap();
     validate_plan_json(&plan_json).unwrap();
     assert_eq!(plan_json["may_write"], true);
+    assert_eq!(plan_body["result"]["structuredContent"], plan_json);
 
     let run = post_mcp(
         &base,
@@ -278,6 +301,7 @@ fn bearer_token_auth_enforced() {
 
     let missing = post_bytes(&base, None, br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, "application/json");
     assert_eq!(missing.status, 401);
+    assert_eq!(missing.header("WWW-Authenticate"), Some("Bearer"));
 
     let wrong = post_bytes(
         &base,
@@ -302,13 +326,9 @@ fn bearer_token_auth_enforced() {
 
 #[test]
 fn oversized_body_and_malformed_json() {
-    let opts = HttpOptions {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        bearer_token: None,
-        max_body_bytes: 64,
-        allow_unauthenticated_non_loopback: false,
-    };
-    let server = weave_mcp::http::serve(ServerConfig::default(), opts).unwrap();
+    let mut options = opts(None);
+    options.max_body_bytes = 64;
+    let server = weave_mcp::http::serve(ServerConfig::default(), options).unwrap();
     let base = format!("http://{}", server.addr());
     std::thread::sleep(Duration::from_millis(20));
 
@@ -325,13 +345,9 @@ fn oversized_body_and_malformed_json() {
 
 #[test]
 fn non_loopback_bind_without_token_is_rejected() {
-    let opts = HttpOptions {
-        bind: "0.0.0.0:0".parse().unwrap(),
-        bearer_token: None,
-        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-        allow_unauthenticated_non_loopback: false,
-    };
-    let err = weave_mcp::http::serve(ServerConfig::default(), opts).unwrap_err();
+    let mut options = opts(None);
+    options.bind = "0.0.0.0:0".parse().unwrap();
+    let err = weave_mcp::http::serve(ServerConfig::default(), options).unwrap_err();
     assert!(err.contains("bearer token"), "{err}");
 }
 
@@ -361,6 +377,7 @@ fn live_weave_plan_output_conforms_to_plan_v1_schema() {
     assert_eq!(value["max_effect"], "reversible");
     assert_eq!(value["calls"][1]["writes"]["kind"], "templates");
     assert!(value["max_calls"].is_null());
+    assert_eq!(plan_body["result"]["structuredContent"], value);
     server.shutdown_and_join().unwrap();
 }
 
@@ -374,5 +391,172 @@ fn wrong_content_type_is_rejected() {
         "text/plain",
     );
     assert_eq!(resp.status, 415);
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn origin_header_is_validated() {
+    let (server, base) = start(None);
+    let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
+
+    let evil = post_mcp_with_origin(&base, None, None, &ping, Some("http://evil.example"));
+    assert_eq!(evil.status, 403, "{}", evil.text());
+
+    let loopback = post_mcp_with_origin(&base, None, None, &ping, Some("http://127.0.0.1:9999"));
+    assert_eq!(loopback.status, 200, "{}", loopback.text());
+
+    let localhost = post_mcp_with_origin(&base, None, None, &ping, Some("http://localhost"));
+    assert_eq!(localhost.status, 200, "{}", localhost.text());
+
+    let none = post_mcp_with_origin(&base, None, None, &ping, None);
+    assert_eq!(none.status, 200, "{}", none.text());
+
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn configured_allowed_origin_is_accepted() {
+    let mut options = opts(None);
+    options.allowed_origins = vec!["https://app.example".into()];
+    let server = weave_mcp::http::serve(ServerConfig::default(), options).unwrap();
+    let base = format!("http://{}", server.addr());
+    std::thread::sleep(Duration::from_millis(20));
+    let ping = json!({"jsonrpc":"2.0","id":1,"method":"ping"});
+    let ok = post_mcp_with_origin(&base, None, None, &ping, Some("https://app.example"));
+    assert_eq!(ok.status, 200, "{}", ok.text());
+    let bad = post_mcp_with_origin(&base, None, None, &ping, Some("https://other.example"));
+    assert_eq!(bad.status, 403);
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn oversized_request_and_header_lines_are_rejected() {
+    let (server, base) = start(None);
+    let host = base.strip_prefix("http://").unwrap();
+
+    let huge_target = format!("/{}", "a".repeat(MAX_LINE_BYTES + 64));
+    let uri = raw_request(
+        host,
+        &format!("GET {huge_target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+        &[],
+    );
+    assert_eq!(uri.status, 414, "{}", uri.text());
+
+    let huge_header = format!("X-Pad: {}\r\n", "b".repeat(MAX_LINE_BYTES + 64));
+    let headers = raw_request(
+        host,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {host}\r\n{huge_header}Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        ),
+        &[],
+    );
+    assert_eq!(headers.status, 431, "{}", headers.text());
+
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn unknown_session_returns_404() {
+    let (server, base) = start(None);
+    let ping = post_mcp(
+        &base,
+        None,
+        Some("missing-session"),
+        &json!({"jsonrpc":"2.0","id":1,"method":"ping"}),
+    );
+    assert_eq!(ping.status, 404, "{}", ping.text());
+
+    let host = base.strip_prefix("http://").unwrap();
+    let deleted = raw_request(
+        host,
+        &format!(
+            "DELETE /mcp HTTP/1.1\r\nHost: {host}\r\nMcp-Session-Id: missing-session\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ),
+        &[],
+    );
+    assert_eq!(deleted.status, 404, "{}", deleted.text());
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn get_mcp_returns_405() {
+    let (server, base) = start(None);
+    let resp = get(&base, "/mcp");
+    assert_eq!(resp.status, 405, "{}", resp.text());
+    assert_eq!(resp.header("Allow"), Some("POST, DELETE"));
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn chunked_body_roundtrip_and_oversize() {
+    let mut options = opts(None);
+    options.max_body_bytes = 64;
+    let server = weave_mcp::http::serve(ServerConfig::default(), options).unwrap();
+    let base = format!("http://{}", server.addr());
+    std::thread::sleep(Duration::from_millis(20));
+    let host = base.strip_prefix("http://").unwrap();
+
+    let payload = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let chunk1 = &payload[..20];
+    let chunk2 = &payload[20..];
+    let mut chunked = Vec::new();
+    chunked.extend_from_slice(format!("{:x}\r\n", chunk1.len()).as_bytes());
+    chunked.extend_from_slice(chunk1);
+    chunked.extend_from_slice(b"\r\n");
+    chunked.extend_from_slice(format!("{:x}\r\n", chunk2.len()).as_bytes());
+    chunked.extend_from_slice(chunk2);
+    chunked.extend_from_slice(b"\r\n0\r\n\r\n");
+    let ok = raw_request(
+        host,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        ),
+        &chunked,
+    );
+    assert_eq!(ok.status, 200, "{}", ok.text());
+    assert_eq!(ok.json()["result"], json!({}));
+
+    let oversized_chunk = format!(
+        "{:x}\r\n{}\r\n0\r\n\r\n",
+        128,
+        "x".repeat(128)
+    );
+    let too_big = raw_request(
+        host,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        ),
+        oversized_chunk.as_bytes(),
+    );
+    assert_eq!(too_big.status, 413, "{}", too_big.text());
+
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn payload_too_large_closes_without_draining() {
+    let mut options = opts(None);
+    options.max_body_bytes = 32;
+    let server = weave_mcp::http::serve(ServerConfig::default(), options).unwrap();
+    let base = format!("http://{}", server.addr());
+    std::thread::sleep(Duration::from_millis(20));
+    let host = base.strip_prefix("http://").unwrap();
+
+    let started = Instant::now();
+    let mut stream = TcpStream::connect(host).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+    // Claim a huge body but send only headers — server must 413 and close
+    // without waiting for the declared length.
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(1), "413 must not drain");
+    let text = String::from_utf8_lossy(&raw);
+    assert!(text.contains("413"), "{text}");
     server.shutdown_and_join().unwrap();
 }

@@ -15,6 +15,10 @@ cargo run -p weave-mcp -- --http 127.0.0.1:8080
 WEAVE_MCP_TOKEN=secret cargo run -p weave-mcp -- \
   --http 0.0.0.0:8080 --bearer-token secret
 
+# Allow a non-loopback browser Origin (exact match)
+cargo run -p weave-mcp -- --http 127.0.0.1:8080 \
+  --allowed-origin https://app.example
+
 # Optional body budget (default 1 MiB)
 cargo run -p weave-mcp -- --http 127.0.0.1:8080 --max-body-bytes 1048576
 ```
@@ -25,6 +29,7 @@ Endpoints:
 | --- | --- | --- |
 | `POST` | `/mcp` | JSON-RPC requests and notifications |
 | `DELETE` | `/mcp` | Close `Mcp-Session-Id` |
+| `GET` | `/mcp` | `405 Method Not Allowed` (`Allow: POST, DELETE`; no SSE) |
 | `GET` | `/healthz` | Liveness (`{"status":"ok",...}`) |
 
 Security defaults:
@@ -32,9 +37,20 @@ Security defaults:
 - Non-loopback binds without a token are **rejected** at startup unless you pass
   `--allow-unauthenticated-non-loopback` (insecure).
 - When a token is configured, every request needs `Authorization: Bearer <token>`
-  (constant-time compare). Missing/wrong token → `401`.
-- Bodies larger than `--max-body-bytes` → `413`.
+  (constant-time compare). Missing/wrong token → `401` with `WWW-Authenticate: Bearer`.
+- **Origin (DNS rebinding):** if a browser sends `Origin`, it must be a loopback
+  origin (`http(s)://localhost`, `127.0.0.1`, `[::1]`, any port) or an exact
+  `--allowed-origin`. Other Origins → `403`. Requests without `Origin` (curl,
+  Go, Node) are allowed.
+- Bodies larger than `--max-body-bytes` → `413` and the connection is closed
+  immediately (no drain of the declared length).
+- `Transfer-Encoding: chunked` is decoded with the same body budget; other
+  encodings → `501`. Oversized chunks → `413`.
+- Request/header lines are capped; oversized request line → `414`, oversized
+  header line / header block → `431`. Concurrent connections are capped;
+  each request has a wall-clock read deadline (slowloris-resistant).
 - `POST /mcp` requires `Content-Type: application/json`.
+- Unknown or expired `Mcp-Session-Id` → `404` (not `400`).
 
 `initialize` returns an `Mcp-Session-Id` response header. Send it on later
 requests. One-shot clients may omit it.
@@ -44,8 +60,8 @@ requests. One-shot clients may omit it.
 Same tools as stdio: `weave_check`, `weave_plan`, `weave_run`, `weave_replay`,
 plus configured scripted/upstream tools.
 
-`weave_plan` text ends with a **plan.v1** JSON object. Clients can generate
-typed bindings from:
+`weave_plan` returns text (summary + JSON line) **and** `structuredContent`
+holding the plan.v1 object. Clients can generate typed bindings from:
 
 - `outputSchema` on `weave_plan` in `tools/list`
 - MCP resource `weave://schemas/plan.v1.json` (`resources/list` / `resources/read`)
@@ -74,6 +90,10 @@ curl -s http://127.0.0.1:8080/mcp \
   -H 'Authorization: Bearer secret' \
   -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"ping"}'
+
+# GET /mcp is not an SSE endpoint
+curl -sI http://127.0.0.1:8080/mcp
+# -> HTTP/1.1 405 Method Not Allowed
 ```
 
 ## TypeScript (`fetch`)
@@ -125,13 +145,13 @@ const plan = await rpc(
   session,
 );
 
-const text: string = plan.body.result.content[0].text;
-const planJson = JSON.parse(text.trim().split("\n").at(-1)!);
-console.log(planJson.may_write, planJson.calls.length);
+const structured = plan.body.result.structuredContent;
+console.log(structured.may_write, structured.calls.length);
 ```
 
 Official MCP TypeScript clients that speak Streamable HTTP can point at
-`http://127.0.0.1:8080/mcp` the same way.
+`http://127.0.0.1:8080/mcp` the same way. If the client runs in a browser on a
+non-loopback origin, list that origin with `--allowed-origin`.
 
 ## Go
 

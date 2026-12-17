@@ -113,6 +113,7 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
     let mut bearer_token = std::env::var("WEAVE_MCP_TOKEN").ok().filter(|s| !s.is_empty());
     let mut max_body_bytes = weave_mcp::http::DEFAULT_MAX_BODY_BYTES;
     let mut allow_unauthenticated_non_loopback = false;
+    let mut allowed_origins = Vec::new();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--config" => {
@@ -129,6 +130,9 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
                 max_body_bytes = raw
                     .parse::<usize>()
                     .map_err(|_| format!("bad --max-body-bytes `{raw}`"))?;
+            }
+            "--allowed-origin" => {
+                allowed_origins.push(args.next().ok_or("--allowed-origin needs an Origin URL")?);
             }
             "--allow-unauthenticated-non-loopback" => {
                 allow_unauthenticated_non_loopback = true;
@@ -159,6 +163,7 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
                 bearer_token,
                 max_body_bytes,
                 allow_unauthenticated_non_loopback,
+                allowed_origins,
             })
         }
     };
@@ -168,15 +173,16 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
 fn print_help() {
     println!(
         "weave-mcp [--config tools.json] [--http BIND] [--bearer-token TOKEN]\n\
-         \x20         [--max-body-bytes N] [--allow-unauthenticated-non-loopback]\n\
-         \x20         [--version]\n\
+         \x20         [--max-body-bytes N] [--allowed-origin ORIGIN]...\n\
+         \x20         [--allow-unauthenticated-non-loopback] [--version]\n\
          \n\
          Default transport: stdio MCP.\n\
          --http BIND   Serve MCP Streamable HTTP on BIND (e.g. 127.0.0.1:8080).\n\
-                       Endpoints: POST/DELETE /mcp, GET /healthz.\n\
+                       Endpoints: POST/DELETE /mcp, GET /healthz; GET /mcp -> 405.\n\
          Auth:         --bearer-token or WEAVE_MCP_TOKEN. Non-loopback binds\n\
                        require a token unless --allow-unauthenticated-non-loopback.\n\
-         Body limit:   --max-body-bytes (default 1048576)."
+         Origins:      Browser Origin must be loopback or listed via --allowed-origin.\n\
+         Body limit:   --max-body-bytes (default 1048576); chunked TE supported."
     );
 }
 
