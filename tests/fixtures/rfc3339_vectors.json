@@ -1,0 +1,159 @@
+{
+  "description": "Shared strict RFC 3339 vectors for Rust / Python / TypeScript parsers. Valid entries must agree on UTC epoch seconds; invalid entries must fail closed in all three languages.",
+  "valid": [
+    {
+      "id": "z",
+      "input": "2024-01-15T12:00:00Z",
+      "epoch_secs": 1705320000
+    },
+    {
+      "id": "offset-plus-0530",
+      "input": "2024-01-15T17:30:00+05:30",
+      "epoch_secs": 1705320000
+    },
+    {
+      "id": "offset-minus-0400",
+      "input": "2024-01-15T08:00:00-04:00",
+      "epoch_secs": 1705320000
+    },
+    {
+      "id": "frac-millis-z",
+      "input": "2024-01-15T12:00:00.123Z",
+      "epoch_secs": 1705320000
+    },
+    {
+      "id": "frac-nanos-plus-0000",
+      "input": "2024-01-15T12:00:00.123456789+00:00",
+      "epoch_secs": 1705320000
+    },
+    {
+      "id": "leap-day-2024-eod",
+      "input": "2024-02-29T23:59:59Z",
+      "epoch_secs": 1709251199
+    },
+    {
+      "id": "leap-day-2000",
+      "input": "2000-02-29T00:00:00Z",
+      "epoch_secs": 951782400
+    },
+    {
+      "id": "minus-0000",
+      "input": "2024-01-15T12:00:00-00:00",
+      "epoch_secs": 1705320000
+    },
+    {
+      "id": "plus-0000",
+      "input": "2024-01-15T12:00:00+00:00",
+      "epoch_secs": 1705320000
+    },
+    {
+      "id": "leap-second-60",
+      "input": "2016-12-31T23:59:60Z",
+      "epoch_secs": 1483228800
+    },
+    {
+      "id": "year-0001",
+      "input": "0001-01-01T00:00:00Z",
+      "epoch_secs": -62135596800
+    },
+    {
+      "id": "year-9999",
+      "input": "9999-12-31T23:59:59Z",
+      "epoch_secs": 253402300799
+    }
+  ],
+  "invalid": [
+    {
+      "id": "empty-frac",
+      "input": "2024-01-15T12:00:00.Z"
+    },
+    {
+      "id": "alpha-frac",
+      "input": "2024-01-15T12:00:00.abcZ"
+    },
+    {
+      "id": "esc-frac",
+      "input": "2024-01-15T12:00:00.\u001bZ"
+    },
+    {
+      "id": "mixed-frac",
+      "input": "2024-01-15T12:00:00.12aZ"
+    },
+    {
+      "id": "leading-whitespace",
+      "input": " 2099-01-01T00:00:00Z"
+    },
+    {
+      "id": "trailing-whitespace",
+      "input": "2099-01-01T00:00:00Z "
+    },
+    {
+      "id": "leading-plus-year",
+      "input": "+2099-01-01T00:00:00Z"
+    },
+    {
+      "id": "unpadded-month-day",
+      "input": "2026-1-17T00:00:00Z"
+    },
+    {
+      "id": "year-0000",
+      "input": "0000-01-01T00:00:00Z"
+    },
+    {
+      "id": "year-10000",
+      "input": "10000-01-01T00:00:00Z"
+    },
+    {
+      "id": "arabic-indic-digit",
+      "input": "2099-12-17T00:00:0\u0660Z"
+    },
+    {
+      "id": "non-leap-2027-02-29",
+      "input": "2027-02-29T00:00:00Z"
+    },
+    {
+      "id": "non-leap-2100-02-29",
+      "input": "2100-02-29T00:00:00Z"
+    },
+    {
+      "id": "april-31",
+      "input": "2026-04-31T00:00:00Z"
+    },
+    {
+      "id": "missing-timezone",
+      "input": "2024-01-15T12:00:00"
+    },
+    {
+      "id": "space-separator",
+      "input": "2024-01-15 12:00:00Z"
+    },
+    {
+      "id": "lowercase-t",
+      "input": "2024-01-15t12:00:00Z"
+    },
+    {
+      "id": "lowercase-z",
+      "input": "2024-01-15T12:00:00z"
+    },
+    {
+      "id": "offset-24",
+      "input": "2024-01-15T12:00:00+24:00"
+    },
+    {
+      "id": "offset-no-colon",
+      "input": "2024-01-15T12:00:00+0530"
+    },
+    {
+      "id": "date-only",
+      "input": "2024-01-15"
+    },
+    {
+      "id": "empty-string",
+      "input": ""
+    },
+    {
+      "id": "planted-secret",
+      "input": "planted-rfc3339-secret-do-not-echo"
+    }
+  ]
+}

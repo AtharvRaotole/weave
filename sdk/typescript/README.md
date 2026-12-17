@@ -170,8 +170,10 @@ await client.run({ source, tools: toolsArg, approvalReceipt: receipt });
 
 Verification is fail-closed (empty secret, uppercase/non-hex signature, wrong
 `plan_hash`, expired `expires_at`, unknown fields, empty `expectedPolicyId`,
-invalid `maxTtlSecs`). `expires_at` accepts RFC 3339 `Z` and numeric offsets
-(`+05:30`); invalid offsets reject. Errors never echo `signature` or the secret.
+invalid `maxTtlSecs`). `expires_at` uses the same strict RFC 3339 grammar as
+Rust/Python (`Z` or `±HH:MM`, optional `.d+` fractional seconds; rejects
+whitespace, Unicode digits, and malformed offsets). Errors never echo
+`signature` or the secret.
 
 ### Errors
 

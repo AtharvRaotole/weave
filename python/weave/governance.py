@@ -746,6 +746,15 @@ def _days_from_civil(year: int, month: int, day: int) -> int | None:
     return era * 146_097 + doe - 719_468
 
 
+def _ascii_digits(value: str, length: int) -> int | None:
+    """Parse exactly ``length`` ASCII digits ``0..=9`` (never Unicode digits)."""
+    if len(value) != length:
+        return None
+    if not all(c in "0123456789" for c in value):
+        return None
+    return int(value)
+
+
 def _split_rfc3339_offset(value: str) -> tuple[str, int] | None:
     """Split ``YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`` → (datetime, offset_secs)."""
     if value.endswith("Z"):
@@ -771,30 +780,36 @@ def _split_rfc3339_offset(value: str) -> tuple[str, int] | None:
     if ":" not in offset:
         return None
     oh_str, om_str = offset.split(":", 1)
-    if len(oh_str) != 2 or len(om_str) != 2:
+    oh = _ascii_digits(oh_str, 2)
+    om = _ascii_digits(om_str, 2)
+    if oh is None or om is None:
         return None
-    if not (oh_str.isdigit() and om_str.isdigit()):
-        return None
-    oh = int(oh_str)
-    om = int(om_str)
     if not (0 <= oh <= 23 and 0 <= om <= 59):
         return None
     return datetime_part, sign * (oh * 3600 + om * 60)
 
 
-def parse_rfc3339_utc(value: str) -> datetime | None:
-    """Strict RFC 3339 parser matching Rust/TS (reject missing TZ / space / date-only)."""
+def parse_rfc3339_utc_secs(value: str) -> int | None:
+    """Parse strict RFC 3339 to UTC unix seconds (matches Rust/TS).
+
+    Exact ``YYYY-MM-DDTHH:MM:SS[.d+](Z|±HH:MM)`` with ASCII digits only, fixed
+    widths, uppercase ``T``/``Z``, year ``0001..=9999``, Gregorian calendar days,
+    and leap-second ``:60``. Rejects whitespace, leading ``+/-`` on the year,
+    Unicode digits, empty/non-digit fractional seconds, and malformed offsets.
+    """
     if type(value) is not str:
         return None
-    stamp = value.strip()
-    if not stamp:
+    # No leading/trailing whitespace; exact grammar only.
+    if not value or any(ch.isspace() for ch in value):
         return None
-    split = _split_rfc3339_offset(stamp)
+    split = _split_rfc3339_offset(value)
     if split is None:
         return None
     datetime_part, offset_secs = split
     if "." in datetime_part:
-        datetime_part = datetime_part.split(".", 1)[0]
+        datetime_part, frac = datetime_part.split(".", 1)
+        if not frac or not all(c in "0123456789" for c in frac):
+            return None
     if "T" not in datetime_part:
         return None
     date, time = datetime_part.split("T", 1)
@@ -802,20 +817,17 @@ def parse_rfc3339_utc(value: str) -> datetime | None:
     t_parts = time.split(":")
     if len(d_parts) != 3 or len(t_parts) != 3:
         return None
-    try:
-        year, month, day = (int(p) for p in d_parts)
-        hour, minute, second = (int(p) for p in t_parts)
-    except ValueError:
+    year = _ascii_digits(d_parts[0], 4)
+    month = _ascii_digits(d_parts[1], 2)
+    day = _ascii_digits(d_parts[2], 2)
+    hour = _ascii_digits(t_parts[0], 2)
+    minute = _ascii_digits(t_parts[1], 2)
+    second = _ascii_digits(t_parts[2], 2)
+    if None in (year, month, day, hour, minute, second):
         return None
-    # Require zero-padded numeric fields (rejects ``20990101T000000Z`` compact forms).
-    if (
-        len(d_parts[0]) < 4
-        or len(d_parts[1]) != 2
-        or len(d_parts[2]) != 2
-        or len(t_parts[0]) != 2
-        or len(t_parts[1]) != 2
-        or len(t_parts[2]) != 2
-    ):
+    assert year is not None and month is not None and day is not None
+    assert hour is not None and minute is not None and second is not None
+    if not (1 <= year <= 9999):
         return None
     if not (1 <= month <= 12):
         return None
@@ -827,7 +839,14 @@ def parse_rfc3339_utc(value: str) -> datetime | None:
     local_days = _days_from_civil(year, month, day)
     if local_days is None:
         return None
-    utc_secs = local_days * 86_400 + hour * 3600 + minute * 60 + second - offset_secs
+    return local_days * 86_400 + hour * 3600 + minute * 60 + second - offset_secs
+
+
+def parse_rfc3339_utc(value: str) -> datetime | None:
+    """Strict RFC 3339 parser matching Rust/TS (returns aware UTC ``datetime``)."""
+    utc_secs = parse_rfc3339_utc_secs(value)
+    if utc_secs is None:
+        return None
     try:
         return datetime.fromtimestamp(utc_secs, tz=timezone.utc)
     except (OverflowError, OSError, ValueError):

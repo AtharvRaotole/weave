@@ -329,12 +329,12 @@ stops when a proposed write is still ambiguous. See the
 ## Learn more
 
 - [Getting started](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md): recipes for each stack, chat assistants, MCP servers.
-- [TypeScript SDK](sdk/typescript) and [Streamable HTTP transport](docs/mcp-http.md): typed `WeaveClient` for `weave-mcp --http` (MCP 2025-06-18) with pre-execution plan gates.
+- [TypeScript SDK](sdk/typescript/README.md) and [Streamable HTTP transport](docs/mcp-http.md): typed `WeaveClient` for `weave-mcp --http` (MCP 2025-06-18), plan gates, and ApprovalReceipt helpers aligned with Rust/Python.
 - [Pre-execution governance](https://github.com/AtharvRaotole/weave/blob/main/docs/governance.md): plan-level Rule / OPA / Cedar policy, approval receipts, write ledger.
-- [Rust CLI (`docs/cli.md`)](docs/cli.md): `check` / `plan` / `gate` / `run` / `replay` / `trace` / `diff`, `--tools-file`, stdin piping, SARIF 2.1.0 (`--format sarif` / `--sarif-out`), and the reusable [`action.yml`](action.yml) composite action.
+- [Rust CLI (`docs/cli.md`)](docs/cli.md): `check` / `plan` / `gate` / `run` / `replay` / `trace` / `diff` / `audit`, `--tools-file`, stdin piping, SARIF 2.1.0 (`--format sarif` / `--sarif-out`), gate receipts (`--approval-receipt`, `--approval-secret-env`, `--receipt-max-ttl-secs`), and the reusable [`action.yml`](action.yml) composite action.
 - [OpenTelemetry tracing](https://github.com/AtharvRaotole/weave/blob/main/docs/observability.md): optional spans, attributes, privacy guarantees.
 - [Running in production](https://github.com/AtharvRaotole/weave/blob/main/docs/production.md): guarantees with their tests, isolation, budgets, privacy.
-- [Deploying weave-mcp](docs/deployment.md): non-root Dockerfile, built-in `--probe` for authenticated Kubernetes `/healthz`+`/readyz`, Prometheus `/metrics`, security checklist.
+- [Deploying weave-mcp](docs/deployment.md) / [MCP HTTP](docs/mcp-http.md): `--http`, `--policy`, `--audit-log`, `--audit-fail-closed`, `--approval-secret-env`, `--receipt-max-ttl-secs`, `--receipt-ledger`, `--metrics`, `--shutdown-grace-secs`, built-in `--probe`, non-root Dockerfile, Kubernetes checklist.
 - [Benchmarks](https://github.com/AtharvRaotole/weave/blob/main/docs/benchmarks.md) and the [paper](https://github.com/AtharvRaotole/weave/blob/main/docs/paper/weave.md): every round, every loss, pre-registrations.
 - [Full reference](https://github.com/AtharvRaotole/weave/blob/main/docs/reference.md): the long-form guide. [Architecture](https://github.com/AtharvRaotole/weave/blob/main/docs/architecture.md), [roadmap](https://github.com/AtharvRaotole/weave/blob/main/ROADMAP.md),
   [contributing](https://github.com/AtharvRaotole/weave/blob/main/CONTRIBUTING.md), [security](https://github.com/AtharvRaotole/weave/blob/main/SECURITY.md), [citation](https://github.com/AtharvRaotole/weave/blob/main/CITATION.cff).

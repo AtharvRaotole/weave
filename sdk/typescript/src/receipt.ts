@@ -400,35 +400,66 @@ function timestampStillValid(expiresAt: string, now: string): boolean {
   return exp > nowSecs;
 }
 
+/** Parse exactly `len` ASCII digits (`0..=9`). Rejects Unicode digits. */
+function asciiDigits(s: string, len: number): number | null {
+  if (s.length !== len) return null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x30 || c > 0x39) return null;
+  }
+  return Number(s);
+}
+
 /**
- * Parse RFC 3339 (`Z` or `±HH:MM`, optional fractional seconds) to UTC epoch
- * seconds. Invalid offsets (`+25:00`), missing timezone, lowercase `z`, and
- * malformed strings return `null` (fail closed).
+ * Parse strict RFC 3339 (`YYYY-MM-DDTHH:MM:SS[.d+](Z|±HH:MM)`) to UTC epoch
+ * seconds. ASCII digits only, fixed widths, uppercase `T`/`Z`, year
+ * `0001..=9999`, Gregorian calendar, leap-second `:60`. Rejects whitespace,
+ * leading `+/-` on the year, Unicode digits, empty/non-digit fractional
+ * seconds, missing timezone, lowercase `t`/`z`, and malformed offsets.
  */
 export function parseRfc3339Secs(s: string): number | null {
-  const trimmed = s.trim();
-  const split = splitRfc3339Offset(trimmed);
+  if (typeof s !== "string" || s.length === 0) return null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    // Reject ASCII whitespace (space/tab/CR/LF/…).
+    if (c === 0x20 || (c >= 0x09 && c <= 0x0d)) return null;
+  }
+  const split = splitRfc3339Offset(s);
   if (!split) return null;
   let { datetime, offsetSecs } = split;
   const dot = datetime.indexOf(".");
-  if (dot >= 0) datetime = datetime.slice(0, dot);
+  if (dot >= 0) {
+    const frac = datetime.slice(dot + 1);
+    if (frac.length === 0 || asciiDigits(frac, frac.length) === null) return null;
+    datetime = datetime.slice(0, dot);
+  }
   const tPos = datetime.indexOf("T");
   if (tPos < 0) return null;
   const date = datetime.slice(0, tPos);
   const time = datetime.slice(tPos + 1);
   const dParts = date.split("-");
   if (dParts.length !== 3) return null;
-  const year = Number(dParts[0]);
-  const month = Number(dParts[1]);
-  const day = Number(dParts[2]);
+  const [yStr, moStr, dStr] = dParts as [string, string, string];
+  const year = asciiDigits(yStr, 4);
+  const month = asciiDigits(moStr, 2);
+  const day = asciiDigits(dStr, 2);
   const tParts = time.split(":");
   if (tParts.length !== 3) return null;
-  const hour = Number(tParts[0]);
-  const minute = Number(tParts[1]);
-  const second = Number(tParts[2]);
-  if (![year, month, day, hour, minute, second].every((n) => Number.isInteger(n))) {
+  const [hStr, miStr, sStr] = tParts as [string, string, string];
+  const hour = asciiDigits(hStr, 2);
+  const minute = asciiDigits(miStr, 2);
+  const second = asciiDigits(sStr, 2);
+  if (
+    year === null ||
+    month === null ||
+    day === null ||
+    hour === null ||
+    minute === null ||
+    second === null
+  ) {
     return null;
   }
+  if (year < 1 || year > 9999) return null;
   if (month < 1 || month > 12) return null;
   const dim = daysInMonth(year, month);
   if (day < 1 || day > dim) return null;
@@ -473,6 +504,7 @@ function splitRfc3339Offset(
     return { datetime: s.slice(0, -1), offsetSecs: 0 };
   }
   // Reject lowercase z and other timezone suffixes without a numeric offset.
+  // Uppercase `T` only — lowercase `t` / missing separator fail closed.
   const tPos = s.indexOf("T");
   if (tPos < 0) return null;
   const afterT = s.slice(tPos + 1);
@@ -493,12 +525,9 @@ function splitRfc3339Offset(
   const offset = s.slice(absIdx + 1);
   const colon = offset.indexOf(":");
   if (colon < 0) return null;
-  const ohStr = offset.slice(0, colon);
-  const omStr = offset.slice(colon + 1);
-  if (ohStr.length !== 2 || omStr.length !== 2) return null;
-  const oh = Number(ohStr);
-  const om = Number(omStr);
-  if (!Number.isInteger(oh) || !Number.isInteger(om)) return null;
+  const oh = asciiDigits(offset.slice(0, colon), 2);
+  const om = asciiDigits(offset.slice(colon + 1), 2);
+  if (oh === null || om === null) return null;
   if (oh < 0 || oh > 23 || om < 0 || om > 59) return null;
   return { datetime, offsetSecs: sign * (oh * 3600 + om * 60) };
 }

@@ -5,6 +5,9 @@
  */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 import { describe, it } from "node:test";
 import {
@@ -17,6 +20,11 @@ import {
   verifyApprovalReceipt,
   type ApprovalReceipt,
 } from "../../src/receipt.js";
+
+const RFC3339_VECTORS_PATH = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../../../tests/fixtures/rfc3339_vectors.json",
+);
 
 /** Shared cross-language golden vector (Rust + Python + TypeScript). */
 const GOLDEN_SECRET = "cross-lang-golden-secret-v1";
@@ -250,6 +258,28 @@ describe("ApprovalReceipt canonical / mint / verify", () => {
         return true;
       },
     );
+  });
+
+  it("matches shared RFC 3339 golden vectors (Rust / Python / TypeScript)", () => {
+    const doc = JSON.parse(readFileSync(RFC3339_VECTORS_PATH, "utf8")) as {
+      valid: Array<{ id: string; input: string; epoch_secs: number }>;
+      invalid: Array<{ id: string; input: string }>;
+    };
+    for (const case_ of doc.valid) {
+      const got = parseRfc3339Secs(case_.input);
+      assert.equal(
+        got,
+        case_.epoch_secs,
+        `valid ${case_.id}: got=${got} expected=${case_.epoch_secs} input=${JSON.stringify(case_.input)}`,
+      );
+    }
+    for (const case_ of doc.invalid) {
+      assert.equal(
+        parseRfc3339Secs(case_.input),
+        null,
+        `invalid ${case_.id} unexpectedly accepted input=${JSON.stringify(case_.input)}`,
+      );
+    }
   });
 
   it("handles RFC 3339 offsets (future/past/boundary) and rejects invalid", () => {
