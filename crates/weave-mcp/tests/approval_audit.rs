@@ -226,6 +226,7 @@ fn receipt_allows_require_approval_but_never_bypasses_hard_denials() {
             None,
             Some(HMAC_SECRET.as_bytes()),
             Some(&receipt),
+            None,
         )
         .unwrap();
         assert!(!gated.allowed, "{policy_json}");

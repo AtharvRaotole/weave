@@ -65,6 +65,8 @@ export {
   type WeaveClientOptions,
   type ScriptedToolInput,
   type WeaveScriptArgs,
+  type GatePolicy,
+  type Policy,
   type WeaveGateArgs,
   type WeaveGateResult,
   type WeaveReplayArgs,

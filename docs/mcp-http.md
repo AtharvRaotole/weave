@@ -19,6 +19,9 @@ WEAVE_APPROVAL_SECRET=... cargo run -p weave-mcp -- \
   --policy policies/ci.json \
   --approval-secret-env WEAVE_APPROVAL_SECRET \
   --audit-log /var/log/weave-mcp.jsonl \
+  --audit-fail-closed \
+  --receipt-max-ttl-secs 3600 \
+  --receipt-ledger /var/lib/weave/receipts.jsonl \
   --http 127.0.0.1:8080
 
 # Non-loopback requires a bearer token (fail-closed)
@@ -90,6 +93,7 @@ Policy fields:
 
 | Field | Semantics |
 | --- | --- |
+| `policy_id` | Optional stable id. Empty/whitespace rejected at parse. When set, verified receipts must carry the same `policy_id` |
 | `forbid_writes` | Deny when `plan.may_write` |
 | `deny_effects` | Deny listed effects (`pure`/`read`/`reversible`/`irreversible`) |
 | `require_approval_for_effects` | Require a valid HMAC `ApprovalReceipt` when the plan includes any listed effect |
@@ -126,18 +130,44 @@ RFC 3339 with `Z` or numeric offsets (e.g. `+05:30`); offsets are converted to
 UTC. Invalid offsets fail closed. The same receipts work with
 `weave gate --approval-receipt` (see [cli.md](cli.md)).
 
-Receipts are **stateless and reusable** for the same `plan_hash` until
-`expires_at`. Operators should set a short `expires_at` so a stolen or replayed
-receipt cannot approve the same plan indefinitely.
+Without `--receipt-ledger`, receipts remain reusable for the same `plan_hash`
+until `expires_at`. Operators should set a short `expires_at` (and optionally
+`--receipt-max-ttl-secs`) so a stolen receipt cannot approve the same plan
+indefinitely.
 
 A verified receipt **only** satisfies `require_approval_for_effects`. It never
 overrides hard denials (`forbid_writes`, `deny_effects`, `deny_tools`,
-`allow_tools`, `max_calls`, `max_fan_out`, `max_stages`). If the policy requires
-approval and `--approval-secret-env` was not set, `weave_run` still fails closed
-(cannot verify → deny, zero upstream calls). Error messages and audit lines never
-echo the secret or signature.
+`allow_tools`, `max_calls`, `max_fan_out`, `max_stages`). When the active policy
+sets `policy_id`, the receipt must carry the same id. When
+`receipt.allowed_writes` is non-empty, every `reversible` / `irreversible` tool
+in the plan must be listed (empty `allowed_writes` stays backward-compatible).
+If the policy requires approval and `--approval-secret-env` was not set,
+`weave_run` still fails closed (cannot verify → deny, zero upstream calls).
+Error messages and audit lines never echo the secret or signature.
 
-### `--audit-log`
+### `--receipt-max-ttl-secs` and `--receipt-ledger`
+
+`--receipt-max-ttl-secs SECS` (positive `u64`, `>= 1`) rejects any receipt that
+omits `expires_at` or whose `expires_at` is greater than `now + SECS`. Requires
+`--approval-secret-env` (else exit 1 at startup). Non-numeric / `0` values also
+exit 1.
+
+`--receipt-ledger PATH` enables **single-use** replay protection:
+
+- Requires `--approval-secret-env` (else exit 1).
+- Rejects directories and non-regular files via `fs::metadata` before open (FIFOs
+  never hang). Creates the file if missing; unwritable paths exit 1.
+- Stores **only** the lowercase hex SHA-256 digest of `receipt.signature` (JSONL
+  with `receipt_digest` + `consumed_at`). Never the raw HMAC signature or secret.
+- Loads previously consumed digests on startup so protection survives restarts.
+- A `Mutex` serializes in-memory set + file append so two concurrent requests
+  with the same valid receipt admit **at most one** success; the loser is denied
+  with **zero** upstream calls. Ledger write failures also fail closed.
+- **Consumption happens only on `weave_run`**, never on dry-run `weave_gate`.
+  The natural `gate()` → `run()` workflow therefore succeeds once; a second
+  `run()` with the same receipt is denied.
+
+### `--audit-log` and `--audit-fail-closed`
 
 `--audit-log PATH` opens `PATH` in append mode (`create(true).append(true)`). A
 directory or unwritable path exits non-zero at startup. Each `weave_run`,
@@ -158,7 +188,13 @@ directory or unwritable path exits non-zero at startup. Each `weave_run`,
 | `duration_ms` | Wall-clock duration |
 
 Privacy: the audit log never records raw bearer tokens, HMAC secrets, receipt
-signatures, script bodies, or tool arguments.
+signatures, script bodies, or tool arguments. Write errors never echo secrets.
+
+`--audit-fail-closed` (stdio and `--http`) requires `--audit-log` at startup.
+When set, the authorization / intent audit record is written and flushed
+**before** any upstream tool invocation; a write/flush failure aborts the
+request with an error and **zero** upstream calls. Without the flag, write
+errors are logged to stderr and execution continues (historical behavior).
 
 `weave_gate` evaluates without running:
 

@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+- Enterprise audit / receipt hardening (no new crate deps):
+  - `weave-mcp --audit-fail-closed` (stdio + `--http`): requires `--audit-log`;
+    writes+flushes the authorization audit record **before** upstream tool
+    calls; write failures abort with zero upstream invocations. Secrets /
+    signatures never appear in audit errors.
+  - Policy `policy_id` binding and non-empty receipt `allowed_writes`
+    enforcement in shared `weave::governance` verification (used by
+    `weave-mcp` and `weave gate`). Empty/whitespace `policy_id` rejected at
+    policy parse.
+  - `--receipt-max-ttl-secs SECS` on `weave-mcp` and `weave gate` (reject
+    missing/`expires_at` beyond `now+SECS`; startup fail-closed pairing).
+  - `weave-mcp --receipt-ledger PATH`: single-use SHA-256 signature digests
+    only, restart-safe, mutex-serialized; consumed on `weave_run` not
+    `weave_gate` so `gate()` → `run()` works once.
+  - GitHub Action inputs `approval-receipt`, `approval-secret-env`,
+    `receipt-max-ttl-secs` wired through `scripts/ci/weave-action.sh`.
+  - Docs: [mcp-http](docs/mcp-http.md), [cli](docs/cli.md) / `cli.html`;
+    TypeScript `GatePolicy` / `Policy` types include `policy_id`.
+
 - Cross-language `ApprovalReceipt` parity for TypeScript and `weave-cli`:
   `@weave-lang/sdk` exports `mintApprovalReceipt` / `verifyApprovalReceipt`
   (zero runtime deps, `node:crypto` only) with byte-for-byte canonical HMAC

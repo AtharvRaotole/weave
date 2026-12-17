@@ -113,13 +113,15 @@ only known at run time.
 
 ```bash
 weave gate FILE --policy policy.json [--tools-file PATH] [--tool ...] [--json] \
-  [--approval-receipt receipt.json] [--approval-secret-env VAR]
+  [--approval-receipt receipt.json] [--approval-secret-env VAR] \
+  [--receipt-max-ttl-secs SECS]
 ```
 
 Policy JSON (`deny_unknown_fields` — typos fail loudly):
 
 | Field | Semantics |
 | --- | --- |
+| `policy_id` | Optional stable id (empty/whitespace rejected). When set, verified receipts must carry the same `policy_id` |
 | `forbid_writes` | Deny when `plan.may_write` |
 | `deny_effects` | Deny listed effects; every entry must be exactly `pure`/`read`/`reversible`/`irreversible` (typos / wrong case → exit 1) |
 | `require_approval_for_effects` | Require a verified HMAC `ApprovalReceipt` when the plan includes any listed effect (same strict effect names as `deny_effects`). Supply `--approval-receipt` + `--approval-secret-env`, or use `weave-mcp` / `@weave-lang/sdk` |
@@ -144,7 +146,13 @@ compare as `weave-mcp` and Python `weave.governance.ApprovalReceipt`). A valid,
 non-expired receipt matching the live `plan_hash` satisfies
 `require_approval_for_effects` only — it never bypasses hard denials
 (`forbid_writes`, `deny_effects`, `deny_tools`, `allow_tools`, `max_calls`,
-`max_fan_out`, `max_stages`).
+`max_fan_out`, `max_stages`). When the policy sets `policy_id`, the receipt must
+match. When `receipt.allowed_writes` is non-empty, every write-effect tool in
+the plan must be listed.
+
+`--receipt-max-ttl-secs SECS` (positive `u64`, `>= 1`) rejects receipts that omit
+`expires_at` or whose `expires_at` exceeds `now + SECS`. Requires
+`--approval-receipt` (else exit 1). Non-numeric / `0` values exit 1.
 
 `--json` prints `{ "allowed", "plan_hash", "violations", "plan" }` (and
 `approved_by` when a verified receipt satisfied the approval requirement) where
@@ -222,6 +230,9 @@ jobs:
 | `sarif-file` | | Optional merged SARIF 2.1.0 path |
 | `fail-on-violation` | `true` | Exact `true` or `false` only (typos exit 1). When `false`, still sets outputs but exits 0 |
 | `weave-bin` | | Pre-built binary; otherwise builds `weave-cli` |
+| `approval-receipt` | | Optional receipt JSON path (`gate` only); must pair with `approval-secret-env` |
+| `approval-secret-env` | | Env **name** holding the HMAC secret (never the value); paired with `approval-receipt` |
+| `receipt-max-ttl-secs` | | Optional positive TTL; requires `approval-receipt` |
 
 | Output | Meaning |
 | --- | --- |

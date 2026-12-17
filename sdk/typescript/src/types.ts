@@ -66,12 +66,29 @@ export interface WeaveScriptArgs {
   approvalReceipt?: ApprovalReceipt;
 }
 
+/**
+ * Server / inline gate policy (`deny_unknown_fields` on the Rust side).
+ * Mirrors `weave::governance::Policy` / MCP `--policy` JSON.
+ */
+export interface GatePolicy {
+  /** When set, verified receipts must carry the same `policy_id`. */
+  policy_id?: string;
+  forbid_writes?: boolean;
+  deny_effects?: Effect[];
+  deny_tools?: string[];
+  allow_tools?: string[];
+  max_calls?: number;
+  max_fan_out?: number;
+  max_stages?: number;
+  require_approval_for_effects?: Effect[];
+}
+
 /** Arguments for MCP `weave_gate` (server and/or inline policy). */
 export interface WeaveGateArgs {
   /** Weave script source (`script` field on the wire). */
   script: string;
   /** Optional inline policy object; cannot weaken a server `--policy`. */
-  policy?: Record<string, unknown>;
+  policy?: GatePolicy | Record<string, unknown>;
   tools?: ScriptedToolInput[];
   /**
    * Optional HMAC approval receipt (wire field `approval_receipt`).
@@ -89,6 +106,9 @@ export interface WeaveGateResult {
   /** Approver from a verified receipt (never the HMAC signature). */
   approved_by?: string;
 }
+
+/** @deprecated Prefer {@link GatePolicy}. */
+export type Policy = GatePolicy;
 
 export interface WeaveReplayArgs {
   source: string;

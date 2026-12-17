@@ -23,9 +23,11 @@ use weave::{
 pub mod audit;
 pub mod framing;
 pub mod http;
+pub mod ledger;
 pub mod schema;
 pub mod upstream;
 pub use audit::{AuditDecision, AuditEvent, AuditLog, RequestMeta, Transport};
+pub use ledger::ReceiptLedger;
 pub use schema::{plan_json_from_tool_text, plan_output_schema, validate_plan_json, PLAN_SCHEMA_URI};
 pub use upstream::{Upstream, UpstreamConfig};
 
@@ -58,6 +60,12 @@ pub struct ServerConfig {
     pub approval_secret: Option<Arc<Vec<u8>>>,
     /// Optional append-only JSONL audit log from `--audit-log`.
     pub audit_log: Option<Arc<AuditLog>>,
+    /// When true, audit write/flush failures abort the request (no upstream).
+    pub audit_fail_closed: bool,
+    /// Optional max receipt TTL (`--receipt-max-ttl-secs`).
+    pub receipt_max_ttl_secs: Option<u64>,
+    /// Optional single-use receipt ledger (`--receipt-ledger`).
+    pub receipt_ledger: Option<Arc<ReceiptLedger>>,
 }
 
 impl ServerConfig {
@@ -89,6 +97,9 @@ impl ServerConfig {
             policy: None,
             approval_secret: None,
             audit_log: None,
+            audit_fail_closed: false,
+            receipt_max_ttl_secs: None,
+            receipt_ledger: None,
         };
         config.validate_names()?;
         Ok(config)
@@ -109,6 +120,24 @@ impl ServerConfig {
     /// Attach an append-only audit log writer.
     pub fn with_audit_log(mut self, log: Arc<AuditLog>) -> Self {
         self.audit_log = Some(log);
+        self
+    }
+
+    /// Require durable audit writes (fail closed on write/flush errors).
+    pub fn with_audit_fail_closed(mut self, fail_closed: bool) -> Self {
+        self.audit_fail_closed = fail_closed;
+        self
+    }
+
+    /// Cap receipt `expires_at` relative to now (`--receipt-max-ttl-secs`).
+    pub fn with_receipt_max_ttl_secs(mut self, secs: u64) -> Self {
+        self.receipt_max_ttl_secs = Some(secs);
+        self
+    }
+
+    /// Attach a single-use receipt ledger (`--receipt-ledger`).
+    pub fn with_receipt_ledger(mut self, ledger: Arc<ReceiptLedger>) -> Self {
+        self.receipt_ledger = Some(ledger);
         self
     }
 
@@ -505,7 +534,7 @@ fn tools_call(
     if name == "weave_gate" {
         return match weave_gate_parts(&args, config) {
             Ok((text, body, gated)) => {
-                write_audit(
+                if let Err(err) = write_audit(
                     config,
                     meta,
                     AuditEvent {
@@ -527,11 +556,13 @@ fn tools_call(
                             .collect(),
                         duration_ms: elapsed_ms(started),
                     },
-                );
+                ) {
+                    return Ok(tool_err(&err));
+                }
                 Ok(tool_ok_structured(&text, body))
             }
             Err(message) => {
-                write_audit(
+                if let Err(err) = write_audit(
                     config,
                     meta,
                     AuditEvent {
@@ -545,71 +576,18 @@ fn tools_call(
                         violations: vec![message.clone()],
                         duration_ms: elapsed_ms(started),
                     },
-                );
+                ) {
+                    return Ok(tool_err(&err));
+                }
                 Ok(tool_err(&message))
             }
         };
     }
     if name == "weave_run" {
-        return match weave_run_result(&args, config, control) {
-            Ok(RunOutcome::Ok { text, plan_hash, approved_by }) => {
-                write_audit(
-                    config,
-                    meta,
-                    AuditEvent {
-                        transport: meta.transport,
-                        session_id: meta.session_id.clone(),
-                        event: "weave_run",
-                        tool: None,
-                        plan_hash,
-                        decision: AuditDecision::Allowed,
-                        approved_by,
-                        violations: Vec::new(),
-                        duration_ms: elapsed_ms(started),
-                    },
-                );
-                Ok(tool_ok(&text))
-            }
-            Ok(RunOutcome::Denied { text, body, gated }) => {
-                write_audit(
-                    config,
-                    meta,
-                    AuditEvent {
-                        transport: meta.transport,
-                        session_id: meta.session_id.clone(),
-                        event: "weave_run",
-                        tool: None,
-                        plan_hash: Some(gated.plan_hash.clone()),
-                        decision: AuditDecision::Denied,
-                        approved_by: gated.approved_by.clone(),
-                        violations: gated
-                            .violations
-                            .iter()
-                            .map(|v| v.message.clone())
-                            .collect(),
-                        duration_ms: elapsed_ms(started),
-                    },
-                );
-                Ok(tool_err_structured(&text, body))
-            }
-            Err(message) => {
-                write_audit(
-                    config,
-                    meta,
-                    AuditEvent {
-                        transport: meta.transport,
-                        session_id: meta.session_id.clone(),
-                        event: "weave_run",
-                        tool: None,
-                        plan_hash: None,
-                        decision: AuditDecision::Error,
-                        approved_by: None,
-                        violations: vec![message.clone()],
-                        duration_ms: elapsed_ms(started),
-                    },
-                );
-                Ok(tool_err(&message))
-            }
+        return match weave_run_result(&args, config, control, meta, started) {
+            Ok(RunOutcome::Ok { text, .. }) => Ok(tool_ok(&text)),
+            Ok(RunOutcome::Denied { text, body, .. }) => Ok(tool_err_structured(&text, body)),
+            Err(message) => Ok(tool_err(&message)),
         };
     }
     let text = match name {
@@ -622,8 +600,35 @@ fn tools_call(
                 {
                     return Ok(denied);
                 }
+                // Fail-closed audit durability: record the allow decision before invocation.
+                if config.audit_fail_closed {
+                    if let Err(err) = write_audit(
+                        config,
+                        meta,
+                        AuditEvent {
+                            transport: meta.transport,
+                            session_id: meta.session_id.clone(),
+                            event: "direct_tool_call",
+                            tool: Some(tool.name.clone()),
+                            plan_hash: None,
+                            decision: AuditDecision::Allowed,
+                            approved_by: None,
+                            violations: Vec::new(),
+                            duration_ms: elapsed_ms(started),
+                        },
+                    ) {
+                        return Ok(tool_err(&err));
+                    }
+                }
                 let result = call_configured(tool, &args);
-                audit_direct_call(config, meta, &tool.name, started, &result);
+                if !config.audit_fail_closed {
+                    if let Err(err) = audit_direct_call(config, meta, &tool.name, started, &result) {
+                        return Ok(tool_err(&err));
+                    }
+                } else if result.is_err() {
+                    // Intent was already audited; still record the execution error when possible.
+                    let _ = audit_direct_call(config, meta, &tool.name, started, &result);
+                }
                 result
             }
             None => match config
@@ -645,13 +650,8 @@ fn tools_call(
                             .validate_call(&tool.name, &[], &kwargs)
                             .map_err(|err| (-32602, err))?;
                     }
-                    let upstream_result = upstream.request_interruptible(
-                        "tools/call",
-                        json!({"name": tool.upstream_name, "arguments": args}),
-                        || control.is_cancelled(),
-                    );
-                    match &upstream_result {
-                        Ok(_) => write_audit(
+                    if config.audit_fail_closed {
+                        if let Err(err) = write_audit(
                             config,
                             meta,
                             AuditEvent {
@@ -665,22 +665,52 @@ fn tools_call(
                                 violations: Vec::new(),
                                 duration_ms: elapsed_ms(started),
                             },
-                        ),
-                        Err(err) => write_audit(
-                            config,
-                            meta,
-                            AuditEvent {
-                                transport: meta.transport,
-                                session_id: meta.session_id.clone(),
-                                event: "direct_tool_call",
-                                tool: Some(tool.name.clone()),
-                                plan_hash: None,
-                                decision: AuditDecision::Error,
-                                approved_by: None,
-                                violations: vec![err.clone()],
-                                duration_ms: elapsed_ms(started),
-                            },
-                        ),
+                        ) {
+                            return Ok(tool_err(&err));
+                        }
+                    }
+                    let upstream_result = upstream.request_interruptible(
+                        "tools/call",
+                        json!({"name": tool.upstream_name, "arguments": args}),
+                        || control.is_cancelled(),
+                    );
+                    if !config.audit_fail_closed {
+                        match &upstream_result {
+                            Ok(_) => {
+                                let _ = write_audit(
+                                    config,
+                                    meta,
+                                    AuditEvent {
+                                        transport: meta.transport,
+                                        session_id: meta.session_id.clone(),
+                                        event: "direct_tool_call",
+                                        tool: Some(tool.name.clone()),
+                                        plan_hash: None,
+                                        decision: AuditDecision::Allowed,
+                                        approved_by: None,
+                                        violations: Vec::new(),
+                                        duration_ms: elapsed_ms(started),
+                                    },
+                                );
+                            }
+                            Err(err) => {
+                                let _ = write_audit(
+                                    config,
+                                    meta,
+                                    AuditEvent {
+                                        transport: meta.transport,
+                                        session_id: meta.session_id.clone(),
+                                        event: "direct_tool_call",
+                                        tool: Some(tool.name.clone()),
+                                        plan_hash: None,
+                                        decision: AuditDecision::Error,
+                                        approved_by: None,
+                                        violations: vec![err.clone()],
+                                        duration_ms: elapsed_ms(started),
+                                    },
+                                );
+                            }
+                        }
                     }
                     return upstream_result.map_err(|err| (-32603, err));
                 }
@@ -698,11 +728,35 @@ fn elapsed_ms(started: Instant) -> u64 {
     started.elapsed().as_millis() as u64
 }
 
-fn write_audit(config: &ServerConfig, _meta: &RequestMeta, event: AuditEvent) {
+/// Append an audit event. When `--audit-fail-closed` is set, write failures
+/// abort the request. Error messages never echo secrets, bearer tokens, or
+/// receipt signatures.
+fn write_audit(config: &ServerConfig, _meta: &RequestMeta, event: AuditEvent) -> Result<(), String> {
     if let Some(log) = &config.audit_log {
         if let Err(err) = log.write(&event) {
-            eprintln!("weave-mcp: audit log write failed: {err}");
+            let safe = sanitize_audit_error(&err);
+            if config.audit_fail_closed {
+                return Err(format!("audit log write failed: {safe}"));
+            }
+            eprintln!("weave-mcp: audit log write failed: {safe}");
         }
+    } else if config.audit_fail_closed {
+        return Err("audit fail-closed requires --audit-log".into());
+    }
+    Ok(())
+}
+
+fn sanitize_audit_error(err: &str) -> String {
+    // Keep structural IO context; never forward raw caller-controlled blobs.
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("permission") || lower.contains("read-only") || lower.contains("readonly") {
+        "permission denied".into()
+    } else if lower.contains("no space") || lower.contains("enospc") || lower.contains("full") {
+        "no space left on device".into()
+    } else if lower.contains("not found") || lower.contains("enoent") {
+        "path not found".into()
+    } else {
+        "write or flush failed".into()
     }
 }
 
@@ -712,7 +766,7 @@ fn audit_direct_call(
     tool_name: &str,
     started: Instant,
     result: &Result<String, String>,
-) {
+) -> Result<(), String> {
     let (decision, violations) = match result {
         Ok(_) => (AuditDecision::Allowed, Vec::new()),
         Err(err) => (AuditDecision::Error, vec![err.clone()]),
@@ -731,7 +785,7 @@ fn audit_direct_call(
             violations,
             duration_ms: elapsed_ms(started),
         },
-    );
+    )
 }
 
 /// Apply server `--policy` to a direct MCP `tools/call` before any invocation.
@@ -748,11 +802,12 @@ fn enforce_direct_call_policy(
     let approval = ApprovalInput {
         secret: config.approval_secret.as_ref().map(|s| s.as_slice()),
         receipt: None,
+        max_ttl_secs: config.receipt_max_ttl_secs,
     };
     match evaluate_direct_call_with_approval(tool_name, effect, policy, &approval) {
         Ok(gated) if gated.allowed => Ok(()),
         Ok(gated) => {
-            write_audit(
+            if let Err(err) = write_audit(
                 config,
                 meta,
                 AuditEvent {
@@ -766,13 +821,15 @@ fn enforce_direct_call_policy(
                     violations: gated.violations.iter().map(|v| v.message.clone()).collect(),
                     duration_ms: elapsed_ms(started),
                 },
-            );
+            ) {
+                return Err(tool_err(&err));
+            }
             let body = policy_result_json(&gated);
             let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
             Err(tool_err_structured(&text, body))
         }
         Err(err) => {
-            write_audit(
+            if let Err(audit_err) = write_audit(
                 config,
                 meta,
                 AuditEvent {
@@ -786,7 +843,9 @@ fn enforce_direct_call_policy(
                     violations: vec![err.clone()],
                     duration_ms: elapsed_ms(started),
                 },
-            );
+            ) {
+                return Err(tool_err(&audit_err));
+            }
             Err(tool_err(&err))
         }
     }
@@ -823,16 +882,8 @@ fn tool_err_structured(text: &str, structured: Json) -> Json {
 }
 
 enum RunOutcome {
-    Ok {
-        text: String,
-        plan_hash: Option<String>,
-        approved_by: Option<String>,
-    },
-    Denied {
-        text: String,
-        body: Json,
-        gated: GateResult,
-    },
+    Ok { text: String },
+    Denied { text: String, body: Json },
 }
 
 fn source_of(args: &Json) -> Result<&str, String> {
@@ -891,6 +942,7 @@ fn weave_gate_parts(
         inline.as_ref(),
         config.approval_secret.as_ref().map(|s| s.as_slice()),
         receipt.as_ref(),
+        config.receipt_max_ttl_secs,
     )?;
     let body = policy_result_json(&result);
     let text = serde_json::to_string_pretty(&body).map_err(|err| err.to_string())?;
@@ -912,7 +964,7 @@ pub fn gate_plan(
     server: Option<&Policy>,
     inline: Option<&Policy>,
 ) -> Result<GateResult, String> {
-    gate_plan_with_approval(plan, server, inline, None, None)
+    gate_plan_with_approval(plan, server, inline, None, None, None)
 }
 
 /// Like [`gate_plan`] with an optional HMAC secret and approval receipt.
@@ -922,6 +974,7 @@ pub fn gate_plan_with_approval(
     inline: Option<&Policy>,
     secret: Option<&[u8]>,
     receipt: Option<&ApprovalReceipt>,
+    max_ttl_secs: Option<u64>,
 ) -> Result<GateResult, String> {
     let mut policies: Vec<&Policy> = Vec::new();
     if let Some(policy) = server {
@@ -930,13 +983,18 @@ pub fn gate_plan_with_approval(
     if let Some(policy) = inline {
         policies.push(policy);
     }
-    let approval = ApprovalInput { secret, receipt };
+    let approval = ApprovalInput {
+        secret,
+        receipt,
+        max_ttl_secs,
+    };
     evaluate_policies_with_approval(plan, &policies, &approval)
 }
 
 #[cfg(test)]
 fn weave_run(args: &Json, config: &ServerConfig, control: &RequestControl) -> Result<String, String> {
-    match weave_run_result(args, config, control)? {
+    let meta = RequestMeta::default();
+    match weave_run_result(args, config, control, &meta, Instant::now())? {
         RunOutcome::Ok { text, .. } => Ok(text),
         RunOutcome::Denied { text, .. } => Err(text),
     }
@@ -946,6 +1004,8 @@ fn weave_run_result(
     args: &Json,
     config: &ServerConfig,
     control: &RequestControl,
+    meta: &RequestMeta,
+    started: Instant,
 ) -> Result<RunOutcome, String> {
     let source = weave::echo_last_expression(source_of(args)?);
     let engine = engine_from_args(args, config)?;
@@ -953,45 +1013,230 @@ fn weave_run_result(
     // streaming session: an incomplete final statement must not follow a write.
     let diagnostics = engine.check(&source);
     if !diagnostics.is_empty() {
-        return Err(diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"));
+        let message = diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
+        write_audit(
+            config,
+            meta,
+            AuditEvent {
+                transport: meta.transport,
+                session_id: meta.session_id.clone(),
+                event: "weave_run",
+                tool: None,
+                plan_hash: None,
+                decision: AuditDecision::Error,
+                approved_by: None,
+                violations: vec![message.clone()],
+                duration_ms: elapsed_ms(started),
+            },
+        )?;
+        return Err(message);
     }
-    let receipt = parse_approval_receipt(args)?;
+    let receipt = match parse_approval_receipt(args) {
+        Ok(receipt) => receipt,
+        Err(message) => {
+            write_audit(
+                config,
+                meta,
+                AuditEvent {
+                    transport: meta.transport,
+                    session_id: meta.session_id.clone(),
+                    event: "weave_run",
+                    tool: None,
+                    plan_hash: None,
+                    decision: AuditDecision::Error,
+                    approved_by: None,
+                    violations: vec![message.clone()],
+                    duration_ms: elapsed_ms(started),
+                },
+            )?;
+            return Err(message);
+        }
+    };
     let mut plan_hash = None;
     let mut approved_by = None;
     // Server-side --policy: fail closed before any tool call.
     if let Some(policy) = &config.policy {
-        let plan = engine.plan(&source).map_err(|err| err.to_string())?;
-        let gated = gate_plan_with_approval(
+        let plan = match engine.plan(&source) {
+            Ok(plan) => plan,
+            Err(err) => {
+                let message = err.to_string();
+                write_audit(
+                    config,
+                    meta,
+                    AuditEvent {
+                        transport: meta.transport,
+                        session_id: meta.session_id.clone(),
+                        event: "weave_run",
+                        tool: None,
+                        plan_hash: None,
+                        decision: AuditDecision::Error,
+                        approved_by: None,
+                        violations: vec![message.clone()],
+                        duration_ms: elapsed_ms(started),
+                    },
+                )?;
+                return Err(message);
+            }
+        };
+        let gated = match gate_plan_with_approval(
             &plan,
             Some(policy),
             None,
             config.approval_secret.as_ref().map(|s| s.as_slice()),
             receipt.as_ref(),
-        )?;
+            config.receipt_max_ttl_secs,
+        ) {
+            Ok(gated) => gated,
+            Err(message) => {
+                write_audit(
+                    config,
+                    meta,
+                    AuditEvent {
+                        transport: meta.transport,
+                        session_id: meta.session_id.clone(),
+                        event: "weave_run",
+                        tool: None,
+                        plan_hash: None,
+                        decision: AuditDecision::Error,
+                        approved_by: None,
+                        violations: vec![message.clone()],
+                        duration_ms: elapsed_ms(started),
+                    },
+                )?;
+                return Err(message);
+            }
+        };
         plan_hash = Some(gated.plan_hash.clone());
         approved_by = gated.approved_by.clone();
         if !gated.allowed {
             let body = policy_result_json(&gated);
             let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
-            return Ok(RunOutcome::Denied { text, body, gated });
+            write_audit(
+                config,
+                meta,
+                AuditEvent {
+                    transport: meta.transport,
+                    session_id: meta.session_id.clone(),
+                    event: "weave_run",
+                    tool: None,
+                    plan_hash: Some(gated.plan_hash.clone()),
+                    decision: AuditDecision::Denied,
+                    approved_by: gated.approved_by.clone(),
+                    violations: gated.violations.iter().map(|v| v.message.clone()).collect(),
+                    duration_ms: elapsed_ms(started),
+                },
+            )?;
+            return Ok(RunOutcome::Denied { text, body });
+        }
+
+        // Single-use ledger: consume only on weave_run after a verified receipt,
+        // never on weave_gate dry-run (so gate() -> run() still works once).
+        // Fail closed before any upstream call; do this before the allow audit
+        // so a replay does not leave a false "allowed" line.
+        if let Some(ledger) = &config.receipt_ledger {
+            if gated.receipt_verified {
+                let Some(receipt) = receipt.as_ref() else {
+                    return Err("approval receipt required for ledger consumption".into());
+                };
+                let Some(signature) = receipt.signature.as_deref() else {
+                    return Err("approval receipt is missing a signature".into());
+                };
+                if let Err(err) = ledger.consume(signature) {
+                    write_audit(
+                        config,
+                        meta,
+                        AuditEvent {
+                            transport: meta.transport,
+                            session_id: meta.session_id.clone(),
+                            event: "weave_run",
+                            tool: None,
+                            plan_hash: plan_hash.clone(),
+                            decision: AuditDecision::Denied,
+                            approved_by: None,
+                            violations: vec![err.clone()],
+                            duration_ms: elapsed_ms(started),
+                        },
+                    )?;
+                    return Err(err);
+                }
+            }
         }
     } else if receipt.is_some() {
         // Receipt supplied without a server policy: still compute plan_hash for audit.
         let plan = engine.plan(&source).map_err(|err| err.to_string())?;
         plan_hash = Some(weave::plan_hash(&plan)?);
     }
+
+    // Fail-closed audit durability: write+flush the allow decision BEFORE any
+    // tool invocation. Best-effort mode keeps the historical post-run write.
+    if config.audit_fail_closed {
+        write_audit(
+            config,
+            meta,
+            AuditEvent {
+                transport: meta.transport,
+                session_id: meta.session_id.clone(),
+                event: "weave_run",
+                tool: None,
+                plan_hash: plan_hash.clone(),
+                decision: AuditDecision::Allowed,
+                approved_by: approved_by.clone(),
+                violations: Vec::new(),
+                duration_ms: elapsed_ms(started),
+            },
+        )?;
+    }
+
     let mut session = engine.session();
     control.attach(session.cancel_source());
     session.push(&source).map_err(|err| err.to_string())?;
-    let result = session.finish().map_err(|err| err.to_string())?;
+    let result = match session.finish() {
+        Ok(result) => result,
+        Err(err) => {
+            let message = err.to_string();
+            write_audit(
+                config,
+                meta,
+                AuditEvent {
+                    transport: meta.transport,
+                    session_id: meta.session_id.clone(),
+                    event: "weave_run",
+                    tool: None,
+                    plan_hash: plan_hash.clone(),
+                    decision: AuditDecision::Error,
+                    approved_by: approved_by.clone(),
+                    violations: vec![message.clone()],
+                    duration_ms: elapsed_ms(started),
+                },
+            )?;
+            return Err(message);
+        }
+    };
+
+    if !config.audit_fail_closed {
+        write_audit(
+            config,
+            meta,
+            AuditEvent {
+                transport: meta.transport,
+                session_id: meta.session_id.clone(),
+                event: "weave_run",
+                tool: None,
+                plan_hash: plan_hash.clone(),
+                decision: AuditDecision::Allowed,
+                approved_by: approved_by.clone(),
+                violations: Vec::new(),
+                duration_ms: elapsed_ms(started),
+            },
+        )?;
+    }
+
     Ok(RunOutcome::Ok {
         text: if args.get("debug").and_then(Json::as_bool) == Some(true) {
             render_result(&result)
         } else {
             json!({"stdout": result.stdout(), "status": "ok"}).to_string()
         },
-        plan_hash,
-        approved_by,
     })
 }
 
@@ -1045,6 +1290,9 @@ fn engine_from_args(args: &Json, config: &ServerConfig) -> Result<Engine, String
             policy: config.policy.clone(),
             approval_secret: config.approval_secret.clone(),
             audit_log: config.audit_log.clone(),
+            audit_fail_closed: config.audit_fail_closed,
+            receipt_max_ttl_secs: config.receipt_max_ttl_secs,
+            receipt_ledger: config.receipt_ledger.clone(),
         };
         request_config.validate_names()?;
         for tool in &request_config.tools {

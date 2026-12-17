@@ -10,7 +10,9 @@ use serde::Deserialize;
 use crate::effect::Effect;
 use crate::plan::{Plan, PlannedCall, PlannedFootprint};
 use crate::plan_hash::{plan_hash, plan_v1_json};
-use crate::receipt::{verify_receipt, ApprovalReceipt, ReceiptError};
+use crate::receipt::{
+    check_receipt_max_ttl, receipt_now_utc, verify_receipt, ApprovalReceipt, ReceiptError,
+};
 
 /// SARIF / structured rule ids for gate violations.
 pub const RULE_GATE_FORBID_WRITES: &str = "weave/gate/forbid-writes";
@@ -25,6 +27,9 @@ pub const RULE_GATE_REQUIRE_APPROVAL: &str = "weave/gate/require-approval";
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    /// Optional stable policy identifier. When set, verified receipts must
+    /// carry the same `policy_id` (fail closed on omit/mismatch).
+    pub policy_id: Option<String>,
     pub forbid_writes: Option<bool>,
     pub deny_effects: Option<Vec<String>>,
     pub deny_tools: Option<Vec<String>>,
@@ -42,6 +47,8 @@ pub struct Policy {
 pub struct ApprovalInput<'a> {
     pub secret: Option<&'a [u8]>,
     pub receipt: Option<&'a ApprovalReceipt>,
+    /// When set (`>= 1`), receipts must include `expires_at` within this TTL.
+    pub max_ttl_secs: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +66,9 @@ pub struct GateResult {
     /// Approver from a verified receipt that satisfied `require_approval_for_effects`.
     /// Never contains the HMAC secret or signature.
     pub approved_by: Option<String>,
+    /// True when an approval receipt was HMAC-verified for this evaluation
+    /// (even if `approver` was omitted). Used for single-use ledger consumption.
+    pub receipt_verified: bool,
 }
 
 const KNOWN_EFFECTS: &[&str] = &["pure", "read", "reversible", "irreversible"];
@@ -97,6 +107,11 @@ fn validate_effect_list(field: &str, effects: &[String]) -> Result<(), String> {
 }
 
 fn validate_policy(policy: &Policy) -> Result<(), String> {
+    if let Some(id) = &policy.policy_id {
+        if id.trim().is_empty() {
+            return Err("policy_id must not be empty or whitespace-only".into());
+        }
+    }
     if let Some(effects) = &policy.deny_effects {
         validate_effect_list("deny_effects", effects)?;
     }
@@ -251,9 +266,13 @@ pub fn evaluate_with_approval(
 
     // Approval is evaluated after hard denials. A valid receipt never clears them.
     let mut approved_by = None;
+    let mut receipt_verified = false;
     if needs_approval(plan, policy) {
-        match satisfy_approval(&digest, approval) {
-            Ok(who) => approved_by = who,
+        match satisfy_approval(plan, policy, &digest, approval) {
+            Ok(who) => {
+                approved_by = who;
+                receipt_verified = true;
+            }
             Err(message) => {
                 violations.push(violation(RULE_GATE_REQUIRE_APPROVAL, message));
             }
@@ -266,6 +285,7 @@ pub fn evaluate_with_approval(
         violations,
         plan: plan_json,
         approved_by,
+        receipt_verified,
     })
 }
 
@@ -281,6 +301,8 @@ fn needs_approval(plan: &Plan, policy: &Policy) -> bool {
 }
 
 fn satisfy_approval(
+    plan: &Plan,
+    policy: &Policy,
     plan_hash_value: &str,
     approval: &ApprovalInput<'_>,
 ) -> Result<Option<String>, String> {
@@ -288,12 +310,44 @@ fn satisfy_approval(
         return Err("plan requires an approval receipt for one or more effects".into());
     };
     match verify_receipt(receipt, plan_hash_value, approval.secret) {
-        Ok(()) => Ok(receipt.approver.clone()),
-        Err(ReceiptError::MissingSecret) | Err(ReceiptError::EmptySecret) => Err(
-            "plan requires approval but no verification secret is configured".into(),
-        ),
-        Err(err) => Err(err.to_string()),
+        Ok(()) => {}
+        Err(ReceiptError::MissingSecret) | Err(ReceiptError::EmptySecret) => {
+            return Err(
+                "plan requires approval but no verification secret is configured".into(),
+            );
+        }
+        Err(err) => return Err(err.to_string()),
     }
+
+    if let Some(max_ttl) = approval.max_ttl_secs {
+        if let Err(err) = check_receipt_max_ttl(receipt, max_ttl, &receipt_now_utc()) {
+            return Err(err.to_string());
+        }
+    }
+
+    // Policy binding: when the active policy sets policy_id, the receipt must match.
+    if let Some(expected) = &policy.policy_id {
+        match receipt.policy_id.as_deref() {
+            Some(id) if id == expected.as_str() => {}
+            _ => return Err(ReceiptError::PolicyIdMismatch.to_string()),
+        }
+    }
+
+    // Non-empty allowed_writes: every reversible/irreversible call must be listed.
+    // Empty allowed_writes preserves backward compatibility (no extra restriction).
+    if !receipt.allowed_writes.is_empty() {
+        let allowed: std::collections::BTreeSet<&str> =
+            receipt.allowed_writes.iter().map(String::as_str).collect();
+        for call in &plan.calls {
+            if (call.effect == "reversible" || call.effect == "irreversible")
+                && !allowed.contains(call.tool.as_str())
+            {
+                return Err(ReceiptError::WriteNotAllowed(call.tool.clone()).to_string());
+            }
+        }
+    }
+
+    Ok(receipt.approver.clone())
 }
 
 /// Build the static plan for a single direct MCP `tools/call` (one invocation).
@@ -393,6 +447,7 @@ pub fn evaluate_all_with_approval(
         if combined.approved_by.is_none() {
             combined.approved_by = next.approved_by;
         }
+        combined.receipt_verified = combined.receipt_verified || next.receipt_verified;
     }
     Ok(combined)
 }
@@ -572,6 +627,7 @@ mod tests {
             &ApprovalInput {
                 secret: Some(secret),
                 receipt: Some(&receipt),
+                max_ttl_secs: None,
             },
         )
         .unwrap();
@@ -589,6 +645,7 @@ mod tests {
             &ApprovalInput {
                 secret: Some(secret),
                 receipt: Some(&receipt),
+                max_ttl_secs: None,
             },
         )
         .unwrap();
@@ -597,5 +654,179 @@ mod tests {
             .violations
             .iter()
             .any(|v| v.rule_id == RULE_GATE_FORBID_WRITES));
+    }
+
+    #[test]
+    fn policy_id_rejects_empty_and_binds_receipt() {
+        assert!(parse_policy(r#"{ "policy_id": "" }"#)
+            .unwrap_err()
+            .contains("policy_id"));
+        assert!(parse_policy(r#"{ "policy_id": "   " }"#)
+            .unwrap_err()
+            .contains("policy_id"));
+
+        let write = plan_for("close(\"T-1\")\n", "close", Effect::Irreversible);
+        let policy = parse_policy(
+            r#"{ "policy_id": "payments-v1", "require_approval_for_effects": ["irreversible"] }"#,
+        )
+        .unwrap();
+        let digest = crate::plan_hash(&write).unwrap();
+        let secret = b"test-secret";
+
+        let mut matching = crate::ApprovalReceipt {
+            plan_hash: digest.clone(),
+            approved_at: "2024-06-01T00:00:00Z".into(),
+            approver: Some("alice".into()),
+            policy_id: Some("payments-v1".into()),
+            allowed_writes: vec![],
+            signature: None,
+            expires_at: Some("2099-01-01T00:00:00Z".into()),
+        };
+        matching.sign(secret).unwrap();
+        assert!(evaluate_with_approval(
+            &write,
+            &policy,
+            &ApprovalInput {
+                secret: Some(secret),
+                receipt: Some(&matching),
+                max_ttl_secs: None,
+            },
+        )
+        .unwrap()
+        .allowed);
+
+        let mut wrong = matching.clone();
+        wrong.policy_id = Some("other".into());
+        wrong.sign(secret).unwrap();
+        let denied = evaluate_with_approval(
+            &write,
+            &policy,
+            &ApprovalInput {
+                secret: Some(secret),
+                receipt: Some(&wrong),
+                max_ttl_secs: None,
+            },
+        )
+        .unwrap();
+        assert!(!denied.allowed);
+        assert!(denied
+            .violations
+            .iter()
+            .any(|v| v.message.contains("policy_id")));
+
+        let mut omitted = matching.clone();
+        omitted.policy_id = None;
+        omitted.sign(secret).unwrap();
+        let denied = evaluate_with_approval(
+            &write,
+            &policy,
+            &ApprovalInput {
+                secret: Some(secret),
+                receipt: Some(&omitted),
+                max_ttl_secs: None,
+            },
+        )
+        .unwrap();
+        assert!(!denied.allowed);
+    }
+
+    #[test]
+    fn allowed_writes_enforced_when_non_empty() {
+        let write = plan_for("close(\"T-1\")\n", "close", Effect::Irreversible);
+        let policy =
+            parse_policy(r#"{ "require_approval_for_effects": ["irreversible"] }"#).unwrap();
+        let digest = crate::plan_hash(&write).unwrap();
+        let secret = b"test-secret";
+
+        let mut listed = crate::ApprovalReceipt {
+            plan_hash: digest.clone(),
+            approved_at: "2024-06-01T00:00:00Z".into(),
+            approver: Some("alice".into()),
+            policy_id: None,
+            allowed_writes: vec!["close".into()],
+            signature: None,
+            expires_at: Some("2099-01-01T00:00:00Z".into()),
+        };
+        listed.sign(secret).unwrap();
+        assert!(evaluate_with_approval(
+            &write,
+            &policy,
+            &ApprovalInput {
+                secret: Some(secret),
+                receipt: Some(&listed),
+                max_ttl_secs: None,
+            },
+        )
+        .unwrap()
+        .allowed);
+
+        let mut other = listed.clone();
+        other.allowed_writes = vec!["send_email".into()];
+        other.sign(secret).unwrap();
+        let denied = evaluate_with_approval(
+            &write,
+            &policy,
+            &ApprovalInput {
+                secret: Some(secret),
+                receipt: Some(&other),
+                max_ttl_secs: None,
+            },
+        )
+        .unwrap();
+        assert!(!denied.allowed);
+        assert!(denied
+            .violations
+            .iter()
+            .any(|v| v.message.contains("allowed_writes")));
+
+        // Empty allowed_writes remains backward-compatible (no extra restriction).
+        let mut empty = listed.clone();
+        empty.allowed_writes = vec![];
+        empty.sign(secret).unwrap();
+        assert!(evaluate_with_approval(
+            &write,
+            &policy,
+            &ApprovalInput {
+                secret: Some(secret),
+                receipt: Some(&empty),
+                max_ttl_secs: None,
+            },
+        )
+        .unwrap()
+        .allowed);
+    }
+
+    #[test]
+    fn max_ttl_secs_rejects_missing_or_too_long_expires_at() {
+        let write = plan_for("close(\"T-1\")\n", "close", Effect::Irreversible);
+        let policy =
+            parse_policy(r#"{ "require_approval_for_effects": ["irreversible"] }"#).unwrap();
+        let digest = crate::plan_hash(&write).unwrap();
+        let secret = b"test-secret";
+        let mut receipt = crate::ApprovalReceipt {
+            plan_hash: digest,
+            approved_at: "2024-06-01T00:00:00Z".into(),
+            approver: Some("alice".into()),
+            policy_id: None,
+            allowed_writes: vec![],
+            signature: None,
+            expires_at: None,
+        };
+        receipt.sign(secret).unwrap();
+        let denied = evaluate_with_approval(
+            &write,
+            &policy,
+            &ApprovalInput {
+                secret: Some(secret),
+                receipt: Some(&receipt),
+                max_ttl_secs: Some(3600),
+            },
+        )
+        .unwrap();
+        assert!(!denied.allowed);
+        assert!(denied
+            .violations
+            .iter()
+            .any(|v| v.message.contains("expires_at") || v.message.contains("max TTL")));
     }
 }

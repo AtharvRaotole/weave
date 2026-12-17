@@ -93,6 +93,7 @@ weave plan FILE [--tools-file PATH] [--tool ...] [--json]
 weave gate FILE --policy POLICY.json [--tools-file PATH] [--tool ...]
             [--format text|json|sarif] [--json] [--sarif-out PATH]
             [--approval-receipt PATH] [--approval-secret-env VAR]
+            [--receipt-max-ttl-secs SECS]
 weave run FILE [--tools-file PATH] [--tool name=...,effect=read,behavior=echo] [--trace-out PATH]
 weave replay FILE --trace PATH [--tools-file PATH] [--tool ...]
 weave trace PATH
@@ -111,7 +112,9 @@ leaving stdout in the selected format.
 --approval-receipt PATH supplies an HMAC ApprovalReceipt JSON file for
 `require_approval_for_effects` (max 1 MiB). Requires --approval-secret-env VAR
 naming a non-empty environment variable. Receipt signatures are never echoed
-in text, JSON, or SARIF output.
+in text, JSON, or SARIF output. --receipt-max-ttl-secs SECS (positive u64)
+rejects receipts that omit expires_at or expire farther than now+SECS; requires
+--approval-receipt.
 
 Exit codes: 0 success / identical / policy allowed; 2 policy denied or traces
 diverged; 1 usage, IO, parse, or check error.
@@ -134,6 +137,7 @@ struct Flags {
     sarif_out: Option<String>,
     approval_receipt: Option<String>,
     approval_secret_env: Option<String>,
+    receipt_max_ttl_secs: Option<u64>,
 }
 
 fn parse_flags(args: &[String], need_trace: bool) -> Result<Flags, String> {
@@ -148,6 +152,7 @@ fn parse_flags(args: &[String], need_trace: bool) -> Result<Flags, String> {
     let mut sarif_out = None;
     let mut approval_receipt = None;
     let mut approval_secret_env = None;
+    let mut receipt_max_ttl_secs = None;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
@@ -184,6 +189,19 @@ fn parse_flags(args: &[String], need_trace: bool) -> Result<Flags, String> {
                         .ok_or("--approval-secret-env needs a variable name")?
                         .clone(),
                 );
+                i += 2;
+            }
+            "--receipt-max-ttl-secs" => {
+                let raw = args
+                    .get(i + 1)
+                    .ok_or("--receipt-max-ttl-secs needs a positive integer")?;
+                let secs: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("bad --receipt-max-ttl-secs `{raw}`"))?;
+                if secs < 1 {
+                    return Err("--receipt-max-ttl-secs must be >= 1".into());
+                }
+                receipt_max_ttl_secs = Some(secs);
                 i += 2;
             }
             "--json" => {
@@ -247,6 +265,7 @@ fn parse_flags(args: &[String], need_trace: bool) -> Result<Flags, String> {
         sarif_out,
         approval_receipt,
         approval_secret_env,
+        receipt_max_ttl_secs,
     })
 }
 
@@ -423,9 +442,15 @@ fn cmd_gate(args: &[String]) -> Outcome {
         Ok(plan) => plan,
         Err(err) => return Outcome::Err(err.to_string()),
     };
+    if flags.receipt_max_ttl_secs.is_some() && flags.approval_receipt.is_none() {
+        return Outcome::Err(
+            "--receipt-max-ttl-secs requires --approval-receipt".into(),
+        );
+    }
     let approval_input = gate::ApprovalInput {
         secret: approval.secret.as_deref(),
         receipt: approval.receipt.as_ref(),
+        max_ttl_secs: flags.receipt_max_ttl_secs,
     };
     let result = match gate::evaluate_with_approval(&plan, &policy, &approval_input) {
         Ok(result) => result,
