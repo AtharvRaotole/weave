@@ -618,54 +618,111 @@ export function parseHeadAnchorBytes(data: Uint8Array): AuditAnchor {
 
 type CheckpointLine = { raw: Buffer; terminated: boolean };
 
+type CheckpointBufState = { pending: Buffer; start: number };
+
+function compactCheckpointBuf(state: CheckpointBufState): void {
+  if (state.start > 0 && state.start * 2 >= state.pending.length) {
+    state.pending = Buffer.from(state.pending.subarray(state.start));
+    state.start = 0;
+  }
+}
+
 /**
  * Pull one JSONL line from `pending`, refilling via `readChunk` as needed.
+ * Uses a numeric `start` cursor so consuming a line is O(1) (no remainder copy).
  * Returns `null` at clean EOF, `"oversize"` when a line exceeds the per-line cap.
  */
 function readCheckpointLineCapped(
-  state: { pending: Buffer },
+  state: CheckpointBufState,
   readChunk: () => Buffer | null,
   maxBytes: number,
 ): CheckpointLine | null | "oversize" {
   for (;;) {
-    const nl = state.pending.indexOf(0x0a);
+    const nl = state.pending.indexOf(0x0a, state.start);
     if (nl >= 0) {
-      if (nl > maxBytes) return "oversize";
-      const raw = Buffer.from(state.pending.subarray(0, nl));
-      state.pending = Buffer.from(state.pending.subarray(nl + 1));
+      const length = nl - state.start;
+      if (length > maxBytes) return "oversize";
+      const raw = Buffer.from(state.pending.subarray(state.start, nl));
+      state.start = nl + 1;
+      if (state.start > 64 * 1024) compactCheckpointBuf(state);
       return { raw, terminated: true };
     }
-    if (state.pending.length > maxBytes) return "oversize";
+    const live = state.pending.length - state.start;
+    if (live > maxBytes) return "oversize";
     const chunk = readChunk();
     if (!chunk || chunk.length === 0) {
-      if (state.pending.length === 0) return null;
-      if (state.pending.length > maxBytes) return "oversize";
-      const raw = state.pending;
+      if (live === 0) return null;
+      if (live > maxBytes) return "oversize";
+      const raw = Buffer.from(state.pending.subarray(state.start));
       state.pending = Buffer.alloc(0);
+      state.start = 0;
       return { raw, terminated: false };
     }
+    compactCheckpointBuf(state);
     state.pending = Buffer.concat([state.pending, chunk]);
   }
 }
 
+function consumeCheckpointLine(
+  rawIn: Buffer,
+  lineNo: number,
+  lastSeq: number | undefined,
+): AuditAnchor {
+  let raw = rawIn;
+  if (raw.length > 0 && raw[raw.length - 1] === 0x0d) {
+    raw = raw.subarray(0, raw.length - 1);
+  }
+  if (raw.length > MAX_CHECKPOINT_LINE_BYTES) {
+    anchorFail(`checkpoint line ${lineNo}: line exceeds size limit`);
+  }
+  let text: string;
+  try {
+    text = UTF8_FATAL.decode(raw);
+  } catch {
+    anchorFail(`checkpoint line ${lineNo}: anchor file is not valid UTF-8`);
+  }
+  if (containsLoneSurrogate(text)) {
+    anchorFail(`checkpoint line ${lineNo}: malformed anchor JSON`);
+  }
+  if (isAsciiWhitespaceOnly(text)) {
+    anchorFail(`checkpoint line ${lineNo}: blank line`);
+  }
+  let anchor: AuditAnchor;
+  try {
+    anchor = parseAnchorObject(text);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "malformed anchor JSON";
+    anchorFail(`checkpoint line ${lineNo}: ${msg}`);
+  }
+  if (anchor.seq < 1) {
+    anchorFail(
+      `checkpoint line ${lineNo}: malformed anchor seq (checkpoint seq must be >= 1)`,
+    );
+  }
+  if (lastSeq !== undefined && anchor.seq <= lastSeq) {
+    anchorFail(`checkpoint line ${lineNo}: seq not strictly increasing`);
+  }
+  return anchor;
+}
+
 function parseCheckpointStream(readChunk: () => Buffer | null): AuditAnchor[] {
-  const state = { pending: Buffer.alloc(0) };
+  const state: CheckpointBufState = { pending: Buffer.alloc(0), start: 0 };
   // Peek BOM from the first chunk(s).
   {
     const first = readChunk();
     if (first && first.length > 0) {
       state.pending = Buffer.from(first);
     }
-    while (state.pending.length < 3) {
+    while (state.pending.length - state.start < 3) {
       const more = readChunk();
       if (!more || more.length === 0) break;
       state.pending = Buffer.concat([state.pending, more]);
     }
     if (
-      state.pending.length >= 3 &&
-      state.pending[0] === UTF8_BOM[0] &&
-      state.pending[1] === UTF8_BOM[1] &&
-      state.pending[2] === UTF8_BOM[2]
+      state.pending.length - state.start >= 3 &&
+      state.pending[state.start] === UTF8_BOM[0] &&
+      state.pending[state.start + 1] === UTF8_BOM[1] &&
+      state.pending[state.start + 2] === UTF8_BOM[2]
     ) {
       anchorFail("anchor file must not begin with a UTF-8 BOM");
     }
@@ -688,44 +745,10 @@ function parseCheckpointStream(readChunk: () => Buffer | null): AuditAnchor[] {
     if (got === "oversize") {
       anchorFail(`checkpoint line ${lineNo}: line exceeds size limit`);
     }
-    let { raw, terminated } = got;
+    const { raw, terminated } = got;
     sawContent = true;
     lastByteWasNewline = terminated;
-    if (raw.length > 0 && raw[raw.length - 1] === 0x0d) {
-      raw = raw.subarray(0, raw.length - 1);
-    }
-    if (raw.length > MAX_CHECKPOINT_LINE_BYTES) {
-      anchorFail(`checkpoint line ${lineNo}: line exceeds size limit`);
-    }
-    let text: string;
-    try {
-      text = UTF8_FATAL.decode(raw);
-    } catch {
-      anchorFail(
-        `checkpoint line ${lineNo}: anchor file is not valid UTF-8`,
-      );
-    }
-    if (containsLoneSurrogate(text)) {
-      anchorFail(`checkpoint line ${lineNo}: malformed anchor JSON`);
-    }
-    if (isAsciiWhitespaceOnly(text)) {
-      anchorFail(`checkpoint line ${lineNo}: blank line`);
-    }
-    let anchor: AuditAnchor;
-    try {
-      anchor = parseAnchorObject(text);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "malformed anchor JSON";
-      anchorFail(`checkpoint line ${lineNo}: ${msg}`);
-    }
-    if (anchor.seq < 1) {
-      anchorFail(
-        `checkpoint line ${lineNo}: malformed anchor seq (checkpoint seq must be >= 1)`,
-      );
-    }
-    if (lastSeq !== undefined && anchor.seq <= lastSeq) {
-      anchorFail(`checkpoint line ${lineNo}: seq not strictly increasing`);
-    }
+    const anchor = consumeCheckpointLine(raw, lineNo, lastSeq);
     lastSeq = anchor.seq;
     out.push(anchor);
   }
@@ -740,18 +763,53 @@ function parseCheckpointStream(readChunk: () => Buffer | null): AuditAnchor[] {
  * Parse a checkpoint-anchor JSONL body into ordered pins (`seq >= 1`, strict ↑).
  * An empty file yields an empty list (no checkpoints to enforce). No whole-file
  * size cap — only {@link MAX_CHECKPOINT_LINE_BYTES} per line.
+ *
+ * Walks the buffer with a numeric offset via `indexOf(0x0a, offset)` — O(N)
+ * with no per-line remainder copies.
  */
 export function parseCheckpointAnchorBytes(data: Uint8Array): AuditAnchor[] {
   if (!(data instanceof Uint8Array)) anchorFail("malformed anchor JSON");
+  const buf =
+    Buffer.isBuffer(data)
+      ? data
+      : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  if (
+    buf.length >= 3 &&
+    buf[0] === UTF8_BOM[0] &&
+    buf[1] === UTF8_BOM[1] &&
+    buf[2] === UTF8_BOM[2]
+  ) {
+    anchorFail("anchor file must not begin with a UTF-8 BOM");
+  }
+  if (buf.length === 0) return [];
+
+  const out: AuditAnchor[] = [];
+  let lastSeq: number | undefined;
+  let lineNo = 0;
   let offset = 0;
-  const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-  return parseCheckpointStream(() => {
-    if (offset >= buf.length) return null;
-    // Hand the whole remaining buffer in one chunk (still line-capped).
-    const chunk = buf.subarray(offset);
-    offset = buf.length;
-    return chunk;
-  });
+  while (offset < buf.length) {
+    const nl = buf.indexOf(0x0a, offset);
+    lineNo += 1;
+    if (nl < 0) {
+      const length = buf.length - offset;
+      if (length > MAX_CHECKPOINT_LINE_BYTES) {
+        anchorFail(`checkpoint line ${lineNo}: line exceeds size limit`);
+      }
+      // Validate content then reject as truncated (parity with stream parser).
+      consumeCheckpointLine(buf.subarray(offset), lineNo, lastSeq);
+      anchorFail(`checkpoint line ${lineNo}: truncated line`);
+    }
+    const length = nl - offset;
+    if (length > MAX_CHECKPOINT_LINE_BYTES) {
+      anchorFail(`checkpoint line ${lineNo}: line exceeds size limit`);
+    }
+    const piece = buf.subarray(offset, nl);
+    offset = nl + 1;
+    const anchor = consumeCheckpointLine(piece, lineNo, lastSeq);
+    lastSeq = anchor.seq;
+    out.push(anchor);
+  }
+  return out;
 }
 
 function openRegularAnchorFile(path: string, label: string): number {
@@ -1031,6 +1089,12 @@ function resolveExternalAnchors(options: VerifyAuditChainOptions): {
         }),
       };
     }
+    // O(N) merge via Map (never linear-scan the growing pin list).
+    const hadPathPins = checkpointPins.length > 0;
+    const bySeq = new Map<number, string>(
+      checkpointPins.map((p) => [p.seq, p.hash]),
+    );
+    const merged: AuditChainAnchor[] = [];
     for (const pin of options.checkpoints) {
       const normalized = normalizePinObject(pin, {
         allowZero: false,
@@ -1045,9 +1109,9 @@ function resolveExternalAnchors(options: VerifyAuditChainOptions): {
           early: normalized,
         };
       }
-      const existing = checkpointPins.find((p) => p.seq === normalized.seq);
+      const existing = bySeq.get(normalized.seq);
       if (existing !== undefined) {
-        if (existing.hash !== normalized.hash) {
+        if (existing !== normalized.hash) {
           return {
             expectedHead: undefined,
             resolvedHead: undefined,
@@ -1059,11 +1123,21 @@ function resolveExternalAnchors(options: VerifyAuditChainOptions): {
             }),
           };
         }
-      } else {
-        checkpointPins.push(normalized);
+        continue;
+      }
+      bySeq.set(normalized.seq, normalized.hash);
+      merged.push(normalized);
+    }
+    if (!hadPathPins) {
+      checkpointPins.length = 0;
+      for (const pin of merged) checkpointPins.push(pin);
+    } else if (merged.length > 0) {
+      checkpointPins.length = 0;
+      const seqs = [...bySeq.keys()].sort((a, b) => a - b);
+      for (const seq of seqs) {
+        checkpointPins.push({ seq, hash: bySeq.get(seq)! });
       }
     }
-    checkpointPins.sort((a, b) => a.seq - b.seq);
   }
 
   const hadLegacyAnchor =
@@ -1082,9 +1156,12 @@ function resolveExternalAnchors(options: VerifyAuditChainOptions): {
         early: normalized,
       };
     }
-    const existing = checkpointPins.find((p) => p.seq === normalized.seq);
+    const bySeq = new Map<number, string>(
+      checkpointPins.map((p) => [p.seq, p.hash]),
+    );
+    const existing = bySeq.get(normalized.seq);
     if (existing !== undefined) {
-      if (existing.hash !== normalized.hash) {
+      if (existing !== normalized.hash) {
         return {
           expectedHead: undefined,
           resolvedHead: undefined,
@@ -1097,8 +1174,14 @@ function resolveExternalAnchors(options: VerifyAuditChainOptions): {
         };
       }
     } else {
-      checkpointPins.push(normalized);
-      checkpointPins.sort((a, b) => a.seq - b.seq);
+      let insertAt = checkpointPins.length;
+      for (let i = 0; i < checkpointPins.length; i++) {
+        if (checkpointPins[i]!.seq > normalized.seq) {
+          insertAt = i;
+          break;
+        }
+      }
+      checkpointPins.splice(insertAt, 0, normalized);
     }
   }
 
@@ -1127,16 +1210,17 @@ function resolveExternalAnchors(options: VerifyAuditChainOptions): {
 }
 
 /**
- * Verify a SHA-256 hash-chained weave-mcp audit JSONL sequence.
- * Failure reasons never echo raw contents.
+ * Single-pass chain verify against already-resolved external pins (O(N)).
  */
-export function verifyAuditChainLines(
+function verifyAuditChainLinesResolved(
   lines: Iterable<string>,
-  options: VerifyAuditChainOptions = {},
+  resolved: {
+    expectedHead: string | undefined;
+    resolvedHead: AuditChainAnchor | undefined;
+    checkpointPins: AuditChainAnchor[];
+    hadLegacyAnchor: boolean;
+  },
 ): AuditChainResult {
-  const resolved = resolveExternalAnchors(options);
-  if (resolved.early !== undefined) return resolved.early;
-
   const expectedHead = resolved.expectedHead;
   const resolvedHead = resolved.resolvedHead;
   const checkpointPins = resolved.checkpointPins;
@@ -1475,6 +1559,24 @@ export function verifyAuditChainLines(
   });
 }
 
+/**
+ * Verify a SHA-256 hash-chained weave-mcp audit JSONL sequence.
+ * Failure reasons never echo raw contents.
+ */
+export function verifyAuditChainLines(
+  lines: Iterable<string>,
+  options: VerifyAuditChainOptions = {},
+): AuditChainResult {
+  const resolved = resolveExternalAnchors(options);
+  if (resolved.early !== undefined) return resolved.early;
+  return verifyAuditChainLinesResolved(lines, {
+    expectedHead: resolved.expectedHead,
+    resolvedHead: resolved.resolvedHead,
+    checkpointPins: resolved.checkpointPins,
+    hadLegacyAnchor: resolved.hadLegacyAnchor,
+  });
+}
+
 function openRegularAuditFile(path: string): number {
   const flags =
     fs.constants.O_RDONLY |
@@ -1582,20 +1684,9 @@ export function verifyAuditLog(
   path: string,
   options: VerifyAuditChainOptions = {},
 ): AuditChainResult {
-  // Parse external anchor files first (parity with Python `verify_audit_log`).
+  // Parse external anchor files once, then single-pass verify (no second merge).
   const resolved = resolveExternalAnchors(options);
   if (resolved.early !== undefined) return resolved.early;
-
-  const resolvedOptions: VerifyAuditChainOptions = {};
-  if (resolved.expectedHead !== undefined) {
-    resolvedOptions.expectedHead = resolved.expectedHead;
-  }
-  if (resolved.resolvedHead !== undefined) {
-    resolvedOptions.headAnchor = resolved.resolvedHead;
-  }
-  if (resolved.checkpointPins.length > 0) {
-    resolvedOptions.checkpoints = resolved.checkpointPins;
-  }
 
   let fd: number;
   try {
@@ -1606,7 +1697,12 @@ export function verifyAuditLog(
   }
   try {
     try {
-      return verifyAuditChainLines(readBoundedLines(fd), resolvedOptions);
+      return verifyAuditChainLinesResolved(readBoundedLines(fd), {
+        expectedHead: resolved.expectedHead,
+        resolvedHead: resolved.resolvedHead,
+        checkpointPins: resolved.checkpointPins,
+        hadLegacyAnchor: resolved.hadLegacyAnchor,
+      });
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "audit log read error";

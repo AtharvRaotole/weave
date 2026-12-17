@@ -691,5 +691,24 @@ mod tests {
             }
         }
     }
-}
 
+    #[test]
+    fn checkpoint_fifty_thousand_pins_linear_time() {
+        use std::time::Instant;
+        let h = AUDIT_CHAIN_GENESIS_HASH;
+        let mut body = Vec::new();
+        for seq in 1u64..=50_000 {
+            body.extend_from_slice(format_audit_anchor(seq, h).as_bytes());
+            body.push(b'\n');
+        }
+        let t0 = Instant::now();
+        let pins = parse_checkpoint_anchor_bytes(&body).unwrap();
+        let elapsed = t0.elapsed();
+        assert_eq!(pins.len(), 50_000);
+        assert!(
+            elapsed.as_secs_f64() < 1.0,
+            "parse 50k pins took {elapsed:?} (expected O(N) < 1s)"
+        );
+        eprintln!("RUST parse_50k={:.4}s", elapsed.as_secs_f64());
+    }
+}

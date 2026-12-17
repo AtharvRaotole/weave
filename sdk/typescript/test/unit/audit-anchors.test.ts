@@ -181,6 +181,66 @@ describe("audit anchors", () => {
     assert.equal(pins[n - 1]!.seq, n);
   });
 
+  it("50k checkpoint pins parse and verify in linear time", () => {
+    const n = 50_000;
+    const lines: string[] = [];
+    const pinParts: Buffer[] = [];
+    const checkpoints: Array<{ seq: number; hash: string }> = [];
+    let prev = AUDIT_CHAIN_GENESIS_HASH;
+    for (let seq = 1; seq <= n; seq++) {
+      const entry: Record<string, unknown> = {
+        ts: "2024-01-15T12:00:00Z",
+        transport: "http",
+        event: "weave_run",
+        decision: "allowed",
+        duration_ms: 1,
+        violations: [],
+        seq,
+        prev_hash: prev,
+      };
+      const digest = computeAuditEntryHash(entry);
+      entry["entry_hash"] = digest;
+      lines.push(JSON.stringify(entry));
+      checkpoints.push({ seq, hash: digest });
+      pinParts.push(Buffer.from(`${formatAuditAnchor(seq, digest)}\n`, "utf8"));
+      prev = digest;
+    }
+    const ckptBody = Buffer.concat(pinParts);
+
+    const t0 = performance.now();
+    const parsed = parseCheckpointAnchorBytes(ckptBody);
+    const parseMs = performance.now() - t0;
+    assert.equal(parsed.length, n);
+    assert.ok(
+      parseMs < 2000,
+      `parse 50k pins took ${parseMs.toFixed(1)}ms (expected O(N) < 2000ms)`,
+    );
+
+    const dir = mkdtempSync(join(tmpdir(), "weave-ckpt-perf-"));
+    const auditPath = join(dir, "audit.jsonl");
+    const ckptPath = join(dir, "ckpt.jsonl");
+    const headPath = join(dir, "head.json");
+    writeFileSync(auditPath, `${lines.join("\n")}\n`);
+    writeFileSync(ckptPath, ckptBody);
+    writeFileSync(
+      headPath,
+      `${formatAuditAnchor(n, checkpoints[n - 1]!.hash)}\n`,
+    );
+
+    const t1 = performance.now();
+    const result = verifyAuditLog(auditPath, {
+      headAnchorPath: headPath,
+      checkpointPath: ckptPath,
+    });
+    const verifyMs = performance.now() - t1;
+    assert.equal(result.valid, true, result.failureReason ?? undefined);
+    assert.equal(result.chainLastSeq, n);
+    assert.ok(
+      verifyMs < 5000,
+      `verify 50k pins took ${verifyMs.toFixed(1)}ms (expected O(N) < 5000ms)`,
+    );
+  });
+
   for (const case_ of anchorDoc.parse_cases) {
     it(`parse: ${case_.id}`, () => {
       const data = decodeFixtureBytes(case_);

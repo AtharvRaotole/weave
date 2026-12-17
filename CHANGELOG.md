@@ -15,7 +15,9 @@
     checkpoint `seq` monotonic.
   - Checkpoint anchors are **streamed** with a **64 KiB per-line** cap (no
     whole-file 1 MiB limit) so tens of thousands of pins restart and verify
-    in O(N). Head anchors keep the tight whole-file size cap.
+    in O(N) across Rust / Python / TypeScript (single-pass merge; TypeScript
+    `parseCheckpointAnchorBytes` walks with an offset cursor). Head anchors
+    keep the tight whole-file size cap.
   - `weave audit --head-anchor PATH` / `--checkpoint PATH` verify those files
     (hardened regular-file reads; strict `u64` tokens; BOM / unknown /
     duplicate-key / oversize fail closed; zero-echo errors).

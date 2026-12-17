@@ -237,3 +237,56 @@ def test_large_checkpoint_file_streams(tmp_path):
     assert pins[-1].seq == n
     # In-memory parse path must match.
     assert len(parse_checkpoint_anchor_bytes(path.read_bytes())) == n
+
+
+def test_fifty_thousand_checkpoint_pins_are_linear(tmp_path: Path):
+    """50k pins must parse + verify in O(N) time (well under a few seconds)."""
+    import time
+
+    n = 50_000
+    lines: list[str] = []
+    pins: list[tuple[int, str]] = []
+    prev = AUDIT_CHAIN_GENESIS_HASH
+    for seq in range(1, n + 1):
+        entry = {
+            "ts": "2024-01-15T12:00:00Z",
+            "transport": "http",
+            "event": "weave_run",
+            "decision": "allowed",
+            "duration_ms": 1,
+            "violations": [],
+            "seq": seq,
+            "prev_hash": prev,
+        }
+        digest = compute_audit_entry_hash(entry)
+        entry["entry_hash"] = digest
+        lines.append(json.dumps(entry, separators=(",", ":"), ensure_ascii=False))
+        pins.append((seq, digest))
+        prev = digest
+
+    ckpt_body = "".join(f"{format_audit_anchor(s, h)}\n" for s, h in pins).encode(
+        "utf-8"
+    )
+    t0 = time.perf_counter()
+    parsed = parse_checkpoint_anchor_bytes(ckpt_body)
+    parse_s = time.perf_counter() - t0
+    assert len(parsed) == n
+    assert parse_s < 2.0, f"parse 50k pins took {parse_s:.3f}s (expected O(N) < 2s)"
+
+    audit = tmp_path / "audit.jsonl"
+    audit.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    ckpt = tmp_path / "ckpt.jsonl"
+    ckpt.write_bytes(ckpt_body)
+    head = tmp_path / "head.json"
+    head.write_text(format_audit_anchor(n, pins[-1][1]) + "\n", encoding="utf-8")
+
+    t1 = time.perf_counter()
+    result = verify_audit_log(
+        audit, head_anchor_path=head, checkpoint_path=ckpt
+    )
+    verify_s = time.perf_counter() - t1
+    assert result.valid, result.failure_reason
+    assert result.chain_last_seq == n
+    assert verify_s < 5.0, (
+        f"verify 50k pins took {verify_s:.3f}s (expected O(N) < 5s)"
+    )
