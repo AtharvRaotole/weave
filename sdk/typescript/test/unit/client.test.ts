@@ -1,0 +1,344 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { WeaveClient } from "../../src/client.js";
+import {
+  WeaveAuthError,
+  WeaveHttpError,
+  WeaveProtocolError,
+  WeaveTimeoutError,
+  WeaveToolError,
+} from "../../src/errors.js";
+import {
+  createMockFetch,
+  rpcErr,
+  rpcOk,
+  SAMPLE_PLAN,
+  toolErr,
+  toolOk,
+} from "../helpers/mock-fetch.js";
+import type { JsonRpcRequest } from "../../src/types.js";
+
+const TOKEN = "test-bearer-token-do-not-leak";
+
+function initExchange(sessionId = "wmcp-abc-0001") {
+  return {
+    match: (rpc: JsonRpcRequest | null) => rpc?.method === "initialize",
+    status: 200,
+    headers: { "Mcp-Session-Id": sessionId },
+    body: rpcOk(1, {
+      protocolVersion: "2025-06-18",
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: "weave", version: "0.0.0-test" },
+    }),
+  };
+}
+
+function initializedNotification() {
+  return {
+    match: (rpc: JsonRpcRequest | null) => rpc?.method === "notifications/initialized",
+    status: 202,
+    body: "",
+  };
+}
+
+describe("WeaveClient session lifecycle", () => {
+  it("lazy-initializes, captures Mcp-Session-Id, and propagates it", async () => {
+    const mock = createMockFetch([
+      initExchange("wmcp-sess-1"),
+      initializedNotification(),
+      {
+        match: (rpc, init) => {
+          assert.equal(rpc?.method, "tools/list");
+          const headers = new Headers(init.headers);
+          assert.equal(headers.get("Mcp-Session-Id"), "wmcp-sess-1");
+          return true;
+        },
+        body: rpcOk(2, {
+          tools: [{ name: "weave_check" }, { name: "weave_plan" }],
+        }),
+      },
+    ]);
+
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      fetch: mock.fetch,
+      clientInfo: { name: "test", version: "0" },
+    });
+    const tools = await client.listTools();
+    assert.equal(client.getSessionId(), "wmcp-sess-1");
+    assert.equal(client.isInitialized(), true);
+    assert.deepEqual(
+      tools.map((t) => t.name),
+      ["weave_check", "weave_plan"],
+    );
+    assert.equal(mock.remaining(), 0);
+  });
+
+  it("explicit initialize() then close() sends DELETE with session id", async () => {
+    const mock = createMockFetch([
+      initExchange("wmcp-sess-2"),
+      initializedNotification(),
+      {
+        method: "DELETE",
+        match: (_rpc, init) => {
+          const headers = new Headers(init.headers);
+          assert.equal(headers.get("Mcp-Session-Id"), "wmcp-sess-2");
+          return true;
+        },
+        status: 200,
+        body: { status: "closed" },
+      },
+    ]);
+
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      fetch: mock.fetch,
+      autoInitialize: false,
+    });
+    const init = await client.initialize();
+    assert.equal(init.sessionId, "wmcp-sess-2");
+    await client.close();
+    assert.equal(client.getSessionId(), null);
+    assert.equal(mock.remaining(), 0);
+  });
+
+  it("recovers from expired session 404 by re-initializing once", async () => {
+    const mock = createMockFetch([
+      initExchange("wmcp-old"),
+      initializedNotification(),
+      {
+        match: (rpc) => rpc?.method === "tools/list",
+        status: 404,
+        body: { error: "unknown or expired Mcp-Session-Id" },
+      },
+      initExchange("wmcp-new"),
+      initializedNotification(),
+      {
+        match: (rpc, init) => {
+          assert.equal(rpc?.method, "tools/list");
+          assert.equal(new Headers(init.headers).get("Mcp-Session-Id"), "wmcp-new");
+          return true;
+        },
+        body: rpcOk(3, { tools: [] }),
+      },
+    ]);
+
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      fetch: mock.fetch,
+    });
+    const tools = await client.listTools();
+    assert.deepEqual(tools, []);
+    assert.equal(client.getSessionId(), "wmcp-new");
+    assert.equal(mock.remaining(), 0);
+  });
+
+  it("exposes sessionExpired on 404 when autoRecoverSession is false", async () => {
+    const mock = createMockFetch([
+      initExchange(),
+      initializedNotification(),
+      {
+        status: 404,
+        body: { error: "unknown or expired Mcp-Session-Id" },
+      },
+    ]);
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      fetch: mock.fetch,
+      autoRecoverSession: false,
+    });
+    await assert.rejects(
+      () => client.listTools(),
+      (err: unknown) => err instanceof WeaveHttpError && err.sessionExpired && err.status === 404,
+    );
+  });
+});
+
+describe("WeaveClient auth", () => {
+  it("sends Authorization: Bearer and never echoes the token on 401", async () => {
+    const mock = createMockFetch([
+      {
+        match: (_rpc, init) => {
+          const headers = new Headers(init.headers);
+          assert.equal(headers.get("Authorization"), `Bearer ${TOKEN}`);
+          return true;
+        },
+        status: 401,
+        body: { error: `unauthorized for ${TOKEN}` },
+      },
+    ]);
+
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      token: TOKEN,
+      fetch: mock.fetch,
+      autoInitialize: false,
+    });
+
+    await assert.rejects(
+      () => client.initialize(),
+      (err: unknown) => {
+        assert.ok(err instanceof WeaveAuthError);
+        assert.equal(err.status, 401);
+        assert.equal(err.message.includes(TOKEN), false);
+        assert.equal(err.body.includes(TOKEN), false);
+        return true;
+      },
+    );
+  });
+
+  it("maps 403 to WeaveAuthError without leaking secrets", async () => {
+    const mock = createMockFetch([
+      initExchange(),
+      initializedNotification(),
+      {
+        status: 403,
+        body: { error: `origin not allowed; token=${TOKEN}` },
+      },
+    ]);
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      token: TOKEN,
+      fetch: mock.fetch,
+    });
+    await assert.rejects(
+      () => client.listTools(),
+      (err: unknown) => {
+        assert.ok(err instanceof WeaveAuthError);
+        assert.equal(err.message.includes(TOKEN), false);
+        return true;
+      },
+    );
+  });
+});
+
+describe("WeaveClient HTTP / protocol errors", () => {
+  for (const status of [408, 413, 429, 503] as const) {
+    it(`surfaces HTTP ${status} as WeaveHttpError`, async () => {
+      const mock = createMockFetch([
+        initExchange(),
+        initializedNotification(),
+        { status, body: { error: `status ${status}` } },
+      ]);
+      const client = new WeaveClient({
+        url: "http://127.0.0.1:8787/mcp",
+        fetch: mock.fetch,
+      });
+      await assert.rejects(
+        () => client.listTools(),
+        (err: unknown) => err instanceof WeaveHttpError && err.status === status,
+      );
+    });
+  }
+
+  it("surfaces JSON-RPC errors as WeaveProtocolError", async () => {
+    const mock = createMockFetch([
+      initExchange(),
+      initializedNotification(),
+      {
+        body: rpcErr(2, -32601, "unknown method `nope`"),
+      },
+    ]);
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      fetch: mock.fetch,
+    });
+    await assert.rejects(
+      () => client.request("nope"),
+      (err: unknown) =>
+        err instanceof WeaveProtocolError && err.rpcCode === -32601 && /unknown method/.test(err.message),
+    );
+  });
+
+  it("maps abort/timeout to WeaveTimeoutError", async () => {
+    const mock = createMockFetch([{ abort: true }]);
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      fetch: mock.fetch,
+      timeoutMs: 50,
+      autoInitialize: false,
+    });
+    await assert.rejects(
+      () => client.initialize(),
+      (err: unknown) => err instanceof WeaveTimeoutError && err.timeoutMs === 50,
+    );
+  });
+});
+
+describe("WeaveClient tools", () => {
+  it("plan() returns typed PlanV1 from structuredContent", async () => {
+    const mock = createMockFetch([
+      initExchange(),
+      initializedNotification(),
+      {
+        match: (rpc) => {
+          const params = rpc?.params as { name?: string };
+          return rpc?.method === "tools/call" && params?.name === "weave_plan";
+        },
+        body: rpcOk(2, toolOk(`summary\n${JSON.stringify(SAMPLE_PLAN)}`, SAMPLE_PLAN)),
+      },
+    ]);
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      fetch: mock.fetch,
+    });
+    const plan = await client.plan({
+      source: 'for t in ["T-1", "T-2"]:\n    close(t)\n',
+      tools: [{ name: "close", effect: "reversible", arity: 1, behavior: "const", result: { t: "str", v: "closed" } }],
+    });
+    assert.equal(plan.may_write, true);
+    assert.equal(plan.calls[0]?.tool, "close");
+  });
+
+  it("check() throws WeaveToolError on isError", async () => {
+    const mock = createMockFetch([
+      initExchange(),
+      initializedNotification(),
+      {
+        body: rpcOk(2, toolErr("1:1: unknown tool `nope`")),
+      },
+    ]);
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      fetch: mock.fetch,
+    });
+    await assert.rejects(
+      () => client.check({ source: "nope(1)\n" }),
+      WeaveToolError,
+    );
+  });
+
+  it("run() parses stdout/status JSON", async () => {
+    const mock = createMockFetch([
+      initExchange(),
+      initializedNotification(),
+      {
+        body: rpcOk(2, toolOk(JSON.stringify({ stdout: "1\n", status: "ok" }))),
+      },
+    ]);
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      fetch: mock.fetch,
+    });
+    const result = await client.run({ source: "print(1)\n" });
+    assert.equal(result.status, "ok");
+    assert.equal(result.stdout, "1\n");
+  });
+
+  it("callTool() returns isError without throwing", async () => {
+    const mock = createMockFetch([
+      initExchange(),
+      initializedNotification(),
+      {
+        body: rpcOk(2, toolErr("boom")),
+      },
+    ]);
+    const client = new WeaveClient({
+      url: "http://127.0.0.1:8787/mcp",
+      fetch: mock.fetch,
+    });
+    const result = await client.callTool("weave_check", { source: "bad" });
+    assert.equal(result.isError, true);
+    assert.match(result.text, /boom/);
+  });
+});

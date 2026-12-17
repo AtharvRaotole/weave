@@ -323,11 +323,13 @@ stops when a proposed write is still ambiguous. See the
 | LangChain / LangGraph | `tool.langchain_tool()` |
 | Pydantic AI, Google ADK, MCP Python SDK | [Register one typed function](docs/bridge.md) with preview or execution selected by the host. Available from source. |
 | Claude Desktop, Cursor, VS Code, Claude Code | [Install the separate `weave-mcp` binary](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md#recipe-3-an-mcp-client-through-weave-mcp) and configure your client |
+| TypeScript / Node (Streamable HTTP) | Zero-dependency [`@weave-lang/sdk`](sdk/typescript) client for [`weave-mcp --http`](docs/mcp-http.md) and typed `plan.v1` (checkout install; not on npm yet) |
 | Rust hosts, the `weave` CLI | [runtime reference](https://github.com/AtharvRaotole/weave/blob/main/docs/runtime.html), [CLI](https://github.com/AtharvRaotole/weave/blob/main/docs/cli.html) |
 
 ## Learn more
 
 - [Getting started](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md): recipes for each stack, chat assistants, MCP servers.
+- [TypeScript SDK](sdk/typescript) and [Streamable HTTP transport](docs/mcp-http.md): typed `WeaveClient` for `weave-mcp --http` (MCP 2025-06-18) with pre-execution plan gates.
 - [Pre-execution governance](https://github.com/AtharvRaotole/weave/blob/main/docs/governance.md): plan-level Rule / OPA / Cedar policy, approval receipts, write ledger.
 - [OpenTelemetry tracing](https://github.com/AtharvRaotole/weave/blob/main/docs/observability.md): optional spans, attributes, privacy guarantees.
 - [Running in production](https://github.com/AtharvRaotole/weave/blob/main/docs/production.md): guarantees with their tests, isolation, budgets, privacy.
