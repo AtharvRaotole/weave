@@ -6,6 +6,7 @@ All of this is optional, standard-library-first, and backward compatible with
 existing `WeaveTool(..., approve=..., write_gate=...)` hosts.
 
 Related: [production](production.md), [privacy](privacy.md),
+[observability](observability.md),
 [cancellation and retries](cancellation-and-retries.md).
 
 ## What you get

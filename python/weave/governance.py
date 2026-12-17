@@ -1170,6 +1170,8 @@ class LedgerGuard:
             with guard._lock:
                 guard.last_keys.append(key)
 
+            from weave.otel import set_ledger_status
+
             existing = guard.ledger.get(key)
             if existing is not None:
                 assert_write_identity(
@@ -1179,7 +1181,9 @@ class LedgerGuard:
                     args_hash_value=arguments_digest,
                 )
                 if existing.status == "committed":
+                    set_ledger_status("replayed")
                     return existing.result
+                set_ledger_status("indeterminate")
                 raise IndeterminateWriteError(
                     f"refusing to re-run {name}: ledger status is {existing.status} for this write"
                 )
@@ -1198,7 +1202,9 @@ class LedgerGuard:
                     args_hash_value=arguments_digest,
                 )
                 if begun.status == "committed":
+                    set_ledger_status("replayed")
                     return begun.result
+                set_ledger_status("indeterminate")
                 raise IndeterminateWriteError(
                     f"refusing to re-run {name}: ledger status is {begun.status} for this write"
                 )
@@ -1206,6 +1212,7 @@ class LedgerGuard:
             try:
                 value = func(*args, **kwargs)
             except Exception:
+                set_ledger_status("indeterminate")
                 try:
                     guard.ledger.mark_indeterminate(key, error=f"{name} raised before confirmation")
                 except Exception:  # noqa: BLE001
@@ -1214,11 +1221,13 @@ class LedgerGuard:
             try:
                 guard.ledger.commit(key, value)
             except Exception:
+                set_ledger_status("indeterminate")
                 try:
                     guard.ledger.mark_indeterminate(key, error=f"{name} result not confirmed")
                 except Exception:  # noqa: BLE001
                     pass
                 raise
+            set_ledger_status("committed")
             return value
 
         return guarded

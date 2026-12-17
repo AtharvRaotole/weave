@@ -570,6 +570,9 @@ class WeaveTool:
         receipt_secret: Any = None,
         run_id: str | None = None,
         policy_context: dict | None = None,
+        otel: bool = False,
+        tracer: Any = None,
+        record_args: bool = False,
     ):
         """`worker_pool=N` runs every function in killable worker processes
         (`Engine(worker_pool=N, isolate_all=True)`): a tool timeout or the run
@@ -607,8 +610,15 @@ class WeaveTool:
         `write_ledger=` deduplicates reversible/irreversible calls by idempotency key (see `WriteLedger`).
         Not available with `worker_pool` or an `engine`. `receipt_secret=` HMAC-signs approval receipts;
         `run_id=` scopes ledger keys; `policy_context=` is passed to the policy evaluator.
+        `otel=True` emits OpenTelemetry spans via ``opentelemetry.trace.get_tracer("weave")`` when that
+        package is installed (silent no-op otherwise). Pass ``tracer=`` for an explicit tracer.
+        Spans never attach raw arguments, return values, secrets or host exception messages unless
+        ``record_args=True`` (argument *shape* only; secrets still omitted). See ``weave.otel`` /
+        ``docs/observability.md``.
         With `write_gate`, `write_ledger`, `persist_variables`, or `reply`, overlapping `run` / adapter invokes
         on the same instance are rejected so a second call cannot clear gate, ledger or notebook state mid-script."""
+        from weave.otel import RunTracing
+
         self.functions = list(functions)
         self.approve = approve
         self.policy = policy
@@ -617,6 +627,7 @@ class WeaveTool:
         self.run_id = run_id
         self.last_receipt = None
         self.last_policy_decision = None
+        self._tracing = RunTracing.resolve(otel=otel, tracer=tracer, record_args=record_args)
         self.gate = WriteGate(write_gate, gate_is_error, gate_read_names) if write_gate else None
         self.ledger_guard = None
         if write_ledger is not None:
@@ -668,6 +679,11 @@ class WeaveTool:
                 installed = [self.ledger_guard.wrap(f) for f in installed]
             if self.gate is not None:
                 installed = [self.gate.wrap(f) for f in installed]
+            # Outermost so every call (including ledger replays) gets a span and
+            # can read weave.otel.ledger_status_var set by LedgerGuard.
+            # Skip under worker_pool: wrappers are closures and not pickle-safe.
+            if self._tracing.enabled and worker_pool is None:
+                installed = [self._tracing.wrap_tool(f) for f in installed]
             engine.install(installed + ([self._reply_fn] if reply else []))
         elif reply:
             engine.install([self._reply_fn])
@@ -780,24 +796,35 @@ class WeaveTool:
                 self._run_lock.release()
 
     def _run(self, source: str, _cancel: dict | None = None) -> _Outcome:
+        with self._tracing.run_span() as run_span:
+            return self._run_traced(source, _cancel, run_span)
+
+    def _run_traced(self, source: str, _cancel: dict | None, run_span: Any) -> _Outcome:
         self._reply_text = None
         self.last_receipt = None
         self.last_policy_decision = None
         if self.reply:
             self._pending_reply = None
         if not isinstance(source, str):
+            self._tracing.set_run_attributes(run_span, **{"weave.run.status": "error"})
             return _Outcome('error: source must be a string', is_error=True)
         try:
             source, prelude = self._prepare_source(source)
             problems = self.engine.check(prelude + source)
         except UnicodeEncodeError:
+            self._tracing.set_run_attributes(run_span, **{"weave.run.status": "error"})
             return _Outcome("error: source must be valid UTF-8", is_error=True)
         if problems:
             details = "\n".join(_shift_lines(p, prelude) for p in problems)
+            self._tracing.set_run_attributes(run_span, **{"weave.run.status": "error"})
             return _Outcome("error: the script did not pass the static check\n" + details, is_error=True)
         source = prelude + source
-        refusal = self._govern(source, prelude)
+        refusal = self._govern(source, prelude, run_span)
         if refusal is not None:
+            status = "denied" if refusal.startswith("[policy denied]") else "not_approved"
+            if "receipt" in refusal:
+                status = "error"
+            self._tracing.set_run_attributes(run_span, **{"weave.run.status": status})
             return _Outcome(refusal, is_error=True)
         try:
             if _cancel is not None and hasattr(self.engine, "session"):
@@ -820,12 +847,17 @@ class WeaveTool:
                     # Serialize in the worker, but only the awaiting task can commit.
                     _cancel["updates"] = updates
         except Exception as exc:  # noqa: BLE001 - every Weave failure goes back to the model
+            self._tracing.set_run_attributes(
+                run_span,
+                **{"weave.run.status": "error", "exception.type": type(exc).__name__},
+            )
             return _Outcome(f"error: {_shift_lines(str(exc), prelude)}", is_error=True)
         finally:
             if self.ledger_guard is not None:
                 self.ledger_guard.end_run()
         if len(out) > self.max_output_chars:
             out = out[: self.max_output_chars] + f"\n[truncated to {self.max_output_chars} characters]"
+        self._tracing.set_run_attributes(run_span, **{"weave.run.status": "ok"})
         if self.reply and self._pending_reply is not None:
             self._reply_text = self._pending_reply
             return _Outcome(out if out.strip() else "(replied)")
@@ -884,23 +916,60 @@ class WeaveTool:
         reason = verdict.strip().rstrip(".") if isinstance(verdict, str) and verdict.strip() else "the plan was declined"
         return self._refusal("[not approved]", reason, plan)
 
-    def _govern(self, source: str, prelude: str) -> str | None:
+    def _govern(self, source: str, prelude: str, run_span: Any = None) -> str | None:
         """Run policy + approval, issue/verify receipts, arm the write ledger."""
-        needs_plan = (
+        governance = (
             self.policy is not None
             or self.approve is not None
             or self.ledger_guard is not None
             or self.receipt_secret is not None
         )
-        if not needs_plan:
+        if not governance and not self._tracing.enabled:
             return None
 
+        with self._tracing.govern_span() as govern_span:
+            return self._govern_traced(source, prelude, run_span, govern_span, governance)
+
+    def _govern_traced(
+        self,
+        source: str,
+        prelude: str,
+        run_span: Any,
+        govern_span: Any,
+        governance: bool,
+    ) -> str | None:
         plan, err = self._load_plan(source, prelude)
         if err is not None:
+            self._tracing.set_run_attributes(govern_span, **{"weave.approval.status": "error"})
             return err
         assert plan is not None
 
+        from weave.governance import plan_hash
+
+        digest = plan_hash(plan)
+        call_count = len(plan.get("calls") or ())
+        plan_attrs = {
+            "weave.plan.hash": digest,
+            "weave.plan.may_write": bool(plan.get("may_write")),
+            "weave.plan.call_count": call_count,
+        }
+        self._tracing.set_run_attributes(run_span, **plan_attrs)
+        self._tracing.set_run_attributes(govern_span, **plan_attrs)
+
+        if not governance:
+            # Tracing-only: record the static plan, skip receipts / ledger / approve.
+            self._tracing.set_run_attributes(
+                run_span,
+                **{"weave.approval.status": "skipped", "weave.receipt.signed": False},
+            )
+            self._tracing.set_run_attributes(
+                govern_span,
+                **{"weave.approval.status": "skipped", "weave.receipt.signed": False},
+            )
+            return None
+
         require_approval = False
+        approval_status = "skipped"
         if self.policy is not None:
             from weave.governance import evaluate_policy
 
@@ -908,7 +977,19 @@ class WeaveTool:
                 self.policy, plan, self.policy_context, debug=self._debug
             )
             self.last_policy_decision = decision
+            policy_attrs = {
+                "weave.policy.decision": decision.effect,
+                "weave.policy.id": decision.policy_id,
+            }
+            self._tracing.set_run_attributes(run_span, **policy_attrs)
+            self._tracing.set_run_attributes(govern_span, **policy_attrs)
             if decision.effect == "deny":
+                self._tracing.set_run_attributes(
+                    run_span, **{"weave.approval.status": "skipped"}
+                )
+                self._tracing.set_run_attributes(
+                    govern_span, **{"weave.approval.status": "skipped"}
+                )
                 return self._refusal("[policy denied]", decision.reason or "denied by policy", plan)
             if decision.effect == "require_approval":
                 require_approval = True
@@ -916,12 +997,22 @@ class WeaveTool:
         if self.approve is not None or require_approval:
             refusal = self._ask_approval(plan, required=require_approval)
             if refusal is not None:
+                approval_status = "denied"
+                self._tracing.set_run_attributes(
+                    run_span, **{"weave.approval.status": approval_status}
+                )
+                self._tracing.set_run_attributes(
+                    govern_span, **{"weave.approval.status": approval_status}
+                )
                 return refusal
+            approval_status = "approved"
+        self._tracing.set_run_attributes(run_span, **{"weave.approval.status": approval_status})
+        self._tracing.set_run_attributes(govern_span, **{"weave.approval.status": approval_status})
 
+        receipt_signed = False
         if plan["may_write"] or self.ledger_guard is not None or self.receipt_secret is not None:
-            from weave.governance import issue_receipt, plan_hash, verify_receipt
+            from weave.governance import issue_receipt, verify_receipt
 
-            digest = plan_hash(plan)
             if plan["may_write"]:
                 policy_id = None
                 if self.last_policy_decision is not None:
@@ -933,6 +1024,12 @@ class WeaveTool:
                     secret=self.receipt_secret,
                 )
                 if not verify_receipt(receipt, digest, self.receipt_secret):
+                    self._tracing.set_run_attributes(
+                        run_span, **{"weave.receipt.signed": False}
+                    )
+                    self._tracing.set_run_attributes(
+                        govern_span, **{"weave.receipt.signed": False}
+                    )
                     return self._refusal(
                         "[not approved]",
                         "approval receipt failed verification",
@@ -941,14 +1038,23 @@ class WeaveTool:
                 # TOCTOU: re-hash the live plan immediately before side effects.
                 live = plan_hash(plan)
                 if not verify_receipt(receipt, live, self.receipt_secret):
+                    self._tracing.set_run_attributes(
+                        run_span, **{"weave.receipt.signed": False}
+                    )
+                    self._tracing.set_run_attributes(
+                        govern_span, **{"weave.receipt.signed": False}
+                    )
                     return self._refusal(
                         "[not approved]",
                         "approval receipt does not match the live plan",
                         plan,
                     )
                 self.last_receipt = receipt
+                receipt_signed = receipt.signature is not None
             if self.ledger_guard is not None:
                 self.ledger_guard.begin_run(plan_hash_value=digest, run_id=self.run_id)
+        self._tracing.set_run_attributes(run_span, **{"weave.receipt.signed": receipt_signed})
+        self._tracing.set_run_attributes(govern_span, **{"weave.receipt.signed": receipt_signed})
         return None
 
     def take_reply(self) -> str | None:
