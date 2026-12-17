@@ -84,10 +84,17 @@ describe("audit chain golden vectors", () => {
 
   it("invalid cases fail closed without echoing secrets", () => {
     for (const case_ of doc.invalid_cases) {
-      const result = verifyAuditChainLines(case_.lines, {
-        expectedHead: case_.expected_head,
-        anchor: case_.anchor,
-      });
+      const opts: {
+        expectedHead?: string;
+        anchor?: { seq: number; hash: string };
+      } = {};
+      if (case_.expected_head !== undefined) {
+        opts.expectedHead = case_.expected_head;
+      }
+      if (case_.anchor !== undefined) {
+        opts.anchor = case_.anchor;
+      }
+      const result = verifyAuditChainLines(case_.lines, opts);
       assert.equal(result.valid, false, case_.id);
       assert.equal(result.failureLine, case_.expect.failure_line, case_.id);
       const reason = result.failureReason ?? "";
