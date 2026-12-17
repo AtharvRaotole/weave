@@ -201,4 +201,52 @@ describe("verifyAuditLog adversarial", () => {
     assert.equal(result.valid, false);
     assert.ok((result.failureReason ?? "").includes("seq"));
   });
+
+  it("rejects seq encoded as 1.0 or 1e0 (Rust/Python parity)", () => {
+    for (const seqToken of ["1.0", "1e0", "1E0", "1.00"]) {
+      const line =
+        `{"ts":"2024-01-15T12:00:00Z","decision":"allowed","seq":${seqToken},` +
+        `"prev_hash":"${AUDIT_CHAIN_GENESIS_HASH}","entry_hash":"sha256:${"a".repeat(64)}"}`;
+      const result = verifyAuditChainLines([line]);
+      assert.equal(result.valid, false, seqToken);
+      assert.ok(
+        (result.failureReason ?? "").includes("seq"),
+        `${seqToken}: ${result.failureReason}`,
+      );
+    }
+  });
+
+  it("rejects lone UTF-16 surrogate in JSON string", () => {
+    const line =
+      '{"ts":"2024-01-15T12:00:00Z","decision":"allowed","seq":1,' +
+      `"prev_hash":"${AUDIT_CHAIN_GENESIS_HASH}","entry_hash":"sha256:${"a".repeat(64)}",` +
+      '"note":"\\ud800"}';
+    const result = verifyAuditChainLines([line]);
+    assert.equal(result.valid, false);
+    const reason = result.failureReason ?? "";
+    assert.ok(
+      reason.includes("canonicalize") || reason.includes("malformed"),
+      reason,
+    );
+    assert.ok(!reason.includes("\ud800"));
+  });
+
+  it("rejects invalid UTF-8 bytes in file lines", () => {
+    const dir = mkdtempSync(join(tmpdir(), "weave-audit-"));
+    const path = join(dir, "bad-utf8.jsonl");
+    // 0xff is never valid UTF-8; must fail closed (not replace with U+FFFD).
+    writeFileSync(path, Buffer.from([0xff, 0x0a]));
+    const result = verifyAuditLog(path);
+    assert.equal(result.valid, false);
+    assert.ok((result.failureReason ?? "").includes("UTF-8"), result.failureReason ?? "");
+  });
+
+  it("rejects null anchor without throwing", () => {
+    const result = verifyAuditChainLines([], {
+      // Callers may pass null at runtime despite the type.
+      anchor: null as unknown as { seq: number; hash: string },
+    });
+    assert.equal(result.valid, false);
+    assert.ok((result.failureReason ?? "").includes("anchor"));
+  });
 });

@@ -155,3 +155,44 @@ def test_bool_seq_rejected():
     result = verify_audit_chain_lines([line])
     assert not result.valid
     assert "seq" in (result.failure_reason or "")
+
+
+def test_deeply_nested_json_returns_fail_closed_not_crash():
+    # Under the 1 MiB line cap but deep enough for json.loads RecursionError.
+    depth = 10_000
+    line = '{"x":' + ("[" * depth) + ("]" * depth) + "}"
+    assert len(line) < 1_048_576
+    result = verify_audit_chain_lines([line])
+    assert not result.valid
+    reason = result.failure_reason or ""
+    assert "nesting depth exceeded" in reason
+    assert "{" not in reason
+
+
+def test_deep_nesting_during_canonicalize_fail_closed():
+    # json.loads may succeed for moderate depth; canonical_json still recurse-crashes.
+    depth = 1_100
+    nested: object | None = None
+    for _ in range(depth):
+        nested = [nested]
+    line = json.dumps(
+        {
+            "ts": "2024-01-15T12:00:00Z",
+            "decision": "allowed",
+            "seq": 1,
+            "prev_hash": AUDIT_CHAIN_GENESIS_HASH,
+            "entry_hash": "sha256:" + ("a" * 64),
+            "meta": nested,
+        }
+    )
+    result = verify_audit_chain_lines([line])
+    assert not result.valid
+    assert "nesting depth exceeded" in (result.failure_reason or "")
+
+
+
+def test_missing_file_is_unreadable_not_directory(tmp_path: Path):
+    missing = tmp_path / "does-not-exist.jsonl"
+    result = verify_audit_log(missing)
+    assert not result.valid
+    assert result.failure_reason == "audit log is unreadable"

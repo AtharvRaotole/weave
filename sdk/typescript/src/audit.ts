@@ -57,6 +57,57 @@ export function isAuditChainHash(s: unknown): s is string {
   return true;
 }
 
+/** True when `s` contains a lone UTF-16 surrogate (not a valid pair). */
+function containsLoneSurrogate(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      if (i + 1 >= s.length) return true;
+      const next = s.charCodeAt(i + 1);
+      if (next < 0xdc00 || next > 0xdfff) return true;
+      i += 1;
+    } else if (c >= 0xdc00 && c <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Reject lone surrogates in string keys/values (parity with Rust/Python UTF-8). */
+function assertNoLoneSurrogates(value: unknown): void {
+  if (typeof value === "string") {
+    if (containsLoneSurrogate(value)) {
+      throw new Error("lone UTF-16 surrogate");
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) assertNoLoneSurrogates(item);
+    return;
+  }
+  if (value !== null && typeof value === "object") {
+    for (const key of Object.keys(value as Record<string, unknown>)) {
+      if (containsLoneSurrogate(key)) {
+        throw new Error("lone UTF-16 surrogate");
+      }
+      assertNoLoneSurrogates((value as Record<string, unknown>)[key]);
+    }
+  }
+}
+
+/**
+ * True when the raw JSON line encodes top-level `"seq"` as a strict integer
+ * token (digits only, optional leading `-`). Rejects `1.0` / `1e0` which
+ * `JSON.parse` would coerce to the number `1` in JavaScript.
+ */
+function rawSeqIsStrictInteger(line: string): boolean {
+  const match = /"seq"\s*:\s*(-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)/.exec(
+    line,
+  );
+  if (!match) return false;
+  return /^-?(?:0|[1-9]\d*)$/.test(match[1]!);
+}
+
 /**
  * Canonical SHA-256 digest of an audit event object, excluding `"entry_hash"`.
  * Format: `"sha256:<64 lowercase hex>"`.
@@ -70,6 +121,7 @@ export function computeAuditEntryHash(entry: Record<string, unknown>): string {
     if (key === "entry_hash") continue;
     view[key] = entry[key];
   }
+  assertNoLoneSurrogates(view);
   const bytes = Buffer.from(canonicalJson(view), "utf8");
   const digest = createHash("sha256").update(bytes).digest("hex");
   return `sha256:${digest}`;
@@ -164,6 +216,16 @@ export function verifyAuditChainLines(
   let anchorSeq: number | undefined;
   let anchorHash: string | undefined;
   if (options.anchor !== undefined) {
+    if (
+      options.anchor === null ||
+      typeof options.anchor !== "object" ||
+      Array.isArray(options.anchor)
+    ) {
+      return fail({
+        line: null,
+        reason: "malformed anchor (expected { seq, hash } object)",
+      });
+    }
     const { seq, hash } = options.anchor;
     if (!isSafeSeqInteger(seq)) {
       return fail({
@@ -289,7 +351,8 @@ export function verifyAuditChainLines(
     if (
       typeof seq !== "number" ||
       !Number.isInteger(seq) ||
-      !Number.isSafeInteger(seq)
+      !Number.isSafeInteger(seq) ||
+      !rawSeqIsStrictInteger(text)
     ) {
       return fail({
         line: lineNo,
@@ -522,6 +585,16 @@ function openRegularAuditFile(path: string): number {
  * Read JSONL lines with a 1 MiB per-line cap. Rejects truncated trailing
  * content (no final newline). Yields line bytes without the trailing `\n`.
  */
+const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true });
+
+function decodeUtf8Line(line: Buffer, lineNo: number): string {
+  try {
+    return UTF8_FATAL.decode(line);
+  } catch {
+    throw new Error(`audit chain line ${lineNo}: not valid UTF-8 JSON`);
+  }
+}
+
 function* readBoundedLines(fd: number): Generator<string, void, unknown> {
   const bufChunks: Buffer[] = [];
   let bufLen = 0;
@@ -549,7 +622,7 @@ function* readBoundedLines(fd: number): Generator<string, void, unknown> {
             `audit chain line ${lineNo}: line exceeds ${MAX_LINE_BYTES} byte limit`,
           );
         }
-        yield line.toString("utf8");
+        yield decodeUtf8Line(line, lineNo);
         start = i + 1;
       }
     }

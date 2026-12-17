@@ -7,6 +7,7 @@ evaluator or those packages are already installed.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
 import json
@@ -1734,6 +1735,17 @@ def verify_audit_chain_lines(
 
         try:
             value = json.loads(text)
+        except RecursionError:
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: nesting depth exceeded",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
         except (TypeError, ValueError, json.JSONDecodeError):
             return _audit_fail(
                 line=line_no,
@@ -1868,7 +1880,18 @@ def verify_audit_chain_lines(
 
         try:
             computed = compute_audit_entry_hash(value)
-        except (TypeError, ValueError):
+        except RecursionError:
+            return _audit_fail(
+                line=line_no,
+                reason=f"audit chain line {line_no}: nesting depth exceeded",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head if total else None,
+                chain_last_seq=last_seq,
+            )
+        except (TypeError, ValueError, UnicodeEncodeError):
             return _audit_fail(
                 line=line_no,
                 reason=f"audit chain line {line_no}: failed to canonicalize entry",
@@ -2071,10 +2094,15 @@ def verify_audit_log(
         fd = _open_regular_audit_file(path)
     except OSError as err:
         # Structural only — path may be attacker-controlled; avoid echoing it.
+        # Do not match ENOENT's "No such file or directory" as a directory.
         msg = str(err)
-        if "directory" in msg:
+        if (
+            isinstance(err, IsADirectoryError)
+            or getattr(err, "errno", None) == errno.EISDIR
+            or msg == "audit log is a directory"
+        ):
             reason = "audit log is a directory"
-        elif "not a regular file" in msg:
+        elif msg == "audit log is not a regular file" or "not a regular file" in msg:
             reason = "audit log is not a regular file"
         else:
             reason = "audit log is unreadable"
