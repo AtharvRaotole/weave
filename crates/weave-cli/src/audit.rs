@@ -5,11 +5,13 @@
 //! malformed or invalid-schema line — without echoing raw line contents.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
 use serde_json::{json, Map, Value as Json};
+
+use crate::fsutil::{self, RegularFileError};
 
 /// Max bytes per JSONL line (exclusive of trailing newline).
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -82,28 +84,19 @@ pub fn parse_audit_format(value: &str) -> Result<AuditFormat, String> {
 }
 
 /// Open `path` as a regular file only. Rejects directories, FIFOs, and devices
-/// before `open(2)` so FIFOs never hang.
+/// without hanging on a FIFO/`open(2)` TOCTOU swap (Unix: `O_NONBLOCK` + fstat).
 pub fn open_audit_file(path: &Path) -> Result<File, String> {
-    let meta = fs::metadata(path).map_err(|_| format!("audit log `{}` is unreadable", path.display()))?;
-    if !meta.is_file() {
-        return Err(if meta.is_dir() {
+    fsutil::open_regular_file(path).map_err(|err| match err {
+        RegularFileError::Directory => {
             format!("audit log `{}` is a directory", path.display())
-        } else {
+        }
+        RegularFileError::NotRegular => {
             format!("audit log `{}` is not a regular file", path.display())
-        });
-    }
-    let file = File::open(path)
-        .map_err(|_| format!("audit log `{}` is unreadable", path.display()))?;
-    let opened = file
-        .metadata()
-        .map_err(|_| format!("audit log `{}` is unreadable", path.display()))?;
-    if !opened.is_file() {
-        return Err(format!(
-            "audit log `{}` is not a regular file",
-            path.display()
-        ));
-    }
-    Ok(file)
+        }
+        RegularFileError::Unreadable => {
+            format!("audit log `{}` is unreadable", path.display())
+        }
+    })
 }
 
 /// Read, validate, and summarize a weave-mcp JSONL audit log.
@@ -231,6 +224,10 @@ fn parse_audit_event(value: &Json) -> Result<AuditEvent, String> {
     }
 
     let ts = require_string(obj, "ts")?;
+    // Strict RFC 3339 — never echo the invalid value (may contain secrets).
+    if !weave::governance::is_valid_rfc3339(&ts) {
+        return Err("invalid ts timestamp".into());
+    }
     let transport = require_string(obj, "transport")?;
     let event = require_string(obj, "event")?;
     let decision = require_string(obj, "decision")?;
@@ -331,6 +328,22 @@ fn read_line_bounded<R: Read>(reader: &mut R, max: usize) -> Result<Option<Vec<u
     }
 }
 
+/// Escape C0/C1 control characters (including ANSI ESC, CR, LF) for text output.
+///
+/// Printable UTF-8 is preserved; control chars use `escape_debug` so a hostile
+/// `approved_by` / violation string cannot forge terminal lines or inject CSI.
+fn escape_text_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch.is_control() {
+            out.extend(ch.escape_debug());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 /// Render a human-readable summary.
 pub fn render_text(summary: &AuditSummary) -> String {
     let mut out = String::new();
@@ -352,7 +365,7 @@ pub fn render_text(summary: &AuditSummary) -> String {
         out.push_str("  (none)\n");
     } else {
         for (name, count) in &summary.by_approved_by {
-            out.push_str(&format!("  {name}: {count}\n"));
+            out.push_str(&format!("  {}: {count}\n", escape_text_field(name)));
         }
     }
     out.push_str("top_violations:\n");
@@ -361,13 +374,19 @@ pub fn render_text(summary: &AuditSummary) -> String {
         out.push_str("  (none)\n");
     } else {
         for (reason, count) in top {
-            out.push_str(&format!("  {count}\t{reason}\n"));
+            out.push_str(&format!("  {count}\t{}\n", escape_text_field(&reason)));
         }
     }
     match (&summary.first_timestamp, &summary.last_timestamp) {
         (Some(first), Some(last)) => {
-            out.push_str(&format!("first_timestamp: {first}\n"));
-            out.push_str(&format!("last_timestamp: {last}\n"));
+            out.push_str(&format!(
+                "first_timestamp: {}\n",
+                escape_text_field(first)
+            ));
+            out.push_str(&format!(
+                "last_timestamp: {}\n",
+                escape_text_field(last)
+            ));
         }
         _ => {
             out.push_str("first_timestamp: null\n");
@@ -420,8 +439,9 @@ fn top_violations(summary: &AuditSummary) -> Vec<(String, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::io::Write;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     fn temp_path(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -532,5 +552,150 @@ mod tests {
         assert!(err.contains("line 1"), "{err}");
         assert!(err.contains("limit"), "{err}");
         assert!(!err.contains(&"x".repeat(32)), "must not echo line: {err}");
+    }
+
+    #[test]
+    fn rejects_invalid_ts_without_echoing_secret() {
+        let secret = "PLANTED-AUDIT-SECRET-999";
+        let path = temp_path("planted-ts.jsonl");
+        fs::write(
+            &path,
+            format!(
+                r#"{{"ts":"{secret}","transport":"stdio","event":"weave_run","decision":"allowed","duration_ms":1}}
+"#
+            ),
+        )
+        .unwrap();
+        let err = summarize_audit_log(&path, None).unwrap_err();
+        assert!(err.contains("line 1"), "{err}");
+        assert!(err.contains("invalid ts"), "{err}");
+        assert!(
+            !err.contains(secret),
+            "must not echo planted ts secret: {err}"
+        );
+
+        // Missing timezone / space separator / impossible calendar date.
+        for bad in [
+            "2024-01-15T12:00:00",
+            "2024-01-15 12:00:00Z",
+            "2027-02-29T00:00:00Z",
+            "2099-04-31T00:00:00Z",
+            "",
+        ] {
+            let path = temp_path("bad-ts.jsonl");
+            let mut obj = json!({
+                "ts": bad,
+                "transport": "stdio",
+                "event": "weave_run",
+                "decision": "allowed",
+                "duration_ms": 1,
+            });
+            // Force empty string through JSON even when `bad` is empty.
+            if bad.is_empty() {
+                obj["ts"] = json!("");
+            }
+            fs::write(&path, format!("{obj}\n")).unwrap();
+            let err = summarize_audit_log(&path, None).unwrap_err();
+            assert!(err.contains("invalid ts"), "bad={bad:?} err={err}");
+            if !bad.is_empty() {
+                assert!(!err.contains(bad), "must not echo ts: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn accepts_rfc3339_variants() {
+        for ts in [
+            "2024-01-15T12:00:00Z",
+            "2024-01-15T12:00:00.123Z",
+            "2024-01-15T12:00:00.123456789+00:00",
+            "2024-01-15T17:30:00+05:30",
+            "2024-01-15T08:00:00-04:00",
+            "2024-02-29T00:00:00Z", // leap year
+        ] {
+            let path = temp_path("ok-ts.jsonl");
+            fs::write(&path, sample_line(ts, "allowed", None, &[])).unwrap();
+            let summary = summarize_audit_log(&path, None).unwrap();
+            assert_eq!(summary.first_timestamp.as_deref(), Some(ts));
+        }
+    }
+
+    #[test]
+    fn text_format_escapes_control_and_ansi() {
+        let mut summary = AuditSummary {
+            total_events: 1,
+            filtered_events: 1,
+            by_decision: BTreeMap::from([
+                ("allowed".into(), 1usize),
+                ("denied".into(), 0usize),
+                ("error".into(), 0usize),
+            ]),
+            first_timestamp: Some("2024-01-15T12:00:00Z".into()),
+            last_timestamp: Some("2024-01-15T12:00:00Z".into()),
+            ..AuditSummary::default()
+        };
+        summary
+            .by_approved_by
+            .insert("eve\u{1b}[31mRED\r\nforged".into(), 1);
+        summary
+            .violation_counts
+            .insert("deny\u{1b}[0m\r\ninjected".into(), 3);
+
+        let text = render_text(&summary);
+        assert!(
+            !text.as_bytes().contains(&0x1b),
+            "raw ESC must not appear: {text:?}"
+        );
+        assert!(!text.contains('\r'), "raw CR must not appear: {text:?}");
+        // Structural newlines from the renderer are fine; forged payload newlines
+        // must be escaped so they cannot introduce extra logical fields.
+        assert!(
+            text.contains("\\n") || text.contains("\\u{a}") || text.contains("\\u{A}"),
+            "expected escaped newline: {text:?}"
+        );
+        assert!(
+            text.contains("\\u{1b}") || text.contains("\\u{1B}"),
+            "expected escaped ESC: {text:?}"
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        assert!(
+            lines.iter().all(|line| !line.starts_with("forged")),
+            "CRLF must not forge a bare line: {text:?}"
+        );
+
+        // JSON path still round-trips via serde escapes (no raw control breakout).
+        let json = render_json(&summary).unwrap();
+        assert!(json.contains("\\u001b") || json.contains("\\u001B") || json.contains("\\u001b"));
+        assert!(!json.as_bytes().contains(&0x1b));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_fifo_quickly() {
+        let path = temp_path("audit.fifo");
+        mkfifo(&path);
+        let started = Instant::now();
+        let err = open_audit_file(&path).unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "FIFO open hung: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            err.contains("not a regular file") || err.contains("unreadable"),
+            "{err}"
+        );
+        let _ = fs::remove_file(&path);
+    }
+
+    #[cfg(unix)]
+    fn mkfifo(path: &Path) {
+        use std::ffi::CString;
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        unsafe extern "C" {
+            fn mkfifo(path: *const i8, mode: u32) -> i32;
+        }
+        let rc = unsafe { mkfifo(c_path.as_ptr(), 0o644) };
+        assert_eq!(rc, 0, "mkfifo failed for {}", path.display());
     }
 }

@@ -339,6 +339,19 @@ fn optional_string(
     }
 }
 
+/// Parse a strict RFC 3339 timestamp to UTC unix seconds.
+///
+/// Accepts `YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`. Rejects missing timezone,
+/// space separators, lowercase `z`, invalid calendars, and malformed strings.
+pub fn parse_rfc3339_utc_secs(s: &str) -> Option<i64> {
+    parse_rfc3339_secs(s)
+}
+
+/// True when `s` is a strict RFC 3339 timestamp (see [`parse_rfc3339_utc_secs`]).
+pub fn is_valid_rfc3339(s: &str) -> bool {
+    parse_rfc3339_secs(s).is_some()
+}
+
 fn parse_rfc3339_secs(s: &str) -> Option<i64> {
     // Accept RFC 3339: `...Z`, `...±HH:MM`, and fractional seconds.
     // Non-UTC offsets are converted to UTC epoch seconds. Invalid offsets

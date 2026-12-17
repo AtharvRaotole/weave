@@ -65,11 +65,11 @@ def expect_error(engine, source, *needles):
     raise AssertionError("expected the run to fail")
 
 
-def test_tool_timeout_kills_runaway_sleep(tmp):
+def test_tool_timeout_kills_runaway_sleep(tmp_path):
     """A sync tool sleeping 60s with timeout_ms=200 returns promptly and its worker is dead."""
     engine = weave.Engine(worker_pool=1, isolate_all=True)
     engine.tool("sleeper", sleeper, effect="read", timeout_ms=200)
-    path = str(tmp / "sleep.pid")
+    path = str(tmp_path / "sleep.pid")
     start = time.monotonic()
     expect_error(engine, f"sleeper({path!r})\n", "timed out after 200ms")
     elapsed = time.monotonic() - start
@@ -83,12 +83,12 @@ def test_tool_timeout_kills_runaway_sleep(tmp):
     return elapsed
 
 
-def test_run_deadline_kills_cpu_spin(tmp):
+def test_run_deadline_kills_cpu_spin(tmp_path):
     """A busy loop with no tool timeout is killed by the run's max_wall_time."""
     engine = weave.Engine(worker_pool=1, isolate_all=True)
     engine.tool("spinner", spinner, effect="read")
     engine.set_limits(max_wall_time_ms=300)
-    path = str(tmp / "spin.pid")
+    path = str(tmp_path / "spin.pid")
     start = time.monotonic()
     expect_error(engine, f"spinner({path!r})\n")
     elapsed = time.monotonic() - start
@@ -97,10 +97,10 @@ def test_run_deadline_kills_cpu_spin(tmp):
     return elapsed
 
 
-def test_session_cancel_kills_worker(tmp):
+def test_session_cancel_kills_worker(tmp_path):
     engine = weave.Engine(worker_pool=1, isolate_all=True)
     engine.tool("sleeper", sleeper, effect="read")
-    path = str(tmp / "cancel.pid")
+    path = str(tmp_path / "cancel.pid")
     session = engine.session()
     session.push(f"x = sleeper({path!r})\n")
     for _ in range(300):
@@ -115,13 +115,13 @@ def test_session_cancel_kills_worker(tmp):
     assert wait_dead(int(Path(path).read_text()))
 
 
-def test_process_group_kill_reaches_grandchildren(tmp):
+def test_process_group_kill_reaches_grandchildren(tmp_path):
     """POSIX: subprocesses a tool started die with the worker."""
     if not POSIX:
         return "skipped (no process groups)"
     engine = weave.Engine(worker_pool=1, isolate_all=True)
     engine.tool("spawner", spawner, effect="read", timeout_ms=1500)
-    path = tmp / "spawn.pids"
+    path = tmp_path / "spawn.pids"
     expect_error(engine, f"spawner({str(path)!r})\n", "timed out")
     worker, child = map(int, path.read_text().split())
     assert wait_dead(worker), "worker survived"
@@ -129,7 +129,7 @@ def test_process_group_kill_reaches_grandchildren(tmp):
     assert engine.isolation()["pool"]["kill"] == "SIGKILL process group"
 
 
-def test_memory_limit(tmp):
+def test_memory_limit(tmp_path):
     """Linux: RLIMIT_AS turns a 2 GiB allocation into a tool error; the pool recovers."""
     if not LINUX:
         try:
@@ -147,13 +147,13 @@ def test_memory_limit(tmp):
     assert engine.run("print(hog(8))\n").stdout == str(8 * 1024 * 1024) + "\n"
 
 
-def test_cpu_limit(tmp):
+def test_cpu_limit(tmp_path):
     """POSIX: RLIMIT_CPU stops a worker that burns CPU even with no deadline."""
     if not POSIX:
         return "skipped"
     engine = weave.Engine(worker_pool=1, isolate_all=True, worker_limits={"cpu_seconds": 1})
     engine.tool("burn_cpu", burn_cpu, effect="read")
-    path = str(tmp / "cpu.pid")
+    path = str(tmp_path / "cpu.pid")
     start = time.monotonic()
     text = expect_error(engine, f"burn_cpu({path!r})\n", "worker process died")
     assert time.monotonic() - start < 10
@@ -162,7 +162,7 @@ def test_cpu_limit(tmp):
     assert engine.run('print(echo(1))\n').stdout == "1\n"
 
 
-def test_open_file_and_file_size_limits(tmp):
+def test_open_file_and_file_size_limits(tmp_path):
     if not POSIX:
         return "skipped"
     engine = weave.Engine(worker_pool=1, isolate_all=True,
@@ -170,12 +170,12 @@ def test_open_file_and_file_size_limits(tmp):
     engine.tool("open_many", open_many, effect="read")
     engine.tool("write_big", write_big, effect="irreversible")
     expect_error(engine, "open_many(500)\n", "OSError")
-    target = str(tmp / "big.bin")
+    target = str(tmp_path / "big.bin")
     expect_error(engine, f"write_big({target!r}, 4)\n")
     assert Path(target).stat().st_size <= 1024 * 1024
 
 
-def test_result_size_cap(tmp):
+def test_result_size_cap(tmp_path):
     """A worker cannot make the host unpickle more than max_result_bytes."""
     engine = weave.Engine(worker_pool=1, isolate_all=True, max_result_bytes=1024 * 1024)
     engine.tool("big_result", big_result, effect="pure")
@@ -184,7 +184,7 @@ def test_result_size_cap(tmp):
     assert engine.isolation()["pool"]["max_result_bytes"] == 1024 * 1024
 
 
-def test_isolate_all_rejects_unsendable_and_reports_modes(tmp):
+def test_isolate_all_rejects_unsendable_and_reports_modes(tmp_path):
     engine = weave.Engine(worker_pool=1, isolate_all=True)
     try:
         engine.tool("closure", lambda: 1, effect="pure")
@@ -208,7 +208,7 @@ def test_isolate_all_rejects_unsendable_and_reports_modes(tmp):
         raise AssertionError("cancel-token tool silently isolated")
 
 
-def test_options_require_pool_and_fail_closed(tmp):
+def test_options_require_pool_and_fail_closed(tmp_path):
     for kwargs in ({"isolate_all": True}, {"worker_limits": {"cpu_seconds": 1}}, {"max_result_bytes": 10}):
         try:
             weave.Engine(**kwargs)
@@ -223,7 +223,7 @@ def test_options_require_pool_and_fail_closed(tmp):
         raise AssertionError(f"accepted bad limits {bad}")
 
 
-def test_worker_errors_are_redacted_by_default(tmp):
+def test_worker_errors_are_redacted_by_default(tmp_path):
     """Host exception text (here a planted secret) does not reach the script unless debug=True."""
     secret = "PLANTED-SECRET-7f3a"
     engine = weave.Engine(worker_pool=1, isolate_all=True)
@@ -235,14 +235,14 @@ def test_worker_errors_are_redacted_by_default(tmp):
     assert secret in expect_error(debug, f"secret_failure({secret!r})\n")
 
 
-def test_weave_tool_worker_pool(tmp):
+def test_weave_tool_worker_pool(tmp_path):
     """WeaveTool(worker_pool=N) isolates every function and kills runaways."""
     from isolation_tools import sleeper as slow_tool
     tool = weave.WeaveTool([weave.declare(effect="read", timeout_ms=200)(slow_tool),
                             weave.declare(effect="pure")(echo)], worker_pool=1, max_wall_time_ms=5000)
     info = tool.engine.isolation()
     assert sorted(info["isolated_tools"]) == ["echo", "sleeper"], info
-    path = str(tmp / "agent.pid")
+    path = str(tmp_path / "agent.pid")
     start = time.monotonic()
     out = tool.run(f"sleeper({path!r})\n")
     assert out.startswith("error:") and "timed out" in out, out
@@ -251,11 +251,11 @@ def test_weave_tool_worker_pool(tmp):
     assert tool.run('print(echo("ok"))\n') == "ok\n"
 
 
-def test_asyncio_cancellation_kills_isolated_worker(tmp):
+def test_asyncio_cancellation_kills_isolated_worker(tmp_path):
     """Cancelling the awaiting asyncio task (agent frameworks do this) kills the worker."""
     import asyncio
     tool = weave.WeaveTool([weave.declare(effect="read")(sleeper)], worker_pool=1, max_wall_time_ms=60_000)
-    path = str(tmp / "async.pid")
+    path = str(tmp_path / "async.pid")
 
     async def scenario():
         try:
@@ -271,7 +271,7 @@ def test_asyncio_cancellation_kills_isolated_worker(tmp):
     assert not Path(path + ".finished").exists()
 
 
-def test_agents_sdk_invoke_cancellation(tmp):
+def test_agents_sdk_invoke_cancellation(tmp_path):
     """Same through the OpenAI Agents SDK FunctionTool, when installed."""
     try:
         import agents  # noqa: F401
@@ -281,7 +281,7 @@ def test_agents_sdk_invoke_cancellation(tmp):
     import json
     tool = weave.WeaveTool([weave.declare(effect="read")(sleeper)], worker_pool=1, max_wall_time_ms=60_000)
     function_tool = tool.agents_tool()
-    path = str(tmp / "sdk.pid")
+    path = str(tmp_path / "sdk.pid")
 
     async def scenario():
         call = function_tool.on_invoke_tool(None, json.dumps({"source": f"sleeper({path!r})\n"}))
@@ -299,9 +299,9 @@ def main():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failures = 0
     for test in tests:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp_path:
             try:
-                note = test(Path(tmp))
+                note = test(Path(tmp_path))
                 print(f"ok {test.__name__}" + (f" ({note})" if note else ""), flush=True)
             except Exception as exc:  # noqa: BLE001
                 failures += 1

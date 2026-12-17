@@ -430,6 +430,43 @@ def test_verify_max_ttl_secs_bounds_and_bool_trap():
     # Omitting max_ttl_secs preserves backward compatibility (even without expires_at).
     assert no_exp.verify(digest, secret)
 
+    # Huge max_ttl_secs must return False (never raise OverflowError).
+    for huge in (2**63, 10**30):
+        assert too_long.verify(digest, secret, max_ttl_secs=huge, now=now) is False
+        assert verify_receipt(too_long, digest, secret, max_ttl_secs=huge, now=now) is False
+
+
+def test_verify_rejects_non_rfc3339_expires_at():
+    plan = _plan_for('send_email("a", "b")\n')
+    secret = "rfc-secret"
+    digest = plan_hash(plan)
+    now = "2024-01-15T12:00:00Z"
+    base = issue_receipt(
+        plan, approver="alice", secret=secret, expires_at="2099-01-01T00:00:00Z"
+    )
+    assert base.verify(digest, secret, now=now)
+
+    for bad in (
+        "2099-01-01T00:00:00",  # missing timezone
+        "2099-01-01 00:00:00Z",  # space separator
+        "2099-01-01",  # date-only
+        "20990101T000000Z",  # compact form
+        "2027-02-29T00:00:00Z",  # impossible calendar date
+        "2099-04-31T00:00:00Z",
+    ):
+        # Unsigned path: isolate timestamp-parser fail-closed from HMAC mismatch.
+        unsigned = ApprovalReceipt(
+            plan_hash=digest,
+            approved_at=base.approved_at,
+            approver="alice",
+            policy_id=None,
+            allowed_writes=(),
+            signature=None,
+            expires_at=bad,
+        )
+        assert unsigned.verify(digest, now=now) is False, bad
+        assert verify_receipt(unsigned, digest, now=now) is False, bad
+
 
 # ---- ledgers ---------------------------------------------------------------
 

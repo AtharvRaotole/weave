@@ -656,7 +656,7 @@ class ApprovalReceipt:
         expected_policy_id: str | None = None,
         plan_write_tools: Sequence[str] | set[str] | None = None,
         max_ttl_secs: int | None = None,
-        now: str | None = None,
+        now: str | datetime | None = None,
     ) -> bool:
         return verify_receipt(
             self,
@@ -719,33 +719,151 @@ def _parse_receipt_mapping(receipt: Mapping[str, Any]) -> ApprovalReceipt:
     )
 
 
-def _parse_aware_datetime(value: str) -> datetime | None:
-    """Parse RFC 3339 / ISO-8601 with ``Z`` or numeric offset; fail closed."""
-    if type(value) is not str or not value.strip():
+def _is_leap_year(year: int) -> bool:
+    return (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+
+
+def _days_in_month(year: int, month: int) -> int:
+    if month in (1, 3, 5, 7, 8, 10, 12):
+        return 31
+    if month in (4, 6, 9, 11):
+        return 30
+    if month == 2:
+        return 29 if _is_leap_year(year) else 28
+    return 0
+
+
+def _days_from_civil(year: int, month: int, day: int) -> int | None:
+    """Howard Hinnant civil → days since 1970-01-01 (matches Rust/TS)."""
+    y = year - 1 if month <= 2 else year
+    era = y // 400
+    yoe = y - era * 400
+    mp = month - 3 if month > 2 else month + 9
+    doy = (153 * mp + 2) // 5 + day - 1
+    if doy < 0 or doy > 365:
+        return None
+    doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146_097 + doe - 719_468
+
+
+def _split_rfc3339_offset(value: str) -> tuple[str, int] | None:
+    """Split ``YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`` → (datetime, offset_secs)."""
+    if value.endswith("Z"):
+        return value[:-1], 0
+    t_pos = value.find("T")
+    if t_pos < 0:
+        return None
+    after_t = value[t_pos + 1 :]
+    rel = -1
+    for i in range(len(after_t) - 1, -1, -1):
+        if after_t[i] in "+-":
+            rel = i
+            break
+    if rel < 0:
+        return None
+    abs_idx = t_pos + 1 + rel
+    sign_ch = value[abs_idx]
+    sign = 1 if sign_ch == "+" else -1 if sign_ch == "-" else 0
+    if sign == 0:
+        return None
+    datetime_part = value[:abs_idx]
+    offset = value[abs_idx + 1 :]
+    if ":" not in offset:
+        return None
+    oh_str, om_str = offset.split(":", 1)
+    if len(oh_str) != 2 or len(om_str) != 2:
+        return None
+    if not (oh_str.isdigit() and om_str.isdigit()):
+        return None
+    oh = int(oh_str)
+    om = int(om_str)
+    if not (0 <= oh <= 23 and 0 <= om <= 59):
+        return None
+    return datetime_part, sign * (oh * 3600 + om * 60)
+
+
+def parse_rfc3339_utc(value: str) -> datetime | None:
+    """Strict RFC 3339 parser matching Rust/TS (reject missing TZ / space / date-only)."""
+    if type(value) is not str:
+        return None
+    stamp = value.strip()
+    if not stamp:
+        return None
+    split = _split_rfc3339_offset(stamp)
+    if split is None:
+        return None
+    datetime_part, offset_secs = split
+    if "." in datetime_part:
+        datetime_part = datetime_part.split(".", 1)[0]
+    if "T" not in datetime_part:
+        return None
+    date, time = datetime_part.split("T", 1)
+    d_parts = date.split("-")
+    t_parts = time.split(":")
+    if len(d_parts) != 3 or len(t_parts) != 3:
         return None
     try:
-        stamp = value.strip().replace("Z", "+00:00")
-        parsed = datetime.fromisoformat(stamp)
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed
+        year, month, day = (int(p) for p in d_parts)
+        hour, minute, second = (int(p) for p in t_parts)
     except ValueError:
+        return None
+    # Require zero-padded numeric fields (rejects ``20990101T000000Z`` compact forms).
+    if (
+        len(d_parts[0]) < 4
+        or len(d_parts[1]) != 2
+        or len(d_parts[2]) != 2
+        or len(t_parts[0]) != 2
+        or len(t_parts[1]) != 2
+        or len(t_parts[2]) != 2
+    ):
+        return None
+    if not (1 <= month <= 12):
+        return None
+    dim = _days_in_month(year, month)
+    if day < 1 or day > dim:
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 60):
+        return None
+    local_days = _days_from_civil(year, month, day)
+    if local_days is None:
+        return None
+    utc_secs = local_days * 86_400 + hour * 3600 + minute * 60 + second - offset_secs
+    try:
+        return datetime.fromtimestamp(utc_secs, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
         return None
 
 
-def _receipt_not_expired(expires_at: str | None, *, now: str | None = None) -> bool:
+def _parse_aware_datetime(value: str) -> datetime | None:
+    """Parse strict RFC 3339 with ``Z`` or numeric offset; fail closed."""
+    return parse_rfc3339_utc(value)
+
+
+def _coerce_now(now: str | datetime | None) -> datetime | None:
+    """Resolve ``now`` for expiry/TTL checks. Naive datetimes fail closed."""
+    if now is None:
+        return datetime.now(timezone.utc)
+    if isinstance(now, datetime):
+        if now.tzinfo is None:
+            return None
+        return now
+    if type(now) is str:
+        return _parse_aware_datetime(now)
+    return None
+
+
+def _receipt_not_expired(
+    expires_at: str | None, *, now: str | datetime | None = None
+) -> bool:
     """True when ``expires_at`` is missing or strictly after ``now`` (UTC)."""
     if expires_at is None:
         return True
     exp = _parse_aware_datetime(expires_at)
     if exp is None:
         return False
-    if now is not None:
-        current = _parse_aware_datetime(now)
-        if current is None:
-            return False
-    else:
-        current = datetime.now(timezone.utc)
+    current = _coerce_now(now)
+    if current is None:
+        return False
     return exp > current
 
 
@@ -785,7 +903,7 @@ def _check_max_ttl_secs(
     receipt: ApprovalReceipt,
     max_ttl_secs: int | None,
     *,
-    now: str | None = None,
+    now: str | datetime | None = None,
 ) -> bool:
     """Require ``expires_at`` within ``now + max_ttl_secs`` (Rust ``check_receipt_max_ttl``)."""
     if max_ttl_secs is None:
@@ -798,13 +916,14 @@ def _check_max_ttl_secs(
     exp = _parse_aware_datetime(receipt.expires_at)
     if exp is None:
         return False
-    if now is not None:
-        current = _parse_aware_datetime(now)
-        if current is None:
-            return False
-    else:
-        current = datetime.now(timezone.utc)
-    max_allowed = current + timedelta(seconds=max_ttl_secs)
+    current = _coerce_now(now)
+    if current is None:
+        return False
+    # Huge integers must fail closed as ``False`` (never raise OverflowError).
+    try:
+        max_allowed = current + timedelta(seconds=max_ttl_secs)
+    except (OverflowError, ValueError):
+        return False
     return exp <= max_allowed
 
 
@@ -816,7 +935,7 @@ def verify_receipt(
     expected_policy_id: str | None = None,
     plan_write_tools: Sequence[str] | set[str] | None = None,
     max_ttl_secs: int | None = None,
-    now: str | None = None,
+    now: str | datetime | None = None,
 ) -> bool:
     """True only when the receipt matches the live plan hash (and HMAC, if used).
 
