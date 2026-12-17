@@ -1539,11 +1539,18 @@ async fn run_parallel_for(
             all_roots.extend(roots.iter().cloned());
         }
         await_roots(all_roots).await?;
+        // Within a window, later iterations win (rev + first insert kept).
+        // Across windows, later windows must override earlier ones — so fold
+        // this window separately, then insert into the overall merge.
+        let mut window_merged: HashMap<String, Value> = HashMap::new();
         for (_roots, assigned) in planned.into_iter().rev() {
             let map = collect_assigned(assigned).await?;
             for (k, v) in map.iter() {
-                merged.entry(k.clone()).or_insert_with(|| v.clone());
+                window_merged.entry(k.clone()).or_insert_with(|| v.clone());
             }
+        }
+        for (k, v) in window_merged {
+            merged.insert(k, v);
         }
     }
     fill_from_snapshot(written, &snap, &mut merged).await?;

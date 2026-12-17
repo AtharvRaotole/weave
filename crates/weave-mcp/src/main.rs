@@ -85,12 +85,13 @@ fn serve() -> Result<(), String> {
 }
 
 /// Canonical active-map key for a JSON-RPC id / cancel `requestId`.
-/// Numeric `1` and string `"1"` both map to `"1"` so cancels match across types.
+/// JSON-RPC 2.0 treats string `"1"` and number `1` as distinct ids, so the
+/// key preserves that distinction while normalizing within each type.
 fn request_id_key(id: &serde_json::Value) -> String {
     match id {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Number(n) => n.to_string(),
-        other => other.to_string(),
+        serde_json::Value::String(s) => format!("s:{s}"),
+        serde_json::Value::Number(n) => format!("n:{n}"),
+        other => format!("o:{other}"),
     }
 }
 
@@ -116,6 +117,23 @@ fn config_from_args() -> Result<weave_mcp::ServerConfig, String> {
     match path {
         Some(path) => weave_mcp::ServerConfig::load(std::path::Path::new(&path)),
         None => Ok(weave_mcp::ServerConfig::default()),
+    }
+}
+
+#[cfg(test)]
+mod request_id_tests {
+    use super::request_id_key;
+    use serde_json::json;
+
+    #[test]
+    fn string_and_number_ids_do_not_collide() {
+        assert_ne!(request_id_key(&json!("1")), request_id_key(&json!(1)));
+        assert_eq!(request_id_key(&json!("1")), request_id_key(&json!("1")));
+        assert_eq!(request_id_key(&json!(1)), request_id_key(&json!(1)));
+        assert_ne!(request_id_key(&json!("req")), request_id_key(&json!(0)));
+        // Same-type cancel must match the active request key.
+        let active = request_id_key(&json!("req-string"));
+        assert_eq!(active, request_id_key(&json!("req-string")));
     }
 }
 

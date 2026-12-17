@@ -817,6 +817,26 @@ fn parallel_loop_keeps_the_last_conditional_assignment() {
 }
 
 #[test]
+fn parallel_loop_last_assignment_wins_across_windows() {
+    // Parallel for windows of 64; last iteration that assigns must win across
+    // window boundaries (Python semantics), not the first window's value.
+    let engine = Engine::new();
+    let cases = [
+        // Unconditional assignment past one window.
+        ("x = -1\nfor i in range(70):\n    x = i\nprint(x)\n", "69\n"),
+        // Conditional assignment only in an earlier window.
+        ("x = -1\nfor i in range(130):\n    if i < 100:\n        x = i\nprint(x)\n", "99\n"),
+        // Conditional assignment across multiple windows.
+        ("x = -1\nfor i in range(70):\n    if i % 2 == 0:\n        x = i\nprint(x)\n", "68\n"),
+        // First assigned only in a later window.
+        ("x = -1\nfor i in range(70):\n    if i >= 65:\n        x = i\nprint(x)\n", "69\n"),
+    ];
+    for (src, want) in cases {
+        assert_eq!(run_src(&engine, src).stdout(), want, "{src}");
+    }
+}
+
+#[test]
 fn str_strip_chars_and_is_predicates_match_python() {
     let engine = Engine::new();
     let cases: &[(&str, &str)] = &[

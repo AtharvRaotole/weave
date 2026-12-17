@@ -4,10 +4,11 @@
 
 - Harden sandbox budgets: `*` / `replace` / `join` refuse work above
   `max_value_size` before allocating; empty strings count toward value size;
-  parallel `for` loops use the same 64-iteration window as pipelined loops.
+  parallel `for` loops use the same 64-iteration window as pipelined loops
+  while preserving Python last-assignment-wins across windows.
 - Harden `weave-mcp`: cap scripted `delay_ms`, bound header-line allocation,
-  normalize cancel `requestId` types, and validate direct upstream calls against
-  `inputSchema` when `check_args` is on.
+  keep string vs number JSON-RPC ids distinct for cancel matching, and validate
+  direct upstream calls against `inputSchema` when `check_args` is on.
 - Harden `WeaveTool`: redact `approve=` exceptions like host tools; reject
   overlapping gated / notebook / reply runs so a second invoke cannot clear
   WriteGate state mid-script.
