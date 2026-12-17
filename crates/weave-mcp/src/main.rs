@@ -110,6 +110,8 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
     let mut args = std::env::args().skip(1);
     let mut path = None;
     let mut policy_path = None;
+    let mut approval_secret_env = None::<String>;
+    let mut audit_log_path = None::<String>;
     let mut http_bind = None::<String>;
     let mut bearer_token = std::env::var("WEAVE_MCP_TOKEN").ok().filter(|s| !s.is_empty());
     let mut max_body_bytes = weave_mcp::http::DEFAULT_MAX_BODY_BYTES;
@@ -122,6 +124,13 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
             }
             "--policy" => {
                 policy_path = Some(args.next().ok_or("--policy needs a path")?);
+            }
+            "--approval-secret-env" => {
+                approval_secret_env =
+                    Some(args.next().ok_or("--approval-secret-env needs a VAR name")?);
+            }
+            "--audit-log" => {
+                audit_log_path = Some(args.next().ok_or("--audit-log needs a PATH")?);
             }
             "--http" => {
                 http_bind = Some(args.next().ok_or("--http needs a bind address like 127.0.0.1:8080")?);
@@ -162,6 +171,20 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
         let policy = weave::load_policy_file(std::path::Path::new(&policy_path))?;
         config = config.with_policy(policy);
     }
+    // Fail closed: --approval-secret-env VAR with unset/empty VAR exits non-zero.
+    if let Some(var) = approval_secret_env {
+        let value = std::env::var(&var).map_err(|_| {
+            format!("--approval-secret-env `{var}` is unset")
+        })?;
+        if value.is_empty() {
+            return Err(format!("--approval-secret-env `{var}` is empty"));
+        }
+        config = config.with_approval_secret(value.into_bytes());
+    }
+    if let Some(path) = audit_log_path {
+        let log = weave_mcp::AuditLog::open(std::path::Path::new(&path))?;
+        config = config.with_audit_log(std::sync::Arc::new(log));
+    }
     let mode = match http_bind {
         None => Mode::Stdio,
         Some(bind) => {
@@ -183,14 +206,21 @@ fn config_from_args() -> Result<(weave_mcp::ServerConfig, Mode), String> {
 
 fn print_help() {
     println!(
-        "weave-mcp [--config tools.json] [--policy POLICY.json] [--http BIND]\n\
-         \x20         [--bearer-token TOKEN] [--max-body-bytes N]\n\
+        "weave-mcp [--config tools.json] [--policy POLICY.json]\n\
+         \x20         [--approval-secret-env VAR] [--audit-log PATH]\n\
+         \x20         [--http BIND] [--bearer-token TOKEN] [--max-body-bytes N]\n\
          \x20         [--allowed-origin ORIGIN]...\n\
          \x20         [--allow-unauthenticated-non-loopback] [--version]\n\
          \n\
          Default transport: stdio MCP.\n\
          --policy PATH Fail-closed server policy for weave_run / weave_gate.\n\
                        Missing, unreadable, or invalid policy exits non-zero.\n\
+         --approval-secret-env VAR\n\
+                       Read HMAC secret from environment variable VAR (never\n\
+                       pass secrets on the CLI). Unset/empty VAR exits non-zero.\n\
+         --audit-log PATH\n\
+                       Append-only JSONL audit log (create+append). Directory or\n\
+                       unwritable path exits non-zero.\n\
          --http BIND   Serve MCP Streamable HTTP on BIND (e.g. 127.0.0.1:8080).\n\
                        Endpoints: POST/DELETE /mcp, GET /healthz; GET /mcp -> 405.\n\
          Auth:         --bearer-token or WEAVE_MCP_TOKEN. Non-loopback binds\n\

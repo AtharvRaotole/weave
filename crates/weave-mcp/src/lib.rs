@@ -9,20 +9,23 @@
 
 use std::collections::BTreeMap;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
 use serde_json::{json, Value as Json};
 use weave::{
-    evaluate_direct_call, evaluate_policies, parse_policy_value, policy_result_json, Effect,
-    Engine, GateResult, Policy, ToolSpec, Value,
+    evaluate_direct_call_with_approval, evaluate_policies_with_approval, parse_policy_value,
+    policy_result_json, ApprovalInput, ApprovalReceipt, Effect, Engine, GateResult, Policy,
+    ToolSpec, Value,
 };
 
+pub mod audit;
 pub mod framing;
 pub mod http;
 pub mod schema;
 pub mod upstream;
+pub use audit::{AuditDecision, AuditEvent, AuditLog, RequestMeta, Transport};
 pub use schema::{plan_json_from_tool_text, plan_output_schema, validate_plan_json, PLAN_SCHEMA_URI};
 pub use upstream::{Upstream, UpstreamConfig};
 
@@ -51,6 +54,10 @@ pub struct ServerConfig {
     /// Optional fail-closed server policy from `--policy`. Enforced on
     /// `weave_run` before any tool call, and used as the default for `weave_gate`.
     pub policy: Option<Policy>,
+    /// HMAC secret bytes from `--approval-secret-env` (never logged).
+    pub approval_secret: Option<Arc<Vec<u8>>>,
+    /// Optional append-only JSONL audit log from `--audit-log`.
+    pub audit_log: Option<Arc<AuditLog>>,
 }
 
 impl ServerConfig {
@@ -80,6 +87,8 @@ impl ServerConfig {
             tools: parsed,
             upstreams,
             policy: None,
+            approval_secret: None,
+            audit_log: None,
         };
         config.validate_names()?;
         Ok(config)
@@ -88,6 +97,18 @@ impl ServerConfig {
     /// Attach a server-side policy (typically loaded via [`weave::load_policy_file`]).
     pub fn with_policy(mut self, policy: Policy) -> Self {
         self.policy = Some(policy);
+        self
+    }
+
+    /// Attach the HMAC secret used to verify `approval_receipt` arguments.
+    pub fn with_approval_secret(mut self, secret: impl Into<Vec<u8>>) -> Self {
+        self.approval_secret = Some(Arc::new(secret.into()));
+        self
+    }
+
+    /// Attach an append-only audit log writer.
+    pub fn with_audit_log(mut self, log: Arc<AuditLog>) -> Self {
+        self.audit_log = Some(log);
         self
     }
 
@@ -150,6 +171,15 @@ pub fn handle_with(message: &Json, config: &ServerConfig) -> Option<Json> {
 }
 
 pub fn handle_with_control(message: &Json, config: &ServerConfig, control: &RequestControl) -> Option<Json> {
+    handle_with_meta(message, config, control, &RequestMeta::default())
+}
+
+pub fn handle_with_meta(
+    message: &Json,
+    config: &ServerConfig,
+    control: &RequestControl,
+    meta: &RequestMeta,
+) -> Option<Json> {
     let method = message.get("method").and_then(|m| m.as_str()).unwrap_or("");
     let id = message.get("id").cloned();
     id.as_ref()?;
@@ -169,7 +199,7 @@ pub fn handle_with_control(message: &Json, config: &ServerConfig, control: &Requ
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(tools_list(config)),
-        "tools/call" => tools_call(&params, config, control),
+        "tools/call" => tools_call(&params, config, control, meta),
         "resources/list" => Ok(json!({ "resources": [schema::plan_schema_resource()] })),
         "resources/read" => resources_read(&params),
         other => Err((
@@ -231,7 +261,7 @@ fn tools_list(config: &ServerConfig) -> Json {
         }),
         json!({
             "name": "weave_gate",
-            "description": "Evaluate a Weave script against a fail-closed pre-execution policy without running anything. Uses the server --policy by default; an optional inline policy is also evaluated and cannot weaken or bypass the server policy. Returns allowed, plan_hash, violations, and plan (plan.v1).",
+            "description": "Evaluate a Weave script against a fail-closed pre-execution policy without running anything. Uses the server --policy by default; an optional inline policy is also evaluated and cannot weaken or bypass the server policy. Optional approval_receipt is verified when policy.require_approval_for_effects applies. Returns allowed, plan_hash, violations, and plan (plan.v1).",
             "annotations": {"readOnlyHint": true},
             "inputSchema": {
                 "type": "object",
@@ -240,6 +270,10 @@ fn tools_list(config: &ServerConfig) -> Json {
                     "policy": {
                         "type": "object",
                         "description": "Optional inline policy object (deny_unknown_fields). Evaluated in addition to any server --policy."
+                    },
+                    "approval_receipt": {
+                        "type": "object",
+                        "description": "Optional HMAC-SHA256 ApprovalReceipt (deny_unknown_fields). Satisfies require_approval_for_effects only; never overrides hard denials."
                     },
                     "tools": {"type": "array", "items": tool_schema()}
                 },
@@ -252,18 +286,23 @@ fn tools_list(config: &ServerConfig) -> Json {
                     "allowed": {"type": "boolean"},
                     "plan_hash": {"type": "string"},
                     "violations": {"type": "array", "items": {"type": "string"}},
+                    "approved_by": {"type": "string"},
                     "plan": schema::plan_output_schema()
                 }
             }
         }),
         json!({
             "name": "weave_run",
-            "description": "Run a Weave script. A final expression on its own line is printed automatically. Assign private results to variables to keep them out of stdout. Pure and read calls run in parallel; irreversible calls wait until the script is complete. Omit tools to use the server config (scripted tools and upstream MCP tools). When the server was started with --policy, the script is statically gated first (and direct tools/call on upstream/scripted tools is gated the same way); a denial returns isError with structured violations and executes zero tool calls.",
+            "description": "Run a Weave script. A final expression on its own line is printed automatically. Assign private results to variables to keep them out of stdout. Pure and read calls run in parallel; irreversible calls wait until the script is complete. Omit tools to use the server config (scripted tools and upstream MCP tools). When the server was started with --policy, the script is statically gated first (and direct tools/call on upstream/scripted tools is gated the same way); a denial returns isError with structured violations and executes zero tool calls. Pass approval_receipt when the policy lists require_approval_for_effects.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "source": {"type": "string"},
                     "debug": {"type": "boolean", "description": "Include bindings and full trace (may contain sensitive intermediate data); default false"},
+                    "approval_receipt": {
+                        "type": "object",
+                        "description": "Optional HMAC-SHA256 ApprovalReceipt (deny_unknown_fields). Satisfies require_approval_for_effects only; never overrides hard denials."
+                    },
                     "tools": {"type": "array", "items": tool_schema()}
                 },
                 "required": ["source"]
@@ -445,12 +484,18 @@ fn resources_read(params: &Json) -> Result<Json, (i32, String)> {
     }))
 }
 
-fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) -> Result<Json, (i32, String)> {
+fn tools_call(
+    params: &Json,
+    config: &ServerConfig,
+    control: &RequestControl,
+    meta: &RequestMeta,
+) -> Result<Json, (i32, String)> {
     let name = params
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or((-32602, "tools/call needs a name".to_string()))?;
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    let started = Instant::now();
     if name == "weave_plan" {
         return match weave_plan_parts(&args, config) {
             Ok((text, plan)) => Ok(tool_ok_structured(&text, plan)),
@@ -459,15 +504,112 @@ fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) ->
     }
     if name == "weave_gate" {
         return match weave_gate_parts(&args, config) {
-            Ok((text, body)) => Ok(tool_ok_structured(&text, body)),
-            Err(message) => Ok(tool_err(&message)),
+            Ok((text, body, gated)) => {
+                write_audit(
+                    config,
+                    meta,
+                    AuditEvent {
+                        transport: meta.transport,
+                        session_id: meta.session_id.clone(),
+                        event: "weave_gate",
+                        tool: None,
+                        plan_hash: Some(gated.plan_hash.clone()),
+                        decision: if gated.allowed {
+                            AuditDecision::Allowed
+                        } else {
+                            AuditDecision::Denied
+                        },
+                        approved_by: gated.approved_by.clone(),
+                        violations: gated
+                            .violations
+                            .iter()
+                            .map(|v| v.message.clone())
+                            .collect(),
+                        duration_ms: elapsed_ms(started),
+                    },
+                );
+                Ok(tool_ok_structured(&text, body))
+            }
+            Err(message) => {
+                write_audit(
+                    config,
+                    meta,
+                    AuditEvent {
+                        transport: meta.transport,
+                        session_id: meta.session_id.clone(),
+                        event: "weave_gate",
+                        tool: None,
+                        plan_hash: None,
+                        decision: AuditDecision::Error,
+                        approved_by: None,
+                        violations: vec![message.clone()],
+                        duration_ms: elapsed_ms(started),
+                    },
+                );
+                Ok(tool_err(&message))
+            }
         };
     }
     if name == "weave_run" {
         return match weave_run_result(&args, config, control) {
-            Ok(RunOutcome::Ok(text)) => Ok(tool_ok(&text)),
-            Ok(RunOutcome::Denied { text, body }) => Ok(tool_err_structured(&text, body)),
-            Err(message) => Ok(tool_err(&message)),
+            Ok(RunOutcome::Ok { text, plan_hash, approved_by }) => {
+                write_audit(
+                    config,
+                    meta,
+                    AuditEvent {
+                        transport: meta.transport,
+                        session_id: meta.session_id.clone(),
+                        event: "weave_run",
+                        tool: None,
+                        plan_hash,
+                        decision: AuditDecision::Allowed,
+                        approved_by,
+                        violations: Vec::new(),
+                        duration_ms: elapsed_ms(started),
+                    },
+                );
+                Ok(tool_ok(&text))
+            }
+            Ok(RunOutcome::Denied { text, body, gated }) => {
+                write_audit(
+                    config,
+                    meta,
+                    AuditEvent {
+                        transport: meta.transport,
+                        session_id: meta.session_id.clone(),
+                        event: "weave_run",
+                        tool: None,
+                        plan_hash: Some(gated.plan_hash.clone()),
+                        decision: AuditDecision::Denied,
+                        approved_by: gated.approved_by.clone(),
+                        violations: gated
+                            .violations
+                            .iter()
+                            .map(|v| v.message.clone())
+                            .collect(),
+                        duration_ms: elapsed_ms(started),
+                    },
+                );
+                Ok(tool_err_structured(&text, body))
+            }
+            Err(message) => {
+                write_audit(
+                    config,
+                    meta,
+                    AuditEvent {
+                        transport: meta.transport,
+                        session_id: meta.session_id.clone(),
+                        event: "weave_run",
+                        tool: None,
+                        plan_hash: None,
+                        decision: AuditDecision::Error,
+                        approved_by: None,
+                        violations: vec![message.clone()],
+                        duration_ms: elapsed_ms(started),
+                    },
+                );
+                Ok(tool_err(&message))
+            }
         };
     }
     let text = match name {
@@ -476,10 +618,13 @@ fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) ->
         other => match config.tools.iter().find(|tool| tool.name == other) {
             Some(tool) => {
                 // Server --policy gates direct scripted tools/call the same as weave_run.
-                if let Err(denied) = enforce_direct_call_policy(config, &tool.name, tool.effect) {
+                if let Err(denied) = enforce_direct_call_policy(config, &tool.name, tool.effect, meta, started)
+                {
                     return Ok(denied);
                 }
-                call_configured(tool, &args)
+                let result = call_configured(tool, &args);
+                audit_direct_call(config, meta, &tool.name, started, &result);
+                result
             }
             None => match config
                 .upstreams
@@ -488,7 +633,8 @@ fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) ->
             {
                 Some((upstream, tool)) => {
                     // Fail closed: never forward a denied direct upstream call.
-                    if let Err(denied) = enforce_direct_call_policy(config, &tool.name, tool.effect)
+                    if let Err(denied) =
+                        enforce_direct_call_policy(config, &tool.name, tool.effect, meta, started)
                     {
                         return Ok(denied);
                     }
@@ -499,13 +645,44 @@ fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) ->
                             .validate_call(&tool.name, &[], &kwargs)
                             .map_err(|err| (-32602, err))?;
                     }
-                    return upstream
-                        .request_interruptible(
-                            "tools/call",
-                            json!({"name": tool.upstream_name, "arguments": args}),
-                            || control.is_cancelled(),
-                        )
-                        .map_err(|err| (-32603, err));
+                    let upstream_result = upstream.request_interruptible(
+                        "tools/call",
+                        json!({"name": tool.upstream_name, "arguments": args}),
+                        || control.is_cancelled(),
+                    );
+                    match &upstream_result {
+                        Ok(_) => write_audit(
+                            config,
+                            meta,
+                            AuditEvent {
+                                transport: meta.transport,
+                                session_id: meta.session_id.clone(),
+                                event: "direct_tool_call",
+                                tool: Some(tool.name.clone()),
+                                plan_hash: None,
+                                decision: AuditDecision::Allowed,
+                                approved_by: None,
+                                violations: Vec::new(),
+                                duration_ms: elapsed_ms(started),
+                            },
+                        ),
+                        Err(err) => write_audit(
+                            config,
+                            meta,
+                            AuditEvent {
+                                transport: meta.transport,
+                                session_id: meta.session_id.clone(),
+                                event: "direct_tool_call",
+                                tool: Some(tool.name.clone()),
+                                plan_hash: None,
+                                decision: AuditDecision::Error,
+                                approved_by: None,
+                                violations: vec![err.clone()],
+                                duration_ms: elapsed_ms(started),
+                            },
+                        ),
+                    }
+                    return upstream_result.map_err(|err| (-32603, err));
                 }
                 None => return Err((-32602, format!("unknown tool `{other}`"))),
             },
@@ -517,23 +694,101 @@ fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) ->
     }
 }
 
+fn elapsed_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis() as u64
+}
+
+fn write_audit(config: &ServerConfig, _meta: &RequestMeta, event: AuditEvent) {
+    if let Some(log) = &config.audit_log {
+        if let Err(err) = log.write(&event) {
+            eprintln!("weave-mcp: audit log write failed: {err}");
+        }
+    }
+}
+
+fn audit_direct_call(
+    config: &ServerConfig,
+    meta: &RequestMeta,
+    tool_name: &str,
+    started: Instant,
+    result: &Result<String, String>,
+) {
+    let (decision, violations) = match result {
+        Ok(_) => (AuditDecision::Allowed, Vec::new()),
+        Err(err) => (AuditDecision::Error, vec![err.clone()]),
+    };
+    write_audit(
+        config,
+        meta,
+        AuditEvent {
+            transport: meta.transport,
+            session_id: meta.session_id.clone(),
+            event: "direct_tool_call",
+            tool: Some(tool_name.to_string()),
+            plan_hash: None,
+            decision,
+            approved_by: None,
+            violations,
+            duration_ms: elapsed_ms(started),
+        },
+    );
+}
+
 /// Apply server `--policy` to a direct MCP `tools/call` before any invocation.
 fn enforce_direct_call_policy(
     config: &ServerConfig,
     tool_name: &str,
     effect: Effect,
+    meta: &RequestMeta,
+    started: Instant,
 ) -> Result<(), Json> {
     let Some(policy) = &config.policy else {
         return Ok(());
     };
-    match evaluate_direct_call(tool_name, effect, policy) {
+    let approval = ApprovalInput {
+        secret: config.approval_secret.as_ref().map(|s| s.as_slice()),
+        receipt: None,
+    };
+    match evaluate_direct_call_with_approval(tool_name, effect, policy, &approval) {
         Ok(gated) if gated.allowed => Ok(()),
         Ok(gated) => {
+            write_audit(
+                config,
+                meta,
+                AuditEvent {
+                    transport: meta.transport,
+                    session_id: meta.session_id.clone(),
+                    event: "direct_tool_call",
+                    tool: Some(tool_name.to_string()),
+                    plan_hash: Some(gated.plan_hash.clone()),
+                    decision: AuditDecision::Denied,
+                    approved_by: gated.approved_by.clone(),
+                    violations: gated.violations.iter().map(|v| v.message.clone()).collect(),
+                    duration_ms: elapsed_ms(started),
+                },
+            );
             let body = policy_result_json(&gated);
             let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
             Err(tool_err_structured(&text, body))
         }
-        Err(err) => Err(tool_err(&err)),
+        Err(err) => {
+            write_audit(
+                config,
+                meta,
+                AuditEvent {
+                    transport: meta.transport,
+                    session_id: meta.session_id.clone(),
+                    event: "direct_tool_call",
+                    tool: Some(tool_name.to_string()),
+                    plan_hash: None,
+                    decision: AuditDecision::Error,
+                    approved_by: None,
+                    violations: vec![err.clone()],
+                    duration_ms: elapsed_ms(started),
+                },
+            );
+            Err(tool_err(&err))
+        }
     }
 }
 
@@ -568,8 +823,16 @@ fn tool_err_structured(text: &str, structured: Json) -> Json {
 }
 
 enum RunOutcome {
-    Ok(String),
-    Denied { text: String, body: Json },
+    Ok {
+        text: String,
+        plan_hash: Option<String>,
+        approved_by: Option<String>,
+    },
+    Denied {
+        text: String,
+        body: Json,
+        gated: GateResult,
+    },
 }
 
 fn source_of(args: &Json) -> Result<&str, String> {
@@ -605,23 +868,42 @@ fn script_of(args: &Json) -> Result<&str, String> {
         .ok_or_else(|| "script must be a string".to_string())
 }
 
-/// Gate result as JSON text + structured body.
-fn weave_gate_parts(args: &Json, config: &ServerConfig) -> Result<(String, Json), String> {
+/// Gate result as JSON text + structured body + raw gate result (for audit).
+fn weave_gate_parts(
+    args: &Json,
+    config: &ServerConfig,
+) -> Result<(String, Json, GateResult), String> {
     let source = weave::echo_last_expression(script_of(args)?);
     let inline = match args.get("policy") {
         None => None,
         Some(value) => Some(parse_policy_value(value)?),
     };
+    let receipt = parse_approval_receipt(args)?;
     let engine = engine_from_args(args, config)?;
     let diagnostics = engine.check(&source);
     if !diagnostics.is_empty() {
         return Err(diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"));
     }
     let plan = engine.plan(&source).map_err(|err| err.to_string())?;
-    let result = gate_plan(&plan, config.policy.as_ref(), inline.as_ref())?;
+    let result = gate_plan_with_approval(
+        &plan,
+        config.policy.as_ref(),
+        inline.as_ref(),
+        config.approval_secret.as_ref().map(|s| s.as_slice()),
+        receipt.as_ref(),
+    )?;
     let body = policy_result_json(&result);
     let text = serde_json::to_string_pretty(&body).map_err(|err| err.to_string())?;
-    Ok((text, body))
+    Ok((text, body, result))
+}
+
+fn parse_approval_receipt(args: &Json) -> Result<Option<ApprovalReceipt>, String> {
+    match args.get("approval_receipt") {
+        None => Ok(None),
+        Some(value) => ApprovalReceipt::from_value(value)
+            .map(Some)
+            .map_err(|err| err.to_string()),
+    }
 }
 
 /// Evaluate server policy and optional inline policy. Inline never weakens server.
@@ -630,6 +912,17 @@ pub fn gate_plan(
     server: Option<&Policy>,
     inline: Option<&Policy>,
 ) -> Result<GateResult, String> {
+    gate_plan_with_approval(plan, server, inline, None, None)
+}
+
+/// Like [`gate_plan`] with an optional HMAC secret and approval receipt.
+pub fn gate_plan_with_approval(
+    plan: &weave::Plan,
+    server: Option<&Policy>,
+    inline: Option<&Policy>,
+    secret: Option<&[u8]>,
+    receipt: Option<&ApprovalReceipt>,
+) -> Result<GateResult, String> {
     let mut policies: Vec<&Policy> = Vec::new();
     if let Some(policy) = server {
         policies.push(policy);
@@ -637,13 +930,14 @@ pub fn gate_plan(
     if let Some(policy) = inline {
         policies.push(policy);
     }
-    evaluate_policies(plan, &policies)
+    let approval = ApprovalInput { secret, receipt };
+    evaluate_policies_with_approval(plan, &policies, &approval)
 }
 
 #[cfg(test)]
 fn weave_run(args: &Json, config: &ServerConfig, control: &RequestControl) -> Result<String, String> {
     match weave_run_result(args, config, control)? {
-        RunOutcome::Ok(text) => Ok(text),
+        RunOutcome::Ok { text, .. } => Ok(text),
         RunOutcome::Denied { text, .. } => Err(text),
     }
 }
@@ -661,27 +955,44 @@ fn weave_run_result(
     if !diagnostics.is_empty() {
         return Err(diagnostics.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"));
     }
+    let receipt = parse_approval_receipt(args)?;
+    let mut plan_hash = None;
+    let mut approved_by = None;
     // Server-side --policy: fail closed before any tool call.
     if let Some(policy) = &config.policy {
         let plan = engine.plan(&source).map_err(|err| err.to_string())?;
-        let gated = gate_plan(&plan, Some(policy), None)?;
+        let gated = gate_plan_with_approval(
+            &plan,
+            Some(policy),
+            None,
+            config.approval_secret.as_ref().map(|s| s.as_slice()),
+            receipt.as_ref(),
+        )?;
+        plan_hash = Some(gated.plan_hash.clone());
+        approved_by = gated.approved_by.clone();
         if !gated.allowed {
             let body = policy_result_json(&gated);
             let text = serde_json::to_string_pretty(&body).unwrap_or_else(|_| body.to_string());
-            return Ok(RunOutcome::Denied { text, body });
+            return Ok(RunOutcome::Denied { text, body, gated });
         }
+    } else if receipt.is_some() {
+        // Receipt supplied without a server policy: still compute plan_hash for audit.
+        let plan = engine.plan(&source).map_err(|err| err.to_string())?;
+        plan_hash = Some(weave::plan_hash(&plan)?);
     }
     let mut session = engine.session();
     control.attach(session.cancel_source());
     session.push(&source).map_err(|err| err.to_string())?;
     let result = session.finish().map_err(|err| err.to_string())?;
-    Ok(RunOutcome::Ok(
-        if args.get("debug").and_then(Json::as_bool) == Some(true) {
+    Ok(RunOutcome::Ok {
+        text: if args.get("debug").and_then(Json::as_bool) == Some(true) {
             render_result(&result)
         } else {
             json!({"stdout": result.stdout(), "status": "ok"}).to_string()
         },
-    ))
+        plan_hash,
+        approved_by,
+    })
 }
 
 fn weave_replay(args: &Json, config: &ServerConfig) -> Result<String, String> {
@@ -732,6 +1043,8 @@ fn engine_from_args(args: &Json, config: &ServerConfig) -> Result<Engine, String
             tools: parsed,
             upstreams: config.upstreams.clone(),
             policy: config.policy.clone(),
+            approval_secret: config.approval_secret.clone(),
+            audit_log: config.audit_log.clone(),
         };
         request_config.validate_names()?;
         for tool in &request_config.tools {

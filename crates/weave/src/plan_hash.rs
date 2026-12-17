@@ -57,7 +57,7 @@ fn hex_sha256(data: &[u8]) -> String {
 /// Deterministic UTF-8 JSON with sorted object keys, compact separators, and
 /// unescaped non-ASCII (Python `json.dumps(..., sort_keys=True, ensure_ascii=False,
 /// separators=(",", ":"), allow_nan=False)`).
-fn canonical_json(value: &serde_json::Value) -> Result<Vec<u8>, String> {
+pub fn canonical_json(value: &serde_json::Value) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     write_canonical(&mut out, value)?;
     Ok(out)

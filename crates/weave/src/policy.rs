@@ -10,6 +10,7 @@ use serde::Deserialize;
 use crate::effect::Effect;
 use crate::plan::{Plan, PlannedCall, PlannedFootprint};
 use crate::plan_hash::{plan_hash, plan_v1_json};
+use crate::receipt::{verify_receipt, ApprovalReceipt, ReceiptError};
 
 /// SARIF / structured rule ids for gate violations.
 pub const RULE_GATE_FORBID_WRITES: &str = "weave/gate/forbid-writes";
@@ -19,6 +20,7 @@ pub const RULE_GATE_ALLOW_TOOLS: &str = "weave/gate/allow-tools";
 pub const RULE_GATE_MAX_CALLS: &str = "weave/gate/max-calls";
 pub const RULE_GATE_MAX_FAN_OUT: &str = "weave/gate/max-fan-out";
 pub const RULE_GATE_MAX_STAGES: &str = "weave/gate/max-stages";
+pub const RULE_GATE_REQUIRE_APPROVAL: &str = "weave/gate/require-approval";
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +32,16 @@ pub struct Policy {
     pub max_calls: Option<u64>,
     pub max_fan_out: Option<u64>,
     pub max_stages: Option<usize>,
+    /// When a plan includes any tool with one of these effects, a valid
+    /// HMAC `ApprovalReceipt` is required. Receipts never override hard denials.
+    pub require_approval_for_effects: Option<Vec<String>>,
+}
+
+/// Optional HMAC secret + receipt supplied alongside a plan evaluation.
+#[derive(Clone, Debug, Default)]
+pub struct ApprovalInput<'a> {
+    pub secret: Option<&'a [u8]>,
+    pub receipt: Option<&'a ApprovalReceipt>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +56,9 @@ pub struct GateResult {
     pub plan_hash: String,
     pub violations: Vec<Violation>,
     pub plan: serde_json::Value,
+    /// Approver from a verified receipt that satisfied `require_approval_for_effects`.
+    /// Never contains the HMAC secret or signature.
+    pub approved_by: Option<String>,
 }
 
 const KNOWN_EFFECTS: &[&str] = &["pure", "read", "reversible", "irreversible"];
@@ -70,15 +85,23 @@ pub fn load_policy_file(path: &std::path::Path) -> Result<Policy, String> {
     parse_policy(&text)
 }
 
+fn validate_effect_list(field: &str, effects: &[String]) -> Result<(), String> {
+    for effect in effects {
+        if !KNOWN_EFFECTS.contains(&effect.as_str()) {
+            return Err(format!(
+                "unknown {field} entry `{effect}`; use pure, read, reversible, or irreversible"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_policy(policy: &Policy) -> Result<(), String> {
     if let Some(effects) = &policy.deny_effects {
-        for effect in effects {
-            if !KNOWN_EFFECTS.contains(&effect.as_str()) {
-                return Err(format!(
-                    "unknown deny_effects entry `{effect}`; use pure, read, reversible, or irreversible"
-                ));
-            }
-        }
+        validate_effect_list("deny_effects", effects)?;
+    }
+    if let Some(effects) = &policy.require_approval_for_effects {
+        validate_effect_list("require_approval_for_effects", effects)?;
     }
     Ok(())
 }
@@ -90,8 +113,19 @@ fn violation(rule_id: &'static str, message: impl Into<String>) -> Violation {
     }
 }
 
-/// Evaluate one policy against a static plan.
+/// Evaluate one policy against a static plan (no approval receipt).
 pub fn evaluate(plan: &Plan, policy: &Policy) -> Result<GateResult, String> {
+    evaluate_with_approval(plan, policy, &ApprovalInput::default())
+}
+
+/// Evaluate a policy, optionally verifying an [`ApprovalReceipt`] for
+/// `require_approval_for_effects`. A valid receipt never clears hard denials
+/// (`forbid_writes`, `deny_effects`, `deny_tools`, `allow_tools`, bounds).
+pub fn evaluate_with_approval(
+    plan: &Plan,
+    policy: &Policy,
+    approval: &ApprovalInput<'_>,
+) -> Result<GateResult, String> {
     let plan_json = plan_v1_json(plan)?;
     let digest = plan_hash(plan)?;
     let mut violations = Vec::new();
@@ -215,12 +249,51 @@ pub fn evaluate(plan: &Plan, policy: &Policy) -> Result<GateResult, String> {
         }
     }
 
+    // Approval is evaluated after hard denials. A valid receipt never clears them.
+    let mut approved_by = None;
+    if needs_approval(plan, policy) {
+        match satisfy_approval(&digest, approval) {
+            Ok(who) => approved_by = who,
+            Err(message) => {
+                violations.push(violation(RULE_GATE_REQUIRE_APPROVAL, message));
+            }
+        }
+    }
+
     Ok(GateResult {
         allowed: violations.is_empty(),
         plan_hash: digest,
         violations,
         plan: plan_json,
+        approved_by,
     })
+}
+
+fn needs_approval(plan: &Plan, policy: &Policy) -> bool {
+    let Some(required) = &policy.require_approval_for_effects else {
+        return false;
+    };
+    if required.is_empty() {
+        return false;
+    }
+    let required: std::collections::BTreeSet<&str> = required.iter().map(String::as_str).collect();
+    plan.calls.iter().any(|call| required.contains(call.effect))
+}
+
+fn satisfy_approval(
+    plan_hash_value: &str,
+    approval: &ApprovalInput<'_>,
+) -> Result<Option<String>, String> {
+    let Some(receipt) = approval.receipt else {
+        return Err("plan requires an approval receipt for one or more effects".into());
+    };
+    match verify_receipt(receipt, plan_hash_value, approval.secret) {
+        Ok(()) => Ok(receipt.approver.clone()),
+        Err(ReceiptError::MissingSecret) | Err(ReceiptError::EmptySecret) => Err(
+            "plan requires approval but no verification secret is configured".into(),
+        ),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 /// Build the static plan for a single direct MCP `tools/call` (one invocation).
@@ -264,7 +337,17 @@ pub fn evaluate_direct_call(
     effect: Effect,
     policy: &Policy,
 ) -> Result<GateResult, String> {
-    evaluate(&single_call_plan(tool_name, effect), policy)
+    evaluate_direct_call_with_approval(tool_name, effect, policy, &ApprovalInput::default())
+}
+
+/// Direct-call evaluation with an optional approval receipt.
+pub fn evaluate_direct_call_with_approval(
+    tool_name: &str,
+    effect: Effect,
+    policy: &Policy,
+    approval: &ApprovalInput<'_>,
+) -> Result<GateResult, String> {
+    evaluate_with_approval(&single_call_plan(tool_name, effect), policy, approval)
 }
 
 impl Policy {
@@ -276,6 +359,13 @@ impl Policy {
     ) -> Result<GateResult, String> {
         evaluate_direct_call(tool_name, effect, self)
     }
+
+    /// Whether this policy lists any effects that require an approval receipt.
+    pub fn requires_approval_secret(&self) -> bool {
+        self.require_approval_for_effects
+            .as_ref()
+            .is_some_and(|effects| !effects.is_empty())
+    }
 }
 
 /// Evaluate zero or more policies; an empty list is treated as an empty policy
@@ -283,14 +373,26 @@ impl Policy {
 /// only when every policy allows. Used so an inline MCP policy cannot weaken a
 /// server `--policy`.
 pub fn evaluate_all(plan: &Plan, policies: &[&Policy]) -> Result<GateResult, String> {
+    evaluate_all_with_approval(plan, policies, &ApprovalInput::default())
+}
+
+/// Like [`evaluate_all`], verifying a shared approval receipt against every policy.
+pub fn evaluate_all_with_approval(
+    plan: &Plan,
+    policies: &[&Policy],
+    approval: &ApprovalInput<'_>,
+) -> Result<GateResult, String> {
     if policies.is_empty() {
-        return evaluate(plan, &Policy::default());
+        return evaluate_with_approval(plan, &Policy::default(), approval);
     }
-    let mut combined = evaluate(plan, policies[0])?;
+    let mut combined = evaluate_with_approval(plan, policies[0], approval)?;
     for policy in &policies[1..] {
-        let next = evaluate(plan, policy)?;
+        let next = evaluate_with_approval(plan, policy, approval)?;
         combined.allowed = combined.allowed && next.allowed;
         combined.violations.extend(next.violations);
+        if combined.approved_by.is_none() {
+            combined.approved_by = next.approved_by;
+        }
     }
     Ok(combined)
 }
@@ -298,12 +400,16 @@ pub fn evaluate_all(plan: &Plan, policies: &[&Policy]) -> Result<GateResult, Str
 /// JSON object matching CLI / MCP gate payloads.
 pub fn result_json(result: &GateResult) -> serde_json::Value {
     let messages: Vec<&str> = result.violations.iter().map(|v| v.message.as_str()).collect();
-    serde_json::json!({
+    let mut value = serde_json::json!({
         "allowed": result.allowed,
         "plan_hash": result.plan_hash,
         "violations": messages,
         "plan": result.plan,
-    })
+    });
+    if let Some(approver) = &result.approved_by {
+        value["approved_by"] = serde_json::Value::String(approver.clone());
+    }
+    value
 }
 
 pub fn render_human(result: &GateResult) -> String {
@@ -430,5 +536,66 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn require_approval_for_effects_validated_and_satisfied_by_receipt() {
+        assert!(parse_policy(r#"{ "require_approval_for_effects": ["ireversible"] }"#)
+            .unwrap_err()
+            .contains("unknown require_approval_for_effects"));
+
+        let write = plan_for("close(\"T-1\")\n", "close", Effect::Irreversible);
+        let policy =
+            parse_policy(r#"{ "require_approval_for_effects": ["irreversible"] }"#).unwrap();
+        let denied = evaluate(&write, &policy).unwrap();
+        assert!(!denied.allowed);
+        assert!(denied
+            .violations
+            .iter()
+            .any(|v| v.rule_id == RULE_GATE_REQUIRE_APPROVAL));
+
+        let digest = crate::plan_hash(&write).unwrap();
+        let secret = b"test-secret";
+        let mut receipt = crate::ApprovalReceipt {
+            plan_hash: digest.clone(),
+            approved_at: "2024-06-01T00:00:00Z".into(),
+            approver: Some("alice".into()),
+            policy_id: Some("ci".into()),
+            allowed_writes: vec!["close".into()],
+            signature: None,
+            expires_at: Some("2099-01-01T00:00:00Z".into()),
+        };
+        receipt.sign(secret).unwrap();
+        let allowed = evaluate_with_approval(
+            &write,
+            &policy,
+            &ApprovalInput {
+                secret: Some(secret),
+                receipt: Some(&receipt),
+            },
+        )
+        .unwrap();
+        assert!(allowed.allowed);
+        assert_eq!(allowed.approved_by.as_deref(), Some("alice"));
+
+        // Receipt never overrides forbid_writes.
+        let hard = parse_policy(
+            r#"{ "forbid_writes": true, "require_approval_for_effects": ["irreversible"] }"#,
+        )
+        .unwrap();
+        let still_denied = evaluate_with_approval(
+            &write,
+            &hard,
+            &ApprovalInput {
+                secret: Some(secret),
+                receipt: Some(&receipt),
+            },
+        )
+        .unwrap();
+        assert!(!still_denied.allowed);
+        assert!(still_denied
+            .violations
+            .iter()
+            .any(|v| v.rule_id == RULE_GATE_FORBID_WRITES));
     }
 }
