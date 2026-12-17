@@ -1,0 +1,425 @@
+{
+  "description": "Shared strict policy.json validation + policy_digest vectors for Rust / Python / TypeScript. policy_digest is sha256: + SHA-256 of the exact UTF-8 file bytes (NOT canonicalized JSON). Whitespace and key-order changes therefore change the digest. Valid entries must agree on policy_digest bit-for-bit; invalid cases must fail closed with structural zero-echo reasons.",
+  "max_policy_bytes": 1048576,
+  "valid": [
+    {
+      "id": "empty-object",
+      "input": "{}",
+      "policy_digest": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "normalized": {
+        "policy_id": null,
+        "forbid_writes": null,
+        "deny_effects": null,
+        "deny_tools": null,
+        "allow_tools": null,
+        "max_calls": null,
+        "max_fan_out": null,
+        "max_stages": null,
+        "require_approval_for_effects": null
+      }
+    },
+    {
+      "id": "forbid-writes-compact",
+      "input": "{\"forbid_writes\":true}",
+      "policy_digest": "sha256:5d34fe61b72aeb74367a101ba7be655922f724040887275887026e268fc6efbe",
+      "normalized": {
+        "forbid_writes": true
+      }
+    },
+    {
+      "id": "forbid-writes-whitespace",
+      "input": "{ \"forbid_writes\": true }",
+      "policy_digest": "sha256:f0ab031eb5cb7749665cc6b356fe0b6e26b2f3e57dcbd3bea44f875ec395c67e",
+      "note": "Exact-bytes digest differs from forbid-writes-compact (not canonical JSON)."
+    },
+    {
+      "id": "key-order-forbid-then-deny",
+      "input": "{\"forbid_writes\":true,\"deny_tools\":[\"a\"]}",
+      "policy_digest": "sha256:ebf98640c0aa190468d0991fd062a103491566631ae869cd7aa364850956f13b",
+      "note": "Exact-bytes digest differs from key-order-deny-then-forbid when key order changes."
+    },
+    {
+      "id": "key-order-deny-then-forbid",
+      "input": "{\"deny_tools\":[\"a\"],\"forbid_writes\":true}",
+      "policy_digest": "sha256:a700cc9a55c47c46f017344b5282e38892dddf6987d8cf594b310d78c474357b"
+    },
+    {
+      "id": "full-policy",
+      "input": "{\"policy_id\":\"payments-v1\",\"forbid_writes\":true,\"deny_effects\":[\"irreversible\"],\"deny_tools\":[\"charge\"],\"allow_tools\":[\"weather\",\"lookup\"],\"max_calls\":10,\"max_fan_out\":5,\"max_stages\":3,\"require_approval_for_effects\":[\"reversible\"]}",
+      "policy_digest": "sha256:440330e6acc9bf7a00a848ce2b0dd7c503f32955b61511b90dcab92c3b8ff65b",
+      "normalized": {
+        "policy_id": "payments-v1",
+        "forbid_writes": true,
+        "deny_effects": [
+          "irreversible"
+        ],
+        "deny_tools": [
+          "charge"
+        ],
+        "allow_tools": [
+          "weather",
+          "lookup"
+        ],
+        "max_calls": 10,
+        "max_fan_out": 5,
+        "max_stages": 3,
+        "require_approval_for_effects": [
+          "reversible"
+        ]
+      }
+    },
+    {
+      "id": "unicode-non-ascii",
+      "input": "{\"policy_id\":\"café-政策\",\"deny_tools\":[\"发送\"]}",
+      "policy_digest": "sha256:5a56d7458df8b1483e83ee3841f534fe1267ea633a75fe11900fb1c0c1d67cb6",
+      "normalized": {
+        "policy_id": "café-政策",
+        "deny_tools": [
+          "发送"
+        ]
+      }
+    },
+    {
+      "id": "unicode-escape-cafe",
+      "input": "{\"policy_id\":\"caf\\u00e9\"}",
+      "policy_digest": "sha256:a2c148c6893da8dcbe483b654877ee6d1cf2e678c74c4bcdff12fd0a0fc57a07",
+      "normalized": {
+        "policy_id": "café"
+      }
+    },
+    {
+      "id": "all-known-effects",
+      "input": "{\"deny_effects\":[\"pure\",\"read\",\"reversible\",\"irreversible\"]}",
+      "policy_digest": "sha256:57e272c4149a161675973f7430d02d7b808e4d7e798ae9ec5102da00af530ece"
+    },
+    {
+      "id": "empty-allow-tools",
+      "input": "{\"allow_tools\":[]}",
+      "policy_digest": "sha256:c200e9060e002d8f04a6057acb6fe1386bc7e39c81a1cce732647482bc1bed7a",
+      "normalized": {
+        "allow_tools": []
+      }
+    },
+    {
+      "id": "max-calls-zero",
+      "input": "{\"max_calls\":0}",
+      "policy_digest": "sha256:d3f11df131fe3e1cae7323a358513ec5bceb89cc12bc58900313e2c916bc57d8",
+      "normalized": {
+        "max_calls": 0
+      }
+    },
+    {
+      "id": "null-optional-fields",
+      "input": "{\"forbid_writes\":null,\"deny_tools\":null}",
+      "policy_digest": "sha256:a690d6e272748c205c6acd94b47b85e5d452554f2cfcc413e83a762bf3795b05"
+    },
+    {
+      "id": "trailing-newline",
+      "input": "{}\n",
+      "policy_digest": "sha256:ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"
+    },
+    {
+      "id": "trailing-spaces",
+      "input": "{}  ",
+      "policy_digest": "sha256:587f60e13e4aff02d46559ce42f8114d8516ece6a018690dcedd1340f39117a4"
+    },
+    {
+      "id": "escaped-control-in-policy-id",
+      "input": "{\"policy_id\":\"a\\u0001b\"}",
+      "policy_digest": "sha256:15b0f7e2cba8b96d9c69a88d10518a4c31767aefc8c4f3964c3f2574a8d1fff6",
+      "note": "Escaped control characters inside JSON strings are allowed; unescaped controls are invalid JSON."
+    },
+    {
+      "id": "u64-max-max-calls",
+      "input": "{\"max_calls\":18446744073709551615}",
+      "policy_digest": "sha256:782f9f18510ef85b7f3d31b4110636e324cdc4c91fb6aadb4ad312d94176fe20",
+      "normalized": {
+        "max_calls": 18446744073709551615
+      }
+    },
+    {
+      "id": "tool-entry-u001c",
+      "input": "{\"deny_tools\":[\"\\u001c\"]}",
+      "policy_digest": "sha256:a80ff28aea27de8675957d565dd8a17665c4ac617465b295943afa568786f593"
+    },
+    {
+      "id": "tool-entry-ufeff",
+      "input": "{\"deny_tools\":[\"\\ufeff\"]}",
+      "policy_digest": "sha256:adb59c6d395daf27ea9473873843f7bbc6aecc453aeb9a6b59d9f67866f309c1"
+    },
+    {
+      "id": "policy-id-ufeff",
+      "input": "{\"policy_id\":\"\\ufeff\"}",
+      "policy_digest": "sha256:4ab34699336dba8be582b1a558adb4765de053ae58f192b4b5c667e590b33430"
+    }
+  ],
+  "invalid": [
+    {
+      "id": "utf8-bom",
+      "error_substrings": [
+        "BOM"
+      ],
+      "input_hex": "efbbbf7b22666f726269645f777269746573223a747275657d"
+    },
+    {
+      "id": "invalid-utf8",
+      "error_substrings": [
+        "UTF-8"
+      ],
+      "input_hex": "7b2261223aff7d"
+    },
+    {
+      "id": "unknown-top-level-field",
+      "error_substrings": [
+        "unknown field"
+      ],
+      "input": "{ \"SUPER_SECRET_CANARY_999\": true }",
+      "must_not_echo": [
+        "SUPER_SECRET_CANARY_999"
+      ]
+    },
+    {
+      "id": "unknown-nested-object-field",
+      "error_substrings": [
+        "unknown field"
+      ],
+      "input": "{\"forbid_writes\":true,\"nested\":{\"x\":1}}"
+    },
+    {
+      "id": "invalid-deny-effect",
+      "error_substrings": [
+        "invalid effect"
+      ],
+      "input": "{ \"deny_effects\": [\"SUPER_SECRET_CANARY_999\"] }",
+      "must_not_echo": [
+        "SUPER_SECRET_CANARY_999"
+      ]
+    },
+    {
+      "id": "invalid-require-approval-effect",
+      "error_substrings": [
+        "invalid effect"
+      ],
+      "input": "{\"require_approval_for_effects\":[\"ireversible\"]}",
+      "must_not_echo": [
+        "ireversible"
+      ]
+    },
+    {
+      "id": "empty-policy-id",
+      "error_substrings": [
+        "invalid policy_id"
+      ],
+      "input": "{\"policy_id\":\"\"}"
+    },
+    {
+      "id": "whitespace-policy-id",
+      "error_substrings": [
+        "invalid policy_id"
+      ],
+      "input": "{\"policy_id\":\"   \"}"
+    },
+    {
+      "id": "empty-tool-entry",
+      "error_substrings": [
+        "empty tool"
+      ],
+      "input": "{\"deny_tools\":[\"  \"]}"
+    },
+    {
+      "id": "empty-string-tool",
+      "error_substrings": [
+        "empty tool"
+      ],
+      "input": "{\"deny_tools\":[\"\"]}"
+    },
+    {
+      "id": "duplicate-tool-entry",
+      "error_substrings": [
+        "duplicate tool"
+      ],
+      "input": "{ \"deny_tools\": [\"SUPER_SECRET_CANARY_999\", \"SUPER_SECRET_CANARY_999\"] }",
+      "must_not_echo": [
+        "SUPER_SECRET_CANARY_999"
+      ]
+    },
+    {
+      "id": "duplicate-allow-tool",
+      "error_substrings": [
+        "duplicate tool"
+      ],
+      "input": "{\"allow_tools\":[\"weather\",\"weather\"]}"
+    },
+    {
+      "id": "duplicate-effect-entry",
+      "error_substrings": [
+        "duplicate effect"
+      ],
+      "input": "{\"deny_effects\":[\"read\",\"read\"]}"
+    },
+    {
+      "id": "non-object-root",
+      "error_substrings": [
+        "invalid policy JSON"
+      ],
+      "input": "[]"
+    },
+    {
+      "id": "trailing-garbage",
+      "error_substrings": [
+        "invalid policy JSON"
+      ],
+      "input": "{}{}"
+    },
+    {
+      "id": "trailing-non-ws",
+      "error_substrings": [
+        "invalid policy JSON"
+      ],
+      "input": "{}x"
+    },
+    {
+      "id": "nan-max-calls",
+      "error_substrings": [
+        "invalid policy JSON"
+      ],
+      "input": "{\"max_calls\":NaN}"
+    },
+    {
+      "id": "infinity-max-calls",
+      "error_substrings": [
+        "invalid policy JSON"
+      ],
+      "input": "{\"max_calls\":Infinity}"
+    },
+    {
+      "id": "wrong-type-deny-tools",
+      "error_substrings": [
+        "invalid policy JSON"
+      ],
+      "input": "{\"deny_tools\":true}"
+    },
+    {
+      "id": "float-max-calls",
+      "error_substrings": [
+        "invalid policy JSON"
+      ],
+      "input": "{\"max_calls\":1.5}"
+    },
+    {
+      "id": "negative-max-calls",
+      "error_substrings": [
+        "invalid policy JSON"
+      ],
+      "input": "{\"max_calls\":-1}"
+    },
+    {
+      "id": "string-max-calls",
+      "error_substrings": [
+        "invalid policy JSON"
+      ],
+      "input": "{\"max_calls\":\"10\"}"
+    },
+    {
+      "id": "duplicate-json-key",
+      "error_substrings": [
+        "invalid policy JSON"
+      ],
+      "input": "{\"forbid_writes\":true,\"forbid_writes\":false}",
+      "note": "serde_json struct decode rejects duplicate fields; SDKs must match."
+    },
+    {
+      "id": "unescaped-control-char",
+      "error_substrings": [
+        "invalid policy JSON"
+      ],
+      "input_hex": "7b22706f6c6963795f6964223a22610162227d"
+    },
+    {
+      "id": "escaped-lone-surrogate-tool",
+      "input": "{\"deny_tools\":[\"\\ud800\"]}",
+      "error_substrings": [
+        "invalid policy JSON"
+      ]
+    },
+    {
+      "id": "escaped-lone-surrogate-policy-id",
+      "input": "{\"policy_id\":\"\\udc00\"}",
+      "error_substrings": [
+        "invalid policy JSON"
+      ]
+    },
+    {
+      "id": "u64-overflow-max-calls",
+      "input": "{\"max_calls\":18446744073709551616}",
+      "error_substrings": [
+        "invalid policy JSON"
+      ]
+    },
+    {
+      "id": "u64-neg-zero",
+      "input": "{\"max_calls\":-0}",
+      "error_substrings": [
+        "invalid policy JSON"
+      ]
+    },
+    {
+      "id": "u64-float-1-0",
+      "input": "{\"max_calls\":1.0}",
+      "error_substrings": [
+        "invalid policy JSON"
+      ]
+    },
+    {
+      "id": "u64-float-0-0",
+      "input": "{\"max_calls\":0.0}",
+      "error_substrings": [
+        "invalid policy JSON"
+      ]
+    },
+    {
+      "id": "u64-exp-1e2",
+      "input": "{\"max_calls\":1e2}",
+      "error_substrings": [
+        "invalid policy JSON"
+      ]
+    },
+    {
+      "id": "u64-exp-1E-plus-2",
+      "input": "{\"max_calls\":1E+2}",
+      "error_substrings": [
+        "invalid policy JSON"
+      ]
+    },
+    {
+      "id": "tool-entry-u0085-whitespace",
+      "input": "{\"deny_tools\":[\"\\u0085\"]}",
+      "error_substrings": [
+        "empty tool"
+      ]
+    },
+    {
+      "id": "policy-id-u0085-whitespace",
+      "input": "{\"policy_id\":\"\\u0085\"}",
+      "error_substrings": [
+        "invalid policy_id"
+      ]
+    }
+  ],
+  "exact_bytes_pairs": [
+    {
+      "id": "whitespace-sensitive",
+      "left": "forbid-writes-compact",
+      "right": "forbid-writes-whitespace",
+      "same_digest": false,
+      "note": "Semantically equivalent JSON; digests differ because hashing is exact UTF-8 bytes."
+    },
+    {
+      "id": "key-order-sensitive",
+      "left": "key-order-forbid-then-deny",
+      "right": "key-order-deny-then-forbid",
+      "same_digest": false,
+      "note": "Same fields/values, different key order → different policy_digest."
+    }
+  ]
+}

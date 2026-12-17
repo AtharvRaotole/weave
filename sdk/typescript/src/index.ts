@@ -43,6 +43,16 @@ export {
 } from "./policy.js";
 
 export {
+  MAX_POLICY_BYTES,
+  PolicyParseError,
+  parsePolicyBytes,
+  parsePolicyString,
+  loadPolicyFile,
+  policyDigest,
+  type PolicyReport,
+} from "./policy_digest.js";
+
+export {
   ApprovalReceiptError,
   parseApprovalReceipt,
   approvalReceiptSigningPayload,

@@ -546,4 +546,102 @@ mod tests {
         assert!(parse_expected_digest(&format!("sha256:{}", "A".repeat(64))).is_err());
         assert!(parse_expected_digest("sha256:dead").is_err());
     }
+
+    fn decode_hex(hex: &str) -> Vec<u8> {
+        assert!(hex.len().is_multiple_of(2), "odd hex length");
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    fn fixture_bytes(case: &serde_json::Value) -> Vec<u8> {
+        if let Some(hex) = case.get("input_hex").and_then(|v| v.as_str()) {
+            decode_hex(hex)
+        } else {
+            case.get("input")
+                .and_then(|v| v.as_str())
+                .expect("input or input_hex")
+                .as_bytes()
+                .to_vec()
+        }
+    }
+
+    /// Shared golden vectors consumed by Rust / Python / TypeScript SDKs.
+    #[test]
+    fn policy_digest_shared_golden_vectors() {
+        let raw = include_str!("../../../tests/fixtures/policy_digest_vectors.json");
+        let doc: serde_json::Value =
+            serde_json::from_str(raw).expect("policy_digest_vectors.json");
+        let valid = doc["valid"].as_array().expect("valid array");
+        let invalid = doc["invalid"].as_array().expect("invalid array");
+        assert!(!valid.is_empty(), "valid vectors must be non-empty");
+        assert!(!invalid.is_empty(), "invalid vectors must be non-empty");
+
+        for case in valid {
+            let id = case["id"].as_str().unwrap_or("?");
+            let bytes = fixture_bytes(case);
+            let path = temp_path(&format!("{id}.json"));
+            fs::write(&path, &bytes).unwrap();
+            let loaded = load_and_validate_policy(&path).unwrap_or_else(|err| {
+                panic!("valid case {id} failed validation: {err}");
+            });
+            let expected = case["policy_digest"].as_str().expect("policy_digest");
+            assert_eq!(
+                loaded.policy_digest, expected,
+                "policy_digest mismatch for {id}"
+            );
+            assert_eq!(
+                loaded.policy_digest,
+                sha256_hex_prefixed(String::from_utf8(bytes).unwrap().as_bytes()),
+                "digest must be sha256 of exact UTF-8 bytes for {id}"
+            );
+            let _ = fs::remove_file(&path);
+        }
+
+        for case in invalid {
+            let id = case["id"].as_str().unwrap_or("?");
+            let bytes = fixture_bytes(case);
+            let path = temp_path(&format!("bad-{id}.json"));
+            fs::write(&path, &bytes).unwrap();
+            let err = load_and_validate_policy(&path).expect_err(&format!(
+                "invalid case {id} should fail closed"
+            ));
+            if let Some(subs) = case.get("error_substrings").and_then(|v| v.as_array()) {
+                for sub in subs {
+                    let s = sub.as_str().unwrap_or("");
+                    assert!(
+                        err.contains(s),
+                        "case {id}: expected {s:?} in {err:?}"
+                    );
+                }
+            }
+            if let Some(forbidden) = case.get("must_not_echo").and_then(|v| v.as_array()) {
+                for marker in forbidden {
+                    let m = marker.as_str().unwrap_or("");
+                    assert!(
+                        !err.contains(m),
+                        "case {id}: zero-echo violated, found {m:?} in {err:?}"
+                    );
+                }
+            }
+            let _ = fs::remove_file(&path);
+        }
+
+        // Exact-bytes pairs: formatting / key-order changes must change the digest.
+        if let Some(pairs) = doc.get("exact_bytes_pairs").and_then(|v| v.as_array()) {
+            let by_id: std::collections::BTreeMap<&str, &serde_json::Value> = valid
+                .iter()
+                .filter_map(|v| v.get("id").and_then(|i| i.as_str()).map(|id| (id, v)))
+                .collect();
+            for pair in pairs {
+                let left = pair["left"].as_str().expect("left");
+                let right = pair["right"].as_str().expect("right");
+                let same = pair["same_digest"].as_bool().expect("same_digest");
+                let a = by_id[left]["policy_digest"].as_str().unwrap();
+                let b = by_id[right]["policy_digest"].as_str().unwrap();
+                assert_eq!(a == b, same, "exact_bytes_pairs {} vs {}", left, right);
+            }
+        }
+    }
 }

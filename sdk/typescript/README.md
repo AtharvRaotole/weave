@@ -175,6 +175,27 @@ Rust/Python (`Z` or `±HH:MM`, optional `.d+` fractional seconds; rejects
 whitespace, Unicode digits, and malformed offsets). Errors never echo
 `signature` or the secret.
 
+### Strict `policy.json` + `policy_digest`
+
+Validate a fail-closed gate `policy.json` (same `deny_unknown_fields` schema as
+`weave policy check`) and compute its content `policy_digest`
+(`sha256:` + SHA-256 of the **exact UTF-8 bytes** — not canonicalized JSON).
+Parity with Rust and Python; errors never echo document bytes or field values.
+
+```ts
+import {
+  loadPolicyFile,
+  parsePolicyString,
+  policyDigest,
+} from "@weave-lang/sdk";
+
+const report = parsePolicyString(`{"forbid_writes":true,"deny_tools":["charge"]}`);
+console.log(report.policy_digest); // sha256:…
+console.log(policyDigest(`{"forbid_writes":true}`));
+
+const fromDisk = loadPolicyFile("/etc/weave/policy.json"); // regular file, max 1 MiB
+```
+
 ### Audit-chain verification
 
 Verify a `weave-mcp --audit-chain` JSONL log (or an in-memory line sequence)

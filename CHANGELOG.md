@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+- Python / TypeScript SDK parity for strict `policy.json` validation and
+  content `policy_digest` (exact UTF-8 byte SHA-256, same as
+  `weave policy digest` / weave-mcp `policy_reload`):
+  - Shared golden fixture [`tests/fixtures/policy_digest_vectors.json`](tests/fixtures/policy_digest_vectors.json)
+    locked by a Rust `weave-cli` test plus Python/TS suites (valid digests,
+    exact-bytes sensitivity pairs, BOM / unknown fields / duplicate keys /
+    empty tools / invalid effects / zero-echo canaries).
+  - Python `weave.governance`: `parse_policy_bytes` / `parse_policy_str` /
+    `load_policy_file` / `policy_digest` / `PolicyReport` / `MAX_POLICY_BYTES`
+    (stdlib only; Unix `O_NONBLOCK`+`fstat` regular-file reader; rejects UTF-8
+    BOM, duplicate JSON keys, `NaN`/`Infinity`, oversize, deep nesting DoS).
+  - TypeScript `@weave-lang/sdk`: matching `parsePolicyBytes` /
+    `parsePolicyString` / `loadPolicyFile` / `policyDigest` / `PolicyReport`
+    (`node:crypto` / `node:fs` only).
+
 - Opt-in per-client-IP concurrent connection cap for `weave-mcp --http`
   (no new crate deps):
   - `--max-connections-per-ip N` (`1..=128`, same ceiling as the global

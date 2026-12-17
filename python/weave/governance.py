@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sqlite3
 import stat
 import threading
@@ -27,6 +28,7 @@ from weave.errors import ToolError, describe_exception
 
 __all__ = [
     "AUDIT_CHAIN_GENESIS_HASH",
+    "MAX_POLICY_BYTES",
     "ApprovalReceipt",
     "AuditChainResult",
     "CedarPolicy",
@@ -35,6 +37,7 @@ __all__ = [
     "OpaPolicy",
     "Policy",
     "PolicyDecision",
+    "PolicyReport",
     "PolicyRule",
     "RulePolicy",
     "SqliteWriteLedger",
@@ -46,7 +49,11 @@ __all__ = [
     "evaluate_policy",
     "idempotency_key",
     "issue_receipt",
+    "load_policy_file",
+    "parse_policy_bytes",
+    "parse_policy_str",
     "plan_hash",
+    "policy_digest",
     "verify_audit_chain_lines",
     "verify_audit_log",
     "verify_receipt",
@@ -1536,7 +1543,549 @@ class LedgerGuard:
         return guarded
 
 
-# ---- audit-chain verification (parity with Rust weave::governance) ----------
+# ---- static policy.json / policy_digest (parity with weave policy check) ----
+
+
+MAX_POLICY_BYTES = 1_048_576
+_U64_MAX = (1 << 64) - 1
+_U64_TOKEN_RE = re.compile(r"^(0|[1-9][0-9]*)$")
+_U64_FIELDS = frozenset({"max_calls", "max_fan_out", "max_stages"})
+_POLICY_KNOWN_FIELDS = frozenset(
+    {
+        "policy_id",
+        "forbid_writes",
+        "deny_effects",
+        "deny_tools",
+        "allow_tools",
+        "max_calls",
+        "max_fan_out",
+        "max_stages",
+        "require_approval_for_effects",
+    }
+)
+_POLICY_KNOWN_EFFECTS = frozenset({"pure", "read", "reversible", "irreversible"})
+# Unicode White_Space — parity with Rust ``char::is_whitespace``.
+_RUST_WHITESPACE = frozenset(
+    {
+        0x0009,
+        0x000A,
+        0x000B,
+        0x000C,
+        0x000D,
+        0x0020,
+        0x0085,
+        0x00A0,
+        0x1680,
+        *range(0x2000, 0x200B),
+        0x2028,
+        0x2029,
+        0x202F,
+        0x205F,
+        0x3000,
+    }
+)
+
+
+@dataclass(frozen=True)
+class PolicyReport:
+    """Validated fail-closed ``policy.json`` plus content ``policy_digest``.
+
+    ``policy_digest`` is ``sha256:`` + SHA-256 of the exact UTF-8 document bytes
+    (same algorithm as ``weave policy digest`` / weave-mcp ``policy_reload``).
+    """
+
+    policy_digest: str
+    policy_id: str | None = None
+    forbid_writes: bool | None = None
+    deny_effects: tuple[str, ...] | None = None
+    deny_tools: tuple[str, ...] | None = None
+    allow_tools: tuple[str, ...] | None = None
+    max_calls: int | None = None
+    max_fan_out: int | None = None
+    max_stages: int | None = None
+    require_approval_for_effects: tuple[str, ...] | None = None
+
+
+def _policy_fail(message: str) -> None:
+    raise ValueError(message)
+
+
+def _contains_lone_surrogate(text: str) -> bool:
+    for ch in text:
+        code = ord(ch)
+        if 0xD800 <= code <= 0xDFFF:
+            return True
+    return False
+
+
+def _assert_no_lone_surrogates_in_value(value: Any) -> None:
+    """Reject lone UTF-16 surrogates in decoded JSON strings (Rust UTF-8 parity)."""
+    if type(value) is str:
+        if _contains_lone_surrogate(value):
+            _policy_fail("invalid policy JSON")
+        return
+    if type(value) is list:
+        for item in value:
+            _assert_no_lone_surrogates_in_value(item)
+        return
+    if type(value) is dict:
+        for key, item in value.items():
+            if type(key) is str and _contains_lone_surrogate(key):
+                _policy_fail("invalid policy JSON")
+            _assert_no_lone_surrogates_in_value(item)
+
+
+def _is_rust_whitespace(ch: str) -> bool:
+    return ord(ch) in _RUST_WHITESPACE
+
+
+def _is_blank_like_rust(text: str) -> bool:
+    """True when ``text`` is empty or only Rust ``char::is_whitespace`` code points."""
+    return all(_is_rust_whitespace(ch) for ch in text)
+
+
+def _reject_policy_constant(_name: str) -> None:
+    _policy_fail("invalid policy JSON")
+
+
+def _policy_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            _policy_fail("invalid policy JSON")
+        out[key] = value
+    return out
+
+
+def _decode_policy_utf8(data: bytes) -> str:
+    if len(data) > MAX_POLICY_BYTES:
+        _policy_fail("policy file exceeds 1 MiB limit")
+    if data.startswith(b"\xef\xbb\xbf"):
+        _policy_fail("policy file must not begin with a UTF-8 BOM")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        _policy_fail("policy file is not valid UTF-8")
+    if _contains_lone_surrogate(text):
+        _policy_fail("invalid policy JSON")
+    return text
+
+
+def _skip_json_ws(text: str, i: int) -> int:
+    n = len(text)
+    while i < n and text[i] in " \t\n\r":
+        i += 1
+    return i
+
+
+def _read_json_string(text: str, i: int) -> int | None:
+    if i >= len(text) or text[i] != '"':
+        return None
+    j = i + 1
+    n = len(text)
+    while j < n:
+        ch = text[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == '"':
+            return j + 1
+        if ord(ch) < 0x20:
+            return None
+        j += 1
+    return None
+
+
+def _skip_json_value(text: str, i: int, depth: int = 0) -> int | None:
+    if depth > 128:
+        return None
+    i = _skip_json_ws(text, i)
+    if i >= len(text):
+        return None
+    ch = text[i]
+    if ch == '"':
+        return _read_json_string(text, i)
+    if ch == "{":
+        i += 1
+        i = _skip_json_ws(text, i)
+        if i < len(text) and text[i] == "}":
+            return i + 1
+        while True:
+            end = _read_json_string(text, i)
+            if end is None:
+                return None
+            i = _skip_json_ws(text, end)
+            if i >= len(text) or text[i] != ":":
+                return None
+            i = _skip_json_ws(text, i + 1)
+            end = _skip_json_value(text, i, depth + 1)
+            if end is None:
+                return None
+            i = _skip_json_ws(text, end)
+            if i >= len(text):
+                return None
+            if text[i] == "}":
+                return i + 1
+            if text[i] != ",":
+                return None
+            i = _skip_json_ws(text, i + 1)
+    if ch == "[":
+        i += 1
+        i = _skip_json_ws(text, i)
+        if i < len(text) and text[i] == "]":
+            return i + 1
+        while True:
+            end = _skip_json_value(text, i, depth + 1)
+            if end is None:
+                return None
+            i = _skip_json_ws(text, end)
+            if i >= len(text):
+                return None
+            if text[i] == "]":
+                return i + 1
+            if text[i] != ",":
+                return None
+            i = _skip_json_ws(text, i + 1)
+    if text.startswith("true", i):
+        return i + 4
+    if text.startswith("false", i):
+        return i + 5
+    if text.startswith("null", i):
+        return i + 4
+    if ch == "-" or ch.isdigit():
+        j = i + 1
+        n = len(text)
+        while j < n and text[j] in "0123456789.+-eE":
+            j += 1
+        return j if j > i else None
+    return None
+
+
+def _validate_u64_raw_token(token: str) -> int:
+    """Accept only ``^(0|[1-9][0-9]*)$`` with value ``<= u64::MAX`` (serde_json parity)."""
+    if not _U64_TOKEN_RE.fullmatch(token):
+        _policy_fail("invalid policy JSON")
+    value = int(token)
+    if value > _U64_MAX:
+        _policy_fail("invalid policy JSON")
+    return value
+
+
+def _assert_u64_field_tokens(text: str) -> dict[str, int | None]:
+    """Scan top-level object for u64 fields; validate raw number tokens."""
+    found: dict[str, int | None] = {}
+    i = _skip_json_ws(text, 0)
+    if i >= len(text) or text[i] != "{":
+        return found
+    i += 1
+    i = _skip_json_ws(text, i)
+    if i < len(text) and text[i] == "}":
+        return found
+    while True:
+        key_end = _read_json_string(text, i)
+        if key_end is None:
+            _policy_fail("invalid policy JSON")
+        try:
+            key = json.loads(text[i:key_end])
+        except Exception:
+            _policy_fail("invalid policy JSON")
+        i = _skip_json_ws(text, key_end)
+        if i >= len(text) or text[i] != ":":
+            _policy_fail("invalid policy JSON")
+        value_start = _skip_json_ws(text, i + 1)
+        value_end = _skip_json_value(text, value_start)
+        if value_end is None:
+            _policy_fail("invalid policy JSON")
+        if type(key) is str and key in _U64_FIELDS:
+            raw = text[value_start:value_end]
+            if raw == "null":
+                found[key] = None
+            else:
+                found[key] = _validate_u64_raw_token(raw)
+        i = _skip_json_ws(text, value_end)
+        if i >= len(text):
+            _policy_fail("invalid policy JSON")
+        if text[i] == "}":
+            return found
+        if text[i] != ",":
+            _policy_fail("invalid policy JSON")
+        i = _skip_json_ws(text, i + 1)
+
+
+def _parse_optional_bool(value: Any) -> bool | None:
+    if value is None:
+        return None
+    if type(value) is bool:
+        return value
+    _policy_fail("invalid policy JSON")
+    raise AssertionError("unreachable")
+
+
+def _parse_optional_string_list(value: Any) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    if type(value) is not list:
+        _policy_fail("invalid policy JSON")
+    out: list[str] = []
+    for item in value:
+        if type(item) is not str:
+            _policy_fail("invalid policy JSON")
+        out.append(item)
+    return tuple(out)
+
+
+def _validate_effect_list(effects: tuple[str, ...] | None) -> None:
+    if effects is None:
+        return
+    for effect in effects:
+        if effect not in _POLICY_KNOWN_EFFECTS:
+            _policy_fail("policy contains an invalid effect value")
+
+
+def _validate_tool_name_list(tools: tuple[str, ...] | None) -> None:
+    if tools is None:
+        return
+    seen: set[str] = set()
+    for name in tools:
+        if _is_blank_like_rust(name):
+            _policy_fail("policy contains an empty tool entry")
+        if name in seen:
+            _policy_fail("policy contains a duplicate tool entry")
+        seen.add(name)
+
+
+def _validate_no_duplicate_effects(effects: tuple[str, ...] | None) -> None:
+    if effects is None:
+        return
+    seen: set[str] = set()
+    for effect in effects:
+        if effect in seen:
+            _policy_fail("policy contains a duplicate effect entry")
+        seen.add(effect)
+
+
+def _validate_policy_mapping(value: Any) -> dict[str, Any]:
+    if type(value) is not dict:
+        _policy_fail("invalid policy JSON")
+    for key in value:
+        if type(key) is not str or key not in _POLICY_KNOWN_FIELDS:
+            _policy_fail("policy contains an unknown field")
+    return value
+
+
+def _build_policy_report(
+    text: str, raw: Mapping[str, Any], u64_fields: Mapping[str, int | None]
+) -> PolicyReport:
+    policy_id = raw.get("policy_id") if "policy_id" in raw else None
+    if "policy_id" in raw:
+        if policy_id is not None and type(policy_id) is not str:
+            _policy_fail("invalid policy JSON")
+        if type(policy_id) is str and _is_blank_like_rust(policy_id):
+            _policy_fail("policy contains an invalid policy_id")
+
+    forbid_writes = (
+        _parse_optional_bool(raw["forbid_writes"]) if "forbid_writes" in raw else None
+    )
+    deny_effects = (
+        _parse_optional_string_list(raw["deny_effects"]) if "deny_effects" in raw else None
+    )
+    deny_tools = (
+        _parse_optional_string_list(raw["deny_tools"]) if "deny_tools" in raw else None
+    )
+    allow_tools = (
+        _parse_optional_string_list(raw["allow_tools"]) if "allow_tools" in raw else None
+    )
+    # Prefer raw-token-validated u64 values (rejects -0 / 1.0 / 1e2 / overflow).
+    max_calls = u64_fields["max_calls"] if "max_calls" in u64_fields else None
+    max_fan_out = u64_fields["max_fan_out"] if "max_fan_out" in u64_fields else None
+    max_stages = u64_fields["max_stages"] if "max_stages" in u64_fields else None
+    require_approval_for_effects = (
+        _parse_optional_string_list(raw["require_approval_for_effects"])
+        if "require_approval_for_effects" in raw
+        else None
+    )
+
+    _validate_effect_list(deny_effects)
+    _validate_effect_list(require_approval_for_effects)
+    _validate_tool_name_list(deny_tools)
+    _validate_tool_name_list(allow_tools)
+    _validate_no_duplicate_effects(deny_effects)
+    _validate_no_duplicate_effects(require_approval_for_effects)
+
+    digest = f"sha256:{_sha256_hex(text.encode('utf-8'))}"
+    return PolicyReport(
+        policy_digest=digest,
+        policy_id=policy_id if type(policy_id) is str else None,
+        forbid_writes=forbid_writes,
+        deny_effects=deny_effects,
+        deny_tools=deny_tools,
+        allow_tools=allow_tools,
+        max_calls=max_calls,
+        max_fan_out=max_fan_out,
+        max_stages=max_stages,
+        require_approval_for_effects=require_approval_for_effects,
+    )
+
+
+_POLICY_STRUCTURAL_ERRORS = frozenset(
+    {
+        "invalid policy JSON",
+        "policy contains an unknown field",
+        "policy contains an invalid effect value",
+        "policy contains an invalid policy_id",
+        "policy contains an empty tool entry",
+        "policy contains a duplicate tool entry",
+        "policy contains a duplicate effect entry",
+        "policy file exceeds 1 MiB limit",
+        "policy file must not begin with a UTF-8 BOM",
+        "policy file is not valid UTF-8",
+        "policy path is a directory",
+        "policy path is not a regular file",
+        "policy file is unreadable",
+    }
+)
+
+
+def parse_policy_str(text: str) -> PolicyReport:
+    """Parse and strictly validate a ``policy.json`` document string.
+
+    Fail-closed with zero-echo ``ValueError`` messages (never interpolates
+    field names, values, tool names, or raw document bytes). Digest is SHA-256
+    of the exact UTF-8 encoding of ``text``.
+    """
+    if type(text) is not str:
+        _policy_fail("invalid policy JSON")
+    if text.startswith("\ufeff"):
+        _policy_fail("policy file must not begin with a UTF-8 BOM")
+    if _contains_lone_surrogate(text):
+        _policy_fail("invalid policy JSON")
+    encoded = text.encode("utf-8")
+    if len(encoded) > MAX_POLICY_BYTES:
+        _policy_fail("policy file exceeds 1 MiB limit")
+    try:
+        value = json.loads(
+            text,
+            parse_constant=_reject_policy_constant,
+            object_pairs_hook=_policy_object_pairs,
+        )
+    except RecursionError:
+        _policy_fail("invalid policy JSON")
+    except ValueError as err:
+        # Preserve our own structural messages; map json errors to a fixed string.
+        if str(err) in _POLICY_STRUCTURAL_ERRORS:
+            raise
+        _policy_fail("invalid policy JSON")
+    except Exception:
+        _policy_fail("invalid policy JSON")
+    raw = _validate_policy_mapping(value)
+    _assert_no_lone_surrogates_in_value(raw)
+    u64_fields = _assert_u64_field_tokens(text)
+    return _build_policy_report(text, raw, u64_fields)
+
+
+def parse_policy_bytes(data: bytes) -> PolicyReport:
+    """Parse and strictly validate ``policy.json`` bytes (BOM / UTF-8 / 1 MiB)."""
+    if type(data) is not bytes:
+        _policy_fail("invalid policy JSON")
+    text = _decode_policy_utf8(data)
+    return parse_policy_str(text)
+
+
+def policy_digest(data: bytes | str) -> str:
+    """Validate strictly, then return the canonical ``sha256:…`` content digest."""
+    if type(data) is bytes:
+        return parse_policy_bytes(data).policy_digest
+    if type(data) is str:
+        return parse_policy_str(data).policy_digest
+    _policy_fail("invalid policy JSON")
+    raise AssertionError("unreachable")
+
+
+def _open_regular_policy_file(path: str | os.PathLike[str]) -> int:
+    """Open ``path`` as a regular file only (Unix: ``O_NONBLOCK`` + ``fstat``)."""
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NONBLOCK"):
+        flags |= os.O_NONBLOCK
+    try:
+        fd = os.open(os.fspath(path), flags)
+    except OSError:
+        _policy_fail("policy file is unreadable")
+        raise AssertionError("unreachable")
+    try:
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISDIR(mode):
+            os.close(fd)
+            fd = -1
+            _policy_fail("policy path is a directory")
+        if not stat.S_ISREG(mode):
+            os.close(fd)
+            fd = -1
+            _policy_fail("policy path is not a regular file")
+        if hasattr(os, "set_blocking"):
+            try:
+                os.set_blocking(fd, True)
+            except OSError:
+                pass
+        return fd
+    except ValueError:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+    except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        _policy_fail("policy file is unreadable")
+        raise AssertionError("unreachable")
+
+
+def _read_policy_fd_bounded(fd: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        piece = os.read(fd, 64 * 1024)
+        if not piece:
+            break
+        total += len(piece)
+        if total > MAX_POLICY_BYTES:
+            _policy_fail("policy file exceeds 1 MiB limit")
+        chunks.append(piece)
+    return b"".join(chunks)
+
+
+def load_policy_file(path: str | os.PathLike[str] | Path) -> PolicyReport:
+    """Load and strictly validate a ``policy.json`` file.
+
+    Unix: ``O_RDONLY|O_NONBLOCK`` + ``fstat`` so FIFOs/devices/directories fail
+    closed without hanging. Windows: best-effort regular-file check. Enforces
+    the 1 MiB cap and the same zero-echo validation as :func:`parse_policy_bytes`.
+    """
+    fd = _open_regular_policy_file(path)
+    try:
+        try:
+            size = os.fstat(fd).st_size
+            if size > MAX_POLICY_BYTES:
+                _policy_fail("policy file exceeds 1 MiB limit")
+        except OSError:
+            pass
+        try:
+            data = _read_policy_fd_bounded(fd)
+        except ValueError:
+            raise
+        except OSError:
+            _policy_fail("policy file is unreadable")
+            raise AssertionError("unreachable")
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return parse_policy_bytes(data)
 
 
 def is_audit_chain_hash(value: object) -> bool:

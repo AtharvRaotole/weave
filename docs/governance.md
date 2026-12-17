@@ -227,8 +227,25 @@ Governance follows the same redaction rules as host tools and `approve=`:
 - Planted-secret coverage lives in `tests/python/test_governance.py` alongside
   `tests/python/test_privacy.py`.
 
+## Static `policy.json` / `policy_digest`
+
+For MCP / CLI gate files (`deny_unknown_fields`), Python and TypeScript expose
+the same strict validator and content digest as `weave policy check|digest`:
+
+```python
+from weave import load_policy_file, parse_policy_str, policy_digest
+
+report = parse_policy_str('{"forbid_writes": true, "deny_tools": ["charge"]}')
+assert report.policy_digest == policy_digest('{"forbid_writes": true, "deny_tools": ["charge"]}')
+report = load_policy_file("policy.json")  # regular file only, max 1 MiB
+```
+
+`policy_digest` is `sha256:` + SHA-256 of the **exact UTF-8 bytes** (whitespace
+and key order change the digest). Shared vectors:
+[`tests/fixtures/policy_digest_vectors.json`](../tests/fixtures/policy_digest_vectors.json).
+
 ## Testing
 
 ```bash
-pytest tests/python/test_governance.py tests/python/test_plan.py tests/python/test_privacy.py
+pytest tests/python/test_governance.py tests/python/test_policy_digest.py tests/python/test_plan.py tests/python/test_privacy.py
 ```
