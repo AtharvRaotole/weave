@@ -26,6 +26,7 @@ Weave's privacy boundary is **host internals vs. tool results**.
 | Failed startup example samples in the tool listing | `ToolError (sample failed; content omitted)` | `"debug": true` | `privacy.rs` |
 | `weave_run` / `weave_replay` bindings and trace | omitted; only `stdout` and `status` | `"debug": true` argument | `tests/audit/test_mcp.py` |
 | Replay mismatch diagnostics | argument values omitted | none | `tests/audit/test_cancellation.py` |
+| OpenTelemetry span attributes | plan/policy/ledger metadata only; exception **type** on error; no raw args/returns/`receipt_secret` | `record_args=True` for arity/kwarg **names** only | `tests/python/test_otel.py` |
 
 ## Remaining trust assumptions (not redacted)
 

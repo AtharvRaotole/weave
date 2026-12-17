@@ -20,6 +20,7 @@ from weave.governance import (
     plan_hash,
     verify_receipt,
 )
+from weave.otel import NoOpSpan, NoOpTracer, RunTracing, resolve_tracer
 from weave.workers import WorkerLimits
 
 try:
@@ -36,11 +37,14 @@ __all__ = [
     "Engine",
     "IndeterminateWriteError",
     "MemoryWriteLedger",
+    "NoOpSpan",
+    "NoOpTracer",
     "OpaPolicy",
     "PolicyDecision",
     "PolicyRule",
     "RulePolicy",
     "Run",
+    "RunTracing",
     "Session",
     "Speculation",
     "SqliteWriteLedger",
@@ -54,5 +58,6 @@ __all__ = [
     "idempotency_key",
     "issue_receipt",
     "plan_hash",
+    "resolve_tracer",
     "verify_receipt",
 ]

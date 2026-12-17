@@ -32,6 +32,9 @@ Repository = "https://github.com/AtharvRaotole/weave"
 Documentation = "https://github.com/AtharvRaotole/weave/tree/main/docs"
 Changelog = "https://github.com/AtharvRaotole/weave/blob/main/CHANGELOG.md"
 
+[project.optional-dependencies]
+otel = ["opentelemetry-api>=1.20"]
+
 [project.scripts]
 weave = "weave.cli:main"
 

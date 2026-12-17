@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- Optional OpenTelemetry tracing for `WeaveTool` (`otel=True` or `tracer=...`):
+  `weave.run` / `weave.govern` / `weave.tool` spans with plan, policy, approval,
+  receipt and ledger attributes. Zero mandatory dependency (`opentelemetry-api`
+  via the `otel` extra); privacy-first by default (no raw args, returns, secrets
+  or host exception messages). See [observability](docs/observability.md).
+- Pre-execution governance (PR #99): plan-level `policy=` (Rule / OPA / Cedar),
+  HMAC `receipt_secret=` approval receipts, and crash-safe `write_ledger=`
+  (`MemoryWriteLedger` / `SqliteWriteLedger`) with `run_id=` retry scope and
+  identity checks. See [governance](docs/governance.md).
 - Harden sandbox budgets: `*` / `replace` / `join` refuse work above
   `max_value_size` before allocating; empty strings count toward value size;
   parallel `for` loops use the same 64-iteration window as pipelined loops
@@ -16,7 +25,9 @@
   `serde` / `pin-project-lite`; pin GitHub Actions by commit SHA; add
   Dependabot for cargo, pip, npm (`tests/compat`), and Actions; set
   top-level `permissions: contents: read` on CI.
-- Docs: align CPython 3.14 install notes; refresh `SECURITY.md` and `ROADMAP.md`.
+- Docs: align CPython 3.14 install notes; refresh `SECURITY.md` and `ROADMAP.md`;
+  README comparison adds Cloudflare Code Mode and λ-Tool; link governance and
+  observability docs.
 
 - Add an [Anthropic Messages adapter](docs/getting-started.md#anthropic-messages).
   `WeaveTool.handle_anthropic()` checks direct calls and reports errors independently
