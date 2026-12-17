@@ -264,11 +264,16 @@ pub fn sub(a: &Value, b: &Value) -> Result<Value, String> {
     }
 }
 
-pub fn mul(a: &Value, b: &Value) -> Result<Value, String> {
+/// Multiply numbers, or repeat a string/list. Refuses string/list repetition
+/// that would exceed `max_size` before allocating.
+pub fn mul(a: &Value, b: &Value, max_size: usize) -> Result<Value, String> {
+    let max_size = max_size.min(crate::limits::HARD_MAX_VALUE_SIZE);
     match (a, b) {
-        (Value::Str(s), Value::Int(n)) | (Value::Int(n), Value::Str(s)) => Ok(Value::Str(repeat_str(s, *n)?)),
+        (Value::Str(s), Value::Int(n)) | (Value::Int(n), Value::Str(s)) => {
+            Ok(Value::Str(repeat_str(s, *n, max_size)?))
+        }
         (Value::List(xs), Value::Int(n)) | (Value::Int(n), Value::List(xs)) => {
-            Ok(Value::List(repeat_list(xs, *n)?))
+            Ok(Value::List(repeat_list(xs, *n, max_size)?))
         }
         _ => {
             let (a, b) = (as_number(a)?, as_number(b)?);
@@ -282,33 +287,33 @@ pub fn mul(a: &Value, b: &Value) -> Result<Value, String> {
     }
 }
 
-/// Refuse a repetition whose result would pass the hard size cap, before
-/// allocating it.
-fn repeat_len(unit: usize, n: i64) -> Result<usize, String> {
+/// Refuse a repetition whose result would pass `max_size`, before allocating it.
+fn repeat_len(unit: usize, n: i64, max_size: usize) -> Result<usize, String> {
     let total = (unit as u128).saturating_mul(n.max(0) as u128);
-    if total > crate::limits::HARD_MAX_VALUE_SIZE as u128 {
+    if total > max_size as u128 {
         return Err(format!(
-            "repetition would build a value of {total} items; the limit is {}",
-            crate::limits::HARD_MAX_VALUE_SIZE
+            "repetition would build a value of {total} items; the limit is {max_size}"
         ));
     }
     Ok(total as usize)
 }
 
-fn repeat_str(s: &str, n: i64) -> Result<String, String> {
-    repeat_len(s.len(), n)?;
+fn repeat_str(s: &str, n: i64, max_size: usize) -> Result<String, String> {
+    // Match [`crate::limits::check_value`]: empty strings still count as 1.
+    let unit = s.len().max(1);
+    repeat_len(unit, n, max_size)?;
     if n <= 0 {
         return Ok(String::new());
     }
     Ok(s.repeat(n as usize))
 }
 
-fn repeat_list(xs: &[Value], n: i64) -> Result<Vec<Value>, String> {
-    let cap = crate::limits::HARD_MAX_VALUE_SIZE;
-    let unit = xs
-        .iter()
-        .fold(xs.len(), |acc, x| acc.saturating_add(crate::limits::size_capped(x, cap)).min(cap + 1));
-    repeat_len(unit, n)?;
+fn repeat_list(xs: &[Value], n: i64, max_size: usize) -> Result<Vec<Value>, String> {
+    let unit = xs.iter().fold(xs.len(), |acc, x| {
+        acc.saturating_add(crate::limits::size_capped(x, max_size))
+            .min(max_size.saturating_add(1))
+    });
+    repeat_len(unit, n, max_size)?;
     let total = xs.len().saturating_mul(n.max(0) as usize);
     if n <= 0 {
         return Ok(Vec::new());

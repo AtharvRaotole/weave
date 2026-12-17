@@ -101,10 +101,23 @@ def test_declined_plan_calls_no_tool(verdict, reason):
 
 def test_approval_that_raises_fails_closed():
     def broken(plan):
-        raise RuntimeError("ui offline")
+        raise RuntimeError("ui offline with secret=TOKEN")
 
     out = weave.WeaveTool([get_ticket, send_email], approve=broken).run('send_email("a", "b")\n')
-    assert CALLS == [] and "ui offline" in out and out.startswith("[not approved]")
+    assert CALLS == []
+    assert out.startswith("[not approved]")
+    assert "approval check failed" in out and "RuntimeError" in out
+    assert "ui offline" not in out and "TOKEN" not in out
+
+
+def test_approval_toolerror_message_is_model_visible():
+    from weave.errors import ToolError
+
+    def broken(plan):
+        raise ToolError("need a human for refunds")
+
+    out = weave.WeaveTool([send_email], approve=broken).run('send_email("a", "b")\n')
+    assert CALLS == [] and "need a human for refunds" in out
 
 
 def test_truthy_but_not_true_does_not_approve():

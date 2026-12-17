@@ -342,11 +342,26 @@ fn tool_schema() -> Json {
             "arity": {"type": "integer"},
             "behavior": {"type": "string", "enum": ["echo", "const"]},
             "result": {"type": "object", "description": "Tagged Weave value used when behavior is const"},
-            "delay_ms": {"type": "integer"},
+            "delay_ms": {"type": "integer", "minimum": 0, "maximum": 60_000, "description": "Optional sleep before the scripted tool returns; capped at 60000 ms"},
             "inputSchema": {"type": "object", "description": "JSON Schema for the arguments; calls are checked against it before the script runs"}
         },
         "required": ["name"]
     })
+}
+
+/// Scripted-tool sleeps are for demos and tests. Cap them so a model-supplied
+/// `delay_ms` cannot hold the write admission lock for an unbounded time.
+const MAX_SCRIPTED_DELAY_MS: u64 = 60_000;
+
+/// Turn a direct `tools/call` `arguments` object into Weave kwargs for schema checks.
+fn plain_json_object_kwargs(args: &Json) -> Result<BTreeMap<String, Value>, String> {
+    let Json::Object(map) = args else {
+        return Err("tools/call arguments must be a JSON object".into());
+    };
+    Ok(map
+        .iter()
+        .map(|(k, v)| (k.clone(), upstream::from_plain_json(v)))
+        .collect())
 }
 
 fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) -> Result<Json, (i32, String)> {
@@ -367,8 +382,22 @@ fn tools_call(params: &Json, config: &ServerConfig, control: &RequestControl) ->
                 .iter()
                 .find_map(|u| u.tools.iter().find(|t| t.name == other).map(|t| (u, t)))
             {
-                Some((upstream, tool)) => return upstream.request_interruptible("tools/call", json!({"name": tool.upstream_name, "arguments": args}), || control.is_cancelled())
-                    .map_err(|err| (-32603, err)),
+                Some((upstream, tool)) => {
+                    // Same inputSchema checks scripts get, when check_args is on.
+                    if let Some(params) = &tool.arg_check {
+                        let kwargs = plain_json_object_kwargs(&args).map_err(|err| (-32602, err))?;
+                        params
+                            .validate_call(&tool.name, &[], &kwargs)
+                            .map_err(|err| (-32602, err))?;
+                    }
+                    return upstream
+                        .request_interruptible(
+                            "tools/call",
+                            json!({"name": tool.upstream_name, "arguments": args}),
+                            || control.is_cancelled(),
+                        )
+                        .map_err(|err| (-32603, err));
+                }
                 None => return Err((-32602, format!("unknown tool `{other}`"))),
             },
         },
@@ -591,7 +620,11 @@ fn parse_scripted(tool: &Json) -> Result<ScriptedTool, String> {
         arity: tool.get("arity").and_then(|v| v.as_u64()).map(|n| n as usize),
         behavior,
         result,
-        delay_ms: tool.get("delay_ms").and_then(|v| v.as_u64()).unwrap_or(0),
+        delay_ms: tool
+            .get("delay_ms")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            .min(MAX_SCRIPTED_DELAY_MS),
         reads,
         writes,
         params,
@@ -701,6 +734,18 @@ mod tests {
             let replay: Json = serde_json::from_str(&weave_replay(&args, &config).unwrap()).unwrap();
             assert_eq!(replay, json!({"stdout": expected, "status": "ok"}));
         }
+    }
+
+    #[test]
+    fn scripted_delay_ms_is_capped() {
+        let tool = parse_scripted(&json!({
+            "name": "slow",
+            "behavior": "const",
+            "result": {"t": "int", "v": 1},
+            "delay_ms": u64::MAX
+        }))
+        .unwrap();
+        assert_eq!(tool.delay_ms, MAX_SCRIPTED_DELAY_MS);
     }
 
     #[test]

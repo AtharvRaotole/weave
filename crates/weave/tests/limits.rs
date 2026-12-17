@@ -36,13 +36,41 @@ fn huge_repetition_is_refused_before_allocating() {
 }
 
 #[test]
+fn configured_value_size_refuses_repetition_before_allocating() {
+    // Between max_value_size and HARD_MAX, `*` / replace / join must fail
+    // before building the large value (not allocate-then-check).
+    let mut engine = Engine::new();
+    engine.set_limits(Limits::default().with_max_value_size(1_000));
+    let msg = err(&engine, "x = \"a\" * 2000\n");
+    assert!(msg.contains("repetition would build"), "{msg}");
+    assert!(msg.contains("1000"), "{msg}");
+    let msg = err(&engine, "s = \"ab\" * 400\nt = s.replace(\"\", \"xy\")\n");
+    assert!(msg.contains("replace() would build"), "{msg}");
+    let msg = err(&engine, "x = [\"\"] * 2000\n");
+    assert!(msg.contains("repetition would build"), "{msg}");
+}
+
+#[test]
+fn empty_string_list_counts_toward_value_size() {
+    let mut engine = Engine::new();
+    engine.set_limits(Limits::default().with_max_value_size(100));
+    // Each empty string charges 1; list length also charges, so 100 empties
+    // already exceed a 100-unit budget once both are counted.
+    let msg = err(&engine, "x = [\"\"] * 100\n");
+    assert!(
+        msg.contains("repetition would build") || msg.contains("larger than"),
+        "{msg}"
+    );
+}
+
+#[test]
 fn value_size_limit_stops_doubling() {
     let mut engine = Engine::new();
     engine.set_limits(Limits::default().with_max_value_size(1_000_000));
     let msg = err(&engine, "s = \"ab\"\nfor i in range(40):\n    s = s + s\n");
     assert!(msg.contains("larger than the 1000000 limit"), "{msg}");
     let msg = err(&engine, "s = \"ab\" * 1000\nt = s.replace(\"\", s)\n");
-    assert!(msg.contains("larger than"), "{msg}");
+    assert!(msg.contains("larger than") || msg.contains("replace() would build"), "{msg}");
 }
 
 #[test]

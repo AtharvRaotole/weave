@@ -1489,51 +1489,68 @@ async fn run_parallel_for(
     branch_path: Vec<usize>,
     arc: &Arc<Mutex<Launch>>,
 ) -> Result<Arc<HashMap<String, Value>>, WeaveError> {
-    let planned = {
-        let mut g = arc.lock().expect("launch lock");
-        charge(&g, items.len(), line, col)?;
-        let saved = BarrierSnap::capture(&g);
-        g.last_mutation = branch_mut;
-        g.last_observable = branch_obs;
-        g.print_barrier = branch_print;
-            g.prior = branch_prior;
+    // Cap in-flight iterations like pipelined loops so a large read-only
+    // `for` cannot schedule every ValFut at once under the step budget.
+    charge(
+        &arc.lock().expect("launch lock"),
+        items.len(),
+        line,
+        col,
+    )?;
+    // Inside an iteration, a written name starts unbound. The analysis
+    // guarantees a parallel body never reads it before assigning it, so
+    // this only matters for names an iteration may not assign at all
+    // (e.g. under an `if`): they stay unbound and the merge below takes
+    // the value from the last iteration that did assign them, as Python
+    // does, instead of the pre-loop value.
+    let mut base = snap.clone();
+    for name in written {
+        if base.contains_key(name) {
+            base.insert(name.clone(), fail(WeaveError::one(Diagnostic::unbound(line, col, name))));
+        }
+    }
+    let mut merged: HashMap<String, Value> = HashMap::new();
+    for (window, chunk) in items.chunks(PIPELINE_WINDOW).enumerate() {
+        let planned = {
+            let mut g = arc.lock().expect("launch lock");
+            let saved = BarrierSnap::capture(&g);
+            g.last_mutation = branch_mut.clone();
+            g.last_observable = branch_obs.clone();
+            g.print_barrier = branch_print.clone();
+            g.prior = branch_prior.clone();
             g.path = branch_path.clone();
-        let mut planned = Vec::new();
-        // Inside an iteration, a written name starts unbound. The analysis
-        // guarantees a parallel body never reads it before assigning it, so
-        // this only matters for names an iteration may not assign at all
-        // (e.g. under an `if`): they stay unbound and the merge below takes
-        // the value from the last iteration that did assign them, as Python
-        // does, instead of the pre-loop value.
-        let mut base = snap.clone();
-        for name in written {
-            if base.contains_key(name) {
-                base.insert(name.clone(), fail(WeaveError::one(Diagnostic::unbound(line, col, name))));
+            let mut planned = Vec::new();
+            for (offset, item) in chunk.iter().enumerate() {
+                let iteration = window * PIPELINE_WINDOW + offset;
+                g.path = branch_path.clone();
+                g.path.extend([line, col, iteration]);
+                let mut child = base.clone();
+                bind_ready(target, item.clone(), &mut child);
+                let roots = launch_block(&mut g, arc, body, &mut child, false);
+                let assigned = capture_assigned(written, &child);
+                planned.push((roots, assigned));
+            }
+            saved.install(&mut g);
+            planned
+        };
+        spawn_pending(arc);
+        let mut all_roots = Vec::new();
+        for (roots, _) in &planned {
+            all_roots.extend(roots.iter().cloned());
+        }
+        await_roots(all_roots).await?;
+        // Within a window, later iterations win (rev + first insert kept).
+        // Across windows, later windows must override earlier ones — so fold
+        // this window separately, then insert into the overall merge.
+        let mut window_merged: HashMap<String, Value> = HashMap::new();
+        for (_roots, assigned) in planned.into_iter().rev() {
+            let map = collect_assigned(assigned).await?;
+            for (k, v) in map.iter() {
+                window_merged.entry(k.clone()).or_insert_with(|| v.clone());
             }
         }
-        for (iteration, item) in items.iter().enumerate() {
-            g.path = branch_path.clone();
-            g.path.extend([line, col, iteration]);
-            let mut child = base.clone();
-            bind_ready(target, item.clone(), &mut child);
-            let roots = launch_block(&mut g, arc, body, &mut child, false);
-            let assigned = capture_assigned(written, &child);
-            planned.push((roots, assigned));
-        }
-        saved.install(&mut g);
-        planned
-    };
-    spawn_pending(arc);
-    let mut all_roots = Vec::new();
-    for (roots, _) in &planned {
-        all_roots.extend(roots.iter().cloned());
-    }
-    await_roots(all_roots).await?;
-    let mut merged: HashMap<String, Value> = HashMap::new();
-    for (_roots, assigned) in planned.into_iter().rev() {
-        let map = collect_assigned(assigned).await?;
-        for (k, v) in map.iter() {
-            merged.entry(k.clone()).or_insert_with(|| v.clone());
+        for (k, v) in window_merged {
+            merged.insert(k, v);
         }
     }
     fill_from_snapshot(written, &snap, &mut merged).await?;
@@ -1812,7 +1829,7 @@ fn schedule_aug(
                 // for the previous value of an accumulator.
                 let (left, right) = futures::future::join(old, rhs).await;
                 let (left, right) = (left?, right?);
-                let value = apply_bin(op, &left, &right).map_err(|msg| WeaveError::runtime(line, col, msg))?;
+                let value = apply_bin(op, &left, &right, max).map_err(|msg| WeaveError::runtime(line, col, msg))?;
                 checked(line, col, max, value)
             });
             env.insert(name.clone(), updated.clone());
@@ -1835,7 +1852,7 @@ fn schedule_aug(
                 let (container, index) = (container?, index?);
                 let current = value::get_item(&container, &index).map_err(|msg| WeaveError::runtime(line, col, msg))?;
                 let right = right?;
-                let new_value = apply_bin(op, &current, &right).map_err(|msg| WeaveError::runtime(line, col, msg))?;
+                let new_value = apply_bin(op, &current, &right, max).map_err(|msg| WeaveError::runtime(line, col, msg))?;
                 let value = value::set_item(&container, &index, new_value).map_err(|msg| WeaveError::runtime(line, col, msg))?;
                 checked(line, col, max, value)
             });
@@ -1933,7 +1950,7 @@ fn schedule_expr_inner(expr: &Expr, g: &mut Launch, arc: &Arc<Mutex<Launch>>, en
             let max = g.limits.max_value_size;
             share(async move {
                 let (l, r) = futures::future::join(left, right).await;
-                let value = apply_bin(op, &l?, &r?).map_err(|msg| WeaveError::runtime(line, col, msg))?;
+                let value = apply_bin(op, &l?, &r?, max).map_err(|msg| WeaveError::runtime(line, col, msg))?;
                 checked(line, col, max, value)
             })
         }
@@ -2186,7 +2203,7 @@ fn schedule_call(
                     let kwargs = join_kwargs(kw_futs).await?;
                     args = method_keywords(&attr, args, kwargs).map_err(|msg| WeaveError::runtime(line, col, msg))?;
                 }
-                let value = call_method(&recv, &attr, &args).map_err(|msg| WeaveError::runtime(line, col, msg))?;
+                let value = call_method(&recv, &attr, &args, max).map_err(|msg| WeaveError::runtime(line, col, msg))?;
                 checked(line, col, max, value)
             })
         }
@@ -2838,11 +2855,11 @@ fn apply_unary(op: UnaryOp, value: &Value) -> Result<Value, String> {
     }
 }
 
-fn apply_bin(op: BinOp, left: &Value, right: &Value) -> Result<Value, String> {
+fn apply_bin(op: BinOp, left: &Value, right: &Value, max_value_size: usize) -> Result<Value, String> {
     match op {
         BinOp::Add => value::add(left, right),
         BinOp::Sub => value::sub(left, right),
-        BinOp::Mul => value::mul(left, right),
+        BinOp::Mul => value::mul(left, right, max_value_size),
         BinOp::Div => value::true_div(left, right),
         BinOp::FloorDiv => value::floor_div(left, right),
         BinOp::Mod => value::modulo(left, right),
@@ -3411,7 +3428,7 @@ fn make_range(args: &[Value]) -> Result<Value, String> {
     Ok(Value::List(out))
 }
 
-fn call_method(recv: &Value, name: &str, args: &[Value]) -> Result<Value, String> {
+fn call_method(recv: &Value, name: &str, args: &[Value], max_value_size: usize) -> Result<Value, String> {
     match (recv, name) {
         (Value::Str(s), "lower") => no_args(name, args).map(|_| Value::Str(s.to_lowercase())),
         (Value::Str(s), "upper") => no_args(name, args).map(|_| Value::Str(s.to_uppercase())),
@@ -3535,8 +3552,9 @@ fn call_method(recv: &Value, name: &str, args: &[Value]) -> Result<Value, String
             let new = args[1].as_str().ok_or("replace() new must be str")?;
             let hits = if old.is_empty() { s.chars().count() + 1 } else { s.matches(old).count() };
             let projected = (s.len() as u128) + (hits as u128) * (new.len() as u128);
-            if projected > crate::limits::HARD_MAX_VALUE_SIZE as u128 {
-                return Err(format!("replace() would build a string of {projected} bytes"));
+            let limit = max_value_size.min(crate::limits::HARD_MAX_VALUE_SIZE) as u128;
+            if projected > limit {
+                return Err(format!("replace() would build a string of {projected} bytes; the limit is {limit}"));
             }
             Ok(Value::Str(s.replace(old, new)))
         }
@@ -3554,8 +3572,9 @@ fn call_method(recv: &Value, name: &str, args: &[Value]) -> Result<Value, String
                 projected += part.len() as u128;
                 parts.push(part);
             }
-            if projected > crate::limits::HARD_MAX_VALUE_SIZE as u128 {
-                return Err(format!("join() would build a string of {projected} bytes"));
+            let limit = max_value_size.min(crate::limits::HARD_MAX_VALUE_SIZE) as u128;
+            if projected > limit {
+                return Err(format!("join() would build a string of {projected} bytes; the limit is {limit}"));
             }
             Ok(Value::Str(parts.join(s)))
         }

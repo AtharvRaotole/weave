@@ -30,7 +30,8 @@ fn serve() -> Result<(), String> {
                 let method = message.get("method").and_then(|v| v.as_str()).unwrap_or("");
                 if method == "notifications/cancelled" && message.get("id").is_none() {
                     if let Some(id) = message.pointer("/params/requestId") {
-                        if let Some(control) = active.lock().unwrap().get(&id.to_string()) { control.cancel(); }
+                        let key = request_id_key(id);
+                        if let Some(control) = active.lock().unwrap().get(&key) { control.cancel(); }
                     }
                     continue;
                 }
@@ -40,7 +41,7 @@ fn serve() -> Result<(), String> {
                     }
                     continue;
                 }
-                let id = message["id"].to_string();
+                let id = request_id_key(&message["id"]);
                 let control = weave_mcp::RequestControl::default();
                 let rejected = {
                     let mut requests = active.lock().unwrap();
@@ -83,6 +84,17 @@ fn serve() -> Result<(), String> {
     })
 }
 
+/// Canonical active-map key for a JSON-RPC id / cancel `requestId`.
+/// JSON-RPC 2.0 treats string `"1"` and number `1` as distinct ids, so the
+/// key preserves that distinction while normalizing within each type.
+fn request_id_key(id: &serde_json::Value) -> String {
+    match id {
+        serde_json::Value::String(s) => format!("s:{s}"),
+        serde_json::Value::Number(n) => format!("n:{n}"),
+        other => format!("o:{other}"),
+    }
+}
+
 fn config_from_args() -> Result<weave_mcp::ServerConfig, String> {
     let mut args = std::env::args().skip(1);
     let mut path = None;
@@ -105,6 +117,23 @@ fn config_from_args() -> Result<weave_mcp::ServerConfig, String> {
     match path {
         Some(path) => weave_mcp::ServerConfig::load(std::path::Path::new(&path)),
         None => Ok(weave_mcp::ServerConfig::default()),
+    }
+}
+
+#[cfg(test)]
+mod request_id_tests {
+    use super::request_id_key;
+    use serde_json::json;
+
+    #[test]
+    fn string_and_number_ids_do_not_collide() {
+        assert_ne!(request_id_key(&json!("1")), request_id_key(&json!(1)));
+        assert_eq!(request_id_key(&json!("1")), request_id_key(&json!("1")));
+        assert_eq!(request_id_key(&json!(1)), request_id_key(&json!(1)));
+        assert_ne!(request_id_key(&json!("req")), request_id_key(&json!(0)));
+        // Same-type cancel must match the active request key.
+        let active = request_id_key(&json!("req-string"));
+        assert_eq!(active, request_id_key(&json!("req-string")));
     }
 }
 

@@ -26,11 +26,29 @@ pub fn read_message_limited(input: &mut impl BufRead, max_bytes: usize) -> Resul
     let mut header_bytes = 0usize;
     loop {
         let mut line = String::new();
-        let limit = if content_length.is_some() { MAX_HEADER_BYTES } else { max_bytes.max(MAX_HEADER_BYTES) };
-        let n = (&mut *input).take(limit as u64 + 1).read_line(&mut line).map_err(|err| err.to_string())?;
-        if n > limit { return Err("MCP frame/header byte budget exceeded".into()); }
+        // Always peek with the header budget first. A line-framed JSON body
+        // may be larger: only then extend the read up to max_bytes. This
+        // prevents a garbage header from allocating the full 8 MiB frame cap.
+        let n = (&mut *input)
+            .take(MAX_HEADER_BYTES as u64 + 1)
+            .read_line(&mut line)
+            .map_err(|err| err.to_string())?;
         if n == 0 {
             return Ok(None);
+        }
+        let looks_like_json = content_length.is_none() && line.trim_start().starts_with('{');
+        if n > MAX_HEADER_BYTES {
+            if !looks_like_json {
+                return Err("MCP header byte budget exceeded".into());
+            }
+            let rest_limit = max_bytes.saturating_sub(line.len());
+            let extra = (&mut *input)
+                .take(rest_limit as u64 + 1)
+                .read_line(&mut line)
+                .map_err(|err| err.to_string())?;
+            if extra > rest_limit || line.len() > max_bytes {
+                return Err("MCP frame byte budget exceeded".into());
+            }
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
@@ -44,8 +62,10 @@ pub fn read_message_limited(input: &mut impl BufRead, max_bytes: usize) -> Resul
             let message = serde_json::from_str(trimmed).map_err(|err| err.to_string())?;
             return Ok(Some((message, Framing::Lines)));
         }
-        header_bytes = header_bytes.saturating_add(n);
-        if header_bytes > MAX_HEADER_BYTES { return Err("MCP header byte budget exceeded".into()); }
+        header_bytes = header_bytes.saturating_add(line.len());
+        if header_bytes > MAX_HEADER_BYTES || trimmed.len() > MAX_HEADER_BYTES {
+            return Err("MCP header byte budget exceeded".into());
+        }
         let lower = trimmed.to_ascii_lowercase();
         if let Some(rest) = lower.strip_prefix("content-length:") {
             content_length = Some(
@@ -127,6 +147,10 @@ mod budget_tests {
         }
         let huge=format!("Content-Length: {}\r\n\r\n",usize::MAX);
         assert!(read_message(&mut Cursor::new(huge)).unwrap_err().contains("budget"));
+        // A garbage first header line must not allocate the full frame budget.
+        let junk = format!("X-Garbage: {}\r\n", "a".repeat(MAX_HEADER_BYTES + 64));
+        let err = read_message(&mut Cursor::new(junk)).unwrap_err();
+        assert!(err.contains("header"), "{err}");
         let mut out=Vec::new();
         assert!(write_message(&mut out,&serde_json::json!({"x":"a".repeat(MAX_FRAME_BYTES)}),Framing::Lines).is_err());
         assert!(out.is_empty(),"never emit partial oversized JSON");

@@ -7,10 +7,12 @@
 //!
 //! - **Steps.** Every executed statement and every loop iteration counts as
 //!   one step. A run that exceeds [`Limits::max_steps`] fails.
-//! - **Value size.** Strings count bytes, lists and dicts count elements
-//!   (recursively). Building a value larger than [`Limits::max_value_size`]
-//!   fails before the large allocation where the size is predictable
-//!   (`*` repetition, `replace`, `join`) and right after it otherwise.
+//! - **Value size.** Strings count UTF-8 bytes (empty strings count as 1 so a
+//!   list of empty strings cannot undercount heap), lists and dicts count
+//!   elements (recursively). Building a value larger than
+//!   [`Limits::max_value_size`] fails before the large allocation where the
+//!   size is predictable (`*` repetition, `replace`, `join`) and right after
+//!   it otherwise.
 //! - **Wall time.** A run is cancelled once [`Limits::max_wall_time`] passes.
 //! - **Nesting depth.** Source nesting (brackets, blocks, expression trees)
 //!   and value nesting are capped at [`MAX_DEPTH`], so neither the parser,
@@ -97,7 +99,9 @@ pub fn size_capped(value: &Value, cap: usize) -> usize {
     let mut stack = vec![value];
     while let Some(v) = stack.pop() {
         size = size.saturating_add(match v {
-            Value::Str(s) => s.len(),
+            // Empty strings still reserve a heap `String`; charge at least 1 so
+            // `[""] * n` cannot hide under a byte-only metric.
+            Value::Str(s) => s.len().max(1),
             Value::List(xs) => xs.len(),
             Value::Dict(items) => items.len(),
             _ => 1,
@@ -129,7 +133,7 @@ pub fn check_value(value: &Value, max_size: usize) -> Result<(), String> {
             return Err(format!("value is nested deeper than {MAX_DEPTH} levels"));
         }
         size = size.saturating_add(match v {
-            Value::Str(s) => s.len(),
+            Value::Str(s) => s.len().max(1),
             Value::List(xs) => xs.len(),
             Value::Dict(items) => items.len(),
             _ => 1,
