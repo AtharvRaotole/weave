@@ -5,8 +5,12 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Serialize HTTP-bound tests in this file so a draining library server cannot
+/// race a freshly spawned `weave-mcp --http` child under high CI parallelism.
+static HTTP_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 use serde_json::{json, Value as Json};
 use weave::{parse_policy, plan_hash, ApprovalReceipt, Effect, Engine, ToolSpec, Value};
@@ -324,15 +328,15 @@ fn audit_chain_startup_fails_closed_on_tampered_log() {
 
 #[test]
 fn audit_chain_http_concurrent_sequential_seq() {
+    let _guard = HTTP_TEST_LOCK.lock().unwrap();
     let dir = tmp_dir("http-conc");
     let audit_path = dir.join("audit.jsonl");
-    let mut config = ServerConfig::default()
+    let config = ServerConfig::default()
         .with_policy(parse_policy(r#"{ "require_approval_for_effects": ["irreversible"] }"#).unwrap())
         .with_approval_secret(HMAC_SECRET.as_bytes().to_vec())
         .with_audit_log(Arc::new(
             AuditLog::open_with_chain(&audit_path, true).unwrap(),
         ));
-    let _ = &mut config;
 
     let server = weave_mcp::http::serve(
         config,
@@ -548,6 +552,7 @@ fn audit_chain_binary_help_mentions_flag() {
 #[cfg(unix)]
 #[test]
 fn audit_chain_http_binary_restart_verifies() {
+    let _guard = HTTP_TEST_LOCK.lock().unwrap();
     let dir = tmp_dir("http-restart");
     let audit_path = dir.join("audit.jsonl");
     let policy_path = dir.join("policy.json");
@@ -583,6 +588,8 @@ fn audit_chain_http_binary_restart_verifies() {
                 "127.0.0.1:0",
                 "--bearer-token",
                 BEARER_TOKEN,
+                "--shutdown-grace-secs",
+                "2",
             ])
             .env("WEAVE_APPROVAL_SECRET", HMAC_SECRET)
             .stdin(Stdio::null())
@@ -621,6 +628,36 @@ fn audit_chain_http_binary_restart_verifies() {
                 }
             }
         };
+        // Wait until readiness succeeds so we never race the accept loop /
+        // signal-handler install window (avoids spurious 503 draining).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("timed out waiting for /readyz on {addr}");
+            }
+            if let Ok(mut stream) =
+                TcpStream::connect_timeout(&addr.parse().unwrap(), Duration::from_millis(50))
+            {
+                let req = format!(
+                    "GET /readyz HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {BEARER_TOKEN}\r\nConnection: close\r\n\r\n"
+                );
+                if stream.write_all(req.as_bytes()).is_ok() {
+                    let mut out = Vec::new();
+                    let _ = stream.read_to_end(&mut out);
+                    let text = String::from_utf8_lossy(&out);
+                    if text.contains("HTTP/1.1 200") {
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Keep stderr drain thread so a full pipe cannot stall the child.
+        std::thread::spawn(move || {
+            let mut sink = Vec::new();
+            let _ = stderr.read_to_end(&mut sink);
+        });
         (child, addr)
     };
 
@@ -668,9 +705,11 @@ fn audit_chain_http_binary_restart_verifies() {
             }),
         );
         assert!(allowed.contains("200"), "{allowed}");
+        // SIGKILL — skip drain path entirely so the next spawn never races a
+        // half-shutdown peer on a reused port.
         let _ = child.kill();
         let _ = child.wait();
-        std::thread::sleep(Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(50));
     }
 
     let head = verify_chain_file(&audit_path).expect("restart chain");
