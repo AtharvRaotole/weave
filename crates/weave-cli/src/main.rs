@@ -5,7 +5,6 @@
 
 mod diff;
 mod gate;
-mod plan_hash;
 mod sarif;
 mod source;
 mod tools;

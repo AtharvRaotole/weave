@@ -1036,6 +1036,7 @@ dependencies = [
  "ruff_text_size",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 
@@ -1045,7 +1046,6 @@ version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
- "sha2",
  "weave",
 ]
 

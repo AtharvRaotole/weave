@@ -199,7 +199,10 @@ fn initialize_tools_and_engine_over_http() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["weave_check", "weave_plan", "weave_run", "weave_replay"]);
+    assert_eq!(
+        names,
+        ["weave_check", "weave_plan", "weave_gate", "weave_run", "weave_replay"]
+    );
     let plan_tool = listed_body["result"]["tools"]
         .as_array()
         .unwrap()

@@ -513,7 +513,7 @@ Or configure the client by hand, with absolute paths:
 On Windows, use `weave-mcp.exe` and Windows paths. Use a unique prefix for each
 upstream and review its tools and directory permissions before connecting it.
 
-The proxy exposes `weave_check`, `weave_plan`, `weave_run`, and `weave_replay`, **plus upstream
+The proxy exposes `weave_check`, `weave_plan`, `weave_gate`, `weave_run`, and `weave_replay`, **plus upstream
 tools**. To give a model only the script interface, filter the tool list in your
 host. `weave_run` returns only stdout/status by default; `debug: true` returns
 bindings and a full trace, which may contain sensitive intermediate data.

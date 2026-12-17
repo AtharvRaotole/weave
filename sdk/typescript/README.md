@@ -32,7 +32,7 @@ const client = new WeaveClient({
 
 const tools = await client.listTools();
 console.log(tools.map((t) => t.name));
-// -> weave_check, weave_plan, weave_run, weave_replay, …
+// -> weave_check, weave_plan, weave_gate, weave_run, weave_replay, …
 
 const source = `for t in ["T-1", "T-2"]:
     close(t)

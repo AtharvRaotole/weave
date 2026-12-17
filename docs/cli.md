@@ -173,7 +173,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Pin to a full 40-character commit SHA (do not use a mutable tag):
-      - uses: AtharvRaotole/weave@04092ead157acf5f44fd3a94cbf3ca017c23b37b
+      - uses: AtharvRaotole/weave@7e47b5f3597c1ff9facd055eb27cf7503698f549
         id: weave
         with:
           files: scripts/*.weave
