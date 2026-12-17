@@ -14,7 +14,6 @@ mod source;
 mod tools;
 
 use std::env;
-use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -418,7 +417,19 @@ fn cmd_run(args: &[String]) -> Result<String, String> {
         .map_err(|err| err.to_string())?;
     if let Some(path) = &flags.trace_out {
         let json = result.trace.to_json().map_err(|err| err.to_string())?;
-        fs::write(path, json).map_err(|err| format!("{path}: {err}"))?;
+        // Traces can include tool args/outputs — owner-only + fail-closed I/O.
+        match fsutil::write_regular_file_0600(Path::new(path), json.as_bytes()) {
+            Ok(()) => {}
+            Err(fsutil::RegularFileError::Directory) => {
+                return Err("--trace-out path is a directory".into());
+            }
+            Err(fsutil::RegularFileError::NotRegular) => {
+                return Err("--trace-out path is not a regular file".into());
+            }
+            Err(fsutil::RegularFileError::Unreadable) => {
+                return Err(format!("--trace-out path is unwritable: {path}"));
+            }
+        }
     }
     Ok(result.stdout())
 }

@@ -3355,3 +3355,237 @@ fn policy_gate_tools_file_reject_fifo_fast() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn trace_out_and_sarif_out_reject_fifo_device_dir_fast() {
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    // Warm the binary so cold-cache exec does not dominate the fail-closed budget.
+    let _ = weave(&["--help"]);
+
+    let dir = temp_dir();
+    let script = dir.join("s.weave");
+    fs::write(&script, "temp = weather(\"Paris\")\nprint(temp)\n").unwrap();
+
+    let run_out = |flag: &str, target: &Path| {
+        let args: Vec<String> = if flag == "--trace-out" {
+            vec![
+                "run".into(),
+                script.to_str().unwrap().into(),
+                "--tool".into(),
+                "name=weather,effect=read,behavior=echo,arity=1".into(),
+                "--trace-out".into(),
+                target.to_str().unwrap().into(),
+            ]
+        } else {
+            vec![
+                "check".into(),
+                script.to_str().unwrap().into(),
+                "--tool".into(),
+                "name=weather,effect=read,arity=1".into(),
+                "--sarif-out".into(),
+                target.to_str().unwrap().into(),
+            ]
+        };
+        let started = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        let argv = args.clone();
+        std::thread::spawn(move || {
+            let output = Command::new(env!("CARGO_BIN_EXE_weave"))
+                .args(&argv)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .expect("run weave");
+            let _ = tx.send((
+                output.status.code().unwrap_or(1),
+                String::from_utf8_lossy(&output.stdout).to_string(),
+                String::from_utf8_lossy(&output.stderr).to_string(),
+            ));
+        });
+        // Hang detection: O_NONBLOCK open fails in microseconds; allow a short
+        // wall-clock budget for process spawn after the warm-up above.
+        let (code, _stdout, stderr) = rx
+            .recv_timeout(Duration::from_millis(100))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{flag} hung on {}: elapsed={:?}",
+                    target.display(),
+                    started.elapsed()
+                );
+            });
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "{flag} reject too slow for {}: {:?}",
+            target.display(),
+            started.elapsed()
+        );
+        assert_eq!(code, 1, "{flag} {stderr}");
+        assert!(
+            stderr.contains("regular file")
+                || stderr.contains("unwritable")
+                || stderr.contains("directory"),
+            "{flag} unexpected stderr: {stderr}"
+        );
+        assert!(!stderr.contains('\u{1b}'), "raw ESC on stderr: {stderr:?}");
+    };
+
+    // Named pipe with no reader — must fail closed in <100ms (O_NONBLOCK).
+    let fifo = dir.join("out.fifo");
+    mkfifo_cli(&fifo);
+    run_out("--trace-out", &fifo);
+    run_out("--sarif-out", &fifo);
+    let _ = fs::remove_file(&fifo);
+
+    // Symlink-to-FIFO.
+    let fifo2 = dir.join("target.fifo");
+    mkfifo_cli(&fifo2);
+    let link = dir.join("link-out");
+    symlink(&fifo2, &link).unwrap();
+    run_out("--trace-out", &link);
+    run_out("--sarif-out", &link);
+    let _ = fs::remove_file(&link);
+    let _ = fs::remove_file(&fifo2);
+
+    // Character devices.
+    run_out("--trace-out", Path::new("/dev/null"));
+    run_out("--sarif-out", Path::new("/dev/null"));
+    run_out("--trace-out", Path::new("/dev/zero"));
+    run_out("--sarif-out", Path::new("/dev/zero"));
+
+    // Directory as the output path itself.
+    let out_dir = dir.join("outdir");
+    fs::create_dir_all(&out_dir).unwrap();
+    run_out("--trace-out", &out_dir);
+    run_out("--sarif-out", &out_dir);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn trace_out_and_sarif_out_write_and_truncate() {
+    let dir = temp_dir();
+    let script = dir.join("s.weave");
+    fs::write(&script, "temp = weather(\"Paris\")\nprint(temp)\n").unwrap();
+
+    // --trace-out: new file, then overwrite a longer file (no stale trailing bytes).
+    let trace = dir.join("trace.json");
+    let (code, stdout, stderr) = weave(&[
+        "run",
+        script.to_str().unwrap(),
+        "--tool",
+        "name=weather,effect=read,behavior=echo,arity=1",
+        "--trace-out",
+        trace.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "Paris\n");
+    let first = fs::read(&trace).unwrap();
+    assert!(!first.is_empty());
+    assert!(serde_json::from_slice::<serde_json::Value>(&first).is_ok());
+
+    fs::write(&trace, vec![b'X'; 64_000]).unwrap();
+    assert_eq!(fs::metadata(&trace).unwrap().len(), 64_000);
+    let (code, _, stderr) = weave(&[
+        "run",
+        script.to_str().unwrap(),
+        "--tool",
+        "name=weather,effect=read,behavior=echo,arity=1",
+        "--trace-out",
+        trace.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let second = fs::read(&trace).unwrap();
+    assert!(second.len() < 64_000, "expected truncation, got {}", second.len());
+    assert!(!second.contains(&b'X'), "stale trailing bytes after truncate");
+    assert_eq!(second, first);
+
+    // --sarif-out: new nested path + truncate overwrite.
+    let sarif_path = dir.join("reports").join("out.sarif");
+    let (code, _, stderr) = weave(&[
+        "check",
+        script.to_str().unwrap(),
+        "--tool",
+        "name=weather,effect=read,arity=1",
+        "--sarif-out",
+        sarif_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let sarif_first = fs::read(&sarif_path).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&sarif_first).unwrap();
+    assert_sarif_structure(&doc);
+
+    fs::write(&sarif_path, vec![b'Y'; 32_000]).unwrap();
+    let (code, _, stderr) = weave(&[
+        "check",
+        script.to_str().unwrap(),
+        "--tool",
+        "name=weather,effect=read,arity=1",
+        "--sarif-out",
+        sarif_path.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let sarif_second = fs::read(&sarif_path).unwrap();
+    assert!(
+        sarif_second.len() < 32_000,
+        "expected truncation, got {}",
+        sarif_second.len()
+    );
+    assert!(!sarif_second.contains(&b'Y'), "stale trailing bytes after truncate");
+    assert_eq!(sarif_second, sarif_first);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn trace_out_and_sarif_out_escape_control_bytes_in_path() {
+    let dir = temp_dir();
+    let script = dir.join("s.weave");
+    fs::write(&script, "temp = weather(\"Paris\")\nprint(temp)\n").unwrap();
+
+    // Point --trace-out at a directory whose name contains ESC so the error
+    // path includes the hostile path bytes; stderr must escape them.
+    let evil_dir = dir.join("evil\u{1b}[31mRED");
+    fs::create_dir_all(&evil_dir).unwrap();
+
+    let (code, stdout, stderr) = weave(&[
+        "run",
+        script.to_str().unwrap(),
+        "--tool",
+        "name=weather,effect=read,behavior=echo,arity=1",
+        "--trace-out",
+        evil_dir.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        !stderr.contains('\u{1b}'),
+        "raw ESC on stderr: {stderr:?}"
+    );
+    assert!(!stdout.contains('\u{1b}'));
+    assert!(
+        stderr.contains("directory") || stderr.contains("\\u{1b}"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = weave(&[
+        "check",
+        script.to_str().unwrap(),
+        "--tool",
+        "name=weather,effect=read,arity=1",
+        "--sarif-out",
+        evil_dir.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        !stderr.contains('\u{1b}'),
+        "raw ESC on stderr: {stderr:?}"
+    );
+    assert!(!stdout.contains('\u{1b}'));
+
+    let _ = fs::remove_dir_all(&dir);
+}

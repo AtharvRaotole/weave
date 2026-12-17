@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+- `weave-cli` output-path I/O hardening for `--trace-out` / `--sarif-out` (no
+  new runtime deps):
+  - Shared `fsutil::write_regular_file` (+ existing `write_regular_file_0600`)
+    opens `O_WRONLY|O_CREAT|O_NONBLOCK` **without** `O_TRUNC`, `fstat`s the fd,
+    then `set_len(0)` + write so FIFOs / devices / dirs / symlink-to-FIFO fail
+    closed in <100ms instead of hanging `open(2)`.
+  - `--trace-out` uses owner-only `0600` (traces can carry tool args/outputs);
+    `--sarif-out` uses the regular-file writer; `receipt sign --out` keeps
+    `0600`. Error paths stay zero-echo / control-char-escaped on stderr.
+
 - `weave policy check|digest` + CLI FIFO/TOCTOU hardening for config reads (no
   new runtime deps):
   - `weave policy check <policy.json|--policy PATH>` validates
