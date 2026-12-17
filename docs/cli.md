@@ -120,8 +120,9 @@ Policy JSON (`deny_unknown_fields` — typos fail loudly):
 | --- | --- |
 | `forbid_writes` | Deny when `plan.may_write` |
 | `deny_effects` | Deny listed effects; every entry must be exactly `pure`/`read`/`reversible`/`irreversible` (typos / wrong case → exit 1) |
-| `deny_tools` | Deny listed tool names |
-| `allow_tools` | If present, every planned tool must be listed |
+| `require_approval_for_effects` | Require a verified HMAC `ApprovalReceipt` when the plan includes any listed effect (same strict effect names as `deny_effects`). Used by `weave-mcp`; CLI `gate` reports the requirement as a violation unless a receipt is supplied via the MCP path |
+| `deny_tools` | Deny listed tool names (use prefixed MCP names when gating upstream tools) |
+| `allow_tools` | If present, every planned tool must be listed (use prefixed MCP names when gating upstream tools) |
 | `max_calls` | Deny when `plan.max_calls` exceeds the limit; **fail closed** if `max_calls` is unbounded (`null`) |
 | `max_fan_out` | Deny when any `call.max_count` exceeds the limit; **fail closed** if any `max_count` is unbounded |
 | `max_stages` | Deny when `plan.stages` exceeds the limit; **fail closed** if stage depth is unbounded |

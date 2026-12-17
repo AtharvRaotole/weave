@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value as Json};
 
-use crate::{handle_with_control, request_id_key, RequestControl, ServerConfig};
+use crate::{
+    handle_with_meta, request_id_key, RequestControl, RequestMeta, ServerConfig, Transport,
+};
 
 /// Default HTTP body budget (1 MiB).
 pub const DEFAULT_MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -505,7 +507,7 @@ fn handle_mcp_post(stream: &mut TcpStream, state: &Arc<State>, request: &HttpReq
 
     let mut responses = Vec::new();
     for message in messages {
-        if let Some(response) = dispatch_message(state, &session, message) {
+        if let Some(response) = dispatch_message(state, &session, &session_id, message) {
             responses.push(response);
         }
     }
@@ -608,7 +610,20 @@ fn resolve_session(
     Ok(SessionLookup::Ready((session, String::new(), false)))
 }
 
-fn dispatch_message(state: &Arc<State>, session: &Session, message: Json) -> Option<Json> {
+fn dispatch_message(
+    state: &Arc<State>,
+    session: &Session,
+    session_id: &str,
+    message: Json,
+) -> Option<Json> {
+    let meta = RequestMeta {
+        transport: Transport::Http,
+        session_id: if session_id.is_empty() {
+            None
+        } else {
+            Some(session_id.to_string())
+        },
+    };
     let method = message.get("method").and_then(Json::as_str).unwrap_or("");
     if method == "notifications/cancelled" && message.get("id").is_none() {
         if let Some(id) = message.pointer("/params/requestId") {
@@ -620,11 +635,21 @@ fn dispatch_message(state: &Arc<State>, session: &Session, message: Json) -> Opt
         return None;
     }
     if message.get("id").is_none() {
-        let _ = handle_with_control(&message, &state.config, &RequestControl::default());
+        let _ = handle_with_meta(
+            &message,
+            &state.config,
+            &RequestControl::default(),
+            &meta,
+        );
         return None;
     }
     if method != "tools/call" {
-        return handle_with_control(&message, &state.config, &RequestControl::default());
+        return handle_with_meta(
+            &message,
+            &state.config,
+            &RequestControl::default(),
+            &meta,
+        );
     }
 
     let id = request_id_key(&message["id"]);
@@ -666,10 +691,10 @@ fn dispatch_message(state: &Arc<State>, session: &Session, message: Json) -> Opt
     let response = {
         if read {
             let _guard = state.gate.read().unwrap();
-            handle_with_control(&message, &state.config, &control)
+            handle_with_meta(&message, &state.config, &control, &meta)
         } else {
             let _guard = state.gate.write().unwrap();
-            handle_with_control(&message, &state.config, &control)
+            handle_with_meta(&message, &state.config, &control, &meta)
         }
     };
     session.active.lock().unwrap().remove(&id);

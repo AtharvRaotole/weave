@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- `weave-mcp` append-only JSONL `--audit-log PATH` (stdio + `--http`) and
+  cross-language HMAC-SHA256 approval receipts via `--approval-secret-env VAR`
+  + optional `approval_receipt` on `weave_run` / `weave_gate`. New policy field
+  `require_approval_for_effects` (strict effect names like `deny_effects`); a
+  verified receipt satisfies that requirement only and never overrides hard
+  denials. Receipts match Python `weave.governance.ApprovalReceipt` (optional
+  signed `expires_at`, constant-time compare, `deny_unknown_fields`). Startup
+  fails closed on unset/empty secret env, directory/unwritable audit path, or
+  misspelled effect lists. Audit lines never record secrets, signatures, bearer
+  tokens, scripts, or tool arguments. Docs: [mcp-http](docs/mcp-http.md).
+
 - `weave-mcp` server-side `--policy PATH` (stdio and `--http`): fail-closed at
   startup on missing/unreadable/malformed/unknown-key/invalid `deny_effects`
   policy files; `weave_run` **and** direct upstream/scripted `tools/call`

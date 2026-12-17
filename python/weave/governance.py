@@ -620,6 +620,7 @@ class ApprovalReceipt:
     policy_id: str | None = None
     allowed_writes: tuple[str, ...] = ()
     signature: str | None = None
+    expires_at: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -629,6 +630,7 @@ class ApprovalReceipt:
             "policy_id": self.policy_id,
             "allowed_writes": list(self.allowed_writes),
             "signature": self.signature,
+            "expires_at": self.expires_at,
         }
 
     def signing_payload(self) -> bytes:
@@ -639,6 +641,10 @@ class ApprovalReceipt:
             "policy_id": self.policy_id,
             "allowed_writes": list(self.allowed_writes),
         }
+        # Include expires_at in the HMAC body only when set so older receipts
+        # (without the field) stay interoperable with Rust weave-mcp.
+        if self.expires_at is not None:
+            body["expires_at"] = self.expires_at
         return canonical_json(body)
 
     def verify(self, expected_plan_hash: str, secret: bytes | str | None = None) -> bool:
@@ -652,6 +658,7 @@ def issue_receipt(
     policy_id: str | None = None,
     secret: bytes | str | None = None,
     approved_at: str | None = None,
+    expires_at: str | None = None,
 ) -> ApprovalReceipt:
     """Build a receipt for ``plan``. Signs with HMAC-SHA256 when ``secret`` is set."""
     digest = plan_hash(plan)
@@ -665,6 +672,7 @@ def issue_receipt(
         policy_id=policy_id,
         allowed_writes=writes,
         signature=None,
+        expires_at=expires_at,
     )
     key = _secret_bytes(secret)
     if key is not None:
@@ -676,26 +684,60 @@ def issue_receipt(
             policy_id=receipt.policy_id,
             allowed_writes=receipt.allowed_writes,
             signature=signature,
+            expires_at=receipt.expires_at,
         )
     return receipt
+
+
+def _parse_receipt_mapping(receipt: Mapping[str, Any]) -> ApprovalReceipt:
+    return ApprovalReceipt(
+        plan_hash=str(receipt["plan_hash"]),
+        approved_at=str(receipt["approved_at"]),
+        approver=receipt.get("approver"),
+        policy_id=receipt.get("policy_id"),
+        allowed_writes=tuple(receipt.get("allowed_writes") or ()),
+        signature=receipt.get("signature"),
+        expires_at=receipt.get("expires_at"),
+    )
+
+
+def _receipt_not_expired(expires_at: str | None, *, now: str | None = None) -> bool:
+    """True when ``expires_at`` is missing or strictly after ``now`` (UTC)."""
+    if expires_at is None:
+        return True
+    if type(expires_at) is not str or not expires_at.strip():
+        return False
+    try:
+        # Accept trailing Z (issued receipts) and +00:00.
+        stamp = expires_at.strip().replace("Z", "+00:00")
+        exp = datetime.fromisoformat(stamp)
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        current = (
+            datetime.fromisoformat((now or _utc_now_iso()).replace("Z", "+00:00"))
+            if now is not None
+            else datetime.now(timezone.utc)
+        )
+        if current.tzinfo is None:
+            current = current.replace(tzinfo=timezone.utc)
+        return exp > current
+    except ValueError:
+        return False
 
 
 def verify_receipt(
     receipt: ApprovalReceipt | Mapping[str, Any],
     expected_plan_hash: str,
     secret: bytes | str | None = None,
+    *,
+    now: str | None = None,
 ) -> bool:
     """True only when the receipt matches the live plan hash (and HMAC, if used)."""
     if isinstance(receipt, Mapping):
-        receipt = ApprovalReceipt(
-            plan_hash=str(receipt["plan_hash"]),
-            approved_at=str(receipt["approved_at"]),
-            approver=receipt.get("approver"),
-            policy_id=receipt.get("policy_id"),
-            allowed_writes=tuple(receipt.get("allowed_writes") or ()),
-            signature=receipt.get("signature"),
-        )
+        receipt = _parse_receipt_mapping(receipt)
     if not hmac.compare_digest(str(receipt.plan_hash), str(expected_plan_hash)):
+        return False
+    if not _receipt_not_expired(receipt.expires_at, now=now):
         return False
     key = _secret_bytes(secret)
     if key is None and receipt.signature is None:

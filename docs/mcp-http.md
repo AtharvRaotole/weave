@@ -14,6 +14,13 @@ cargo run -p weave-mcp -- --http 127.0.0.1:8080
 # Fail-closed server policy (stdio or HTTP). Missing/invalid policy exits non-zero.
 cargo run -p weave-mcp -- --policy policies/ci.json --http 127.0.0.1:8080
 
+# HMAC approval receipts + append-only JSONL audit log (stdio or HTTP)
+WEAVE_APPROVAL_SECRET=... cargo run -p weave-mcp -- \
+  --policy policies/ci.json \
+  --approval-secret-env WEAVE_APPROVAL_SECRET \
+  --audit-log /var/log/weave-mcp.jsonl \
+  --http 127.0.0.1:8080
+
 # Non-loopback requires a bearer token (fail-closed)
 WEAVE_MCP_TOKEN=secret cargo run -p weave-mcp -- \
   --http 0.0.0.0:8080 --bearer-token secret
@@ -74,10 +81,20 @@ holding the plan.v1 object. Clients can generate typed bindings from:
 ### `--policy` and `weave_gate`
 
 `--policy PATH` loads a fail-closed policy JSON at startup (same schema as
-`weave gate --policy`: `deny_unknown_fields`, strict `deny_effects`). Missing,
-unreadable, malformed, unknown-key, or invalid-effect policies make
-`weave-mcp` exit non-zero immediately — it never serves without the requested
-policy.
+`weave gate --policy`: `deny_unknown_fields`, strict `deny_effects` /
+`require_approval_for_effects`). Missing, unreadable, malformed, unknown-key,
+or invalid-effect policies make `weave-mcp` exit non-zero immediately — it
+never serves without the requested policy.
+
+Policy fields:
+
+| Field | Semantics |
+| --- | --- |
+| `forbid_writes` | Deny when `plan.may_write` |
+| `deny_effects` | Deny listed effects (`pure`/`read`/`reversible`/`irreversible`) |
+| `require_approval_for_effects` | Require a valid HMAC `ApprovalReceipt` when the plan includes any listed effect |
+| `deny_tools` / `allow_tools` | Deny listed names / require allow-list. **Use the prefixed tool names** clients see in `tools/list` (for example `github_create_issue`), not bare upstream names |
+| `max_calls` / `max_fan_out` / `max_stages` | Upper bounds; unbounded plans fail closed |
 
 When a server policy is active, it is enforced on **both**:
 
@@ -85,13 +102,60 @@ When a server policy is active, it is enforced on **both**:
    tool call**.
 2. **Direct `tools/call` forwarding** — each exposed upstream or scripted tool
    is checked (via a one-call plan / `Policy::evaluate_direct_call`) **before**
-   the call is forwarded or executed. `forbid_writes`, `deny_effects`,
-   `deny_tools`, `allow_tools`, and zero bounds (`max_calls` / `max_fan_out` /
-   `max_stages`: `0`) all apply.
+   the call is forwarded or executed.
 
 A denial returns `isError: true` with `structuredContent`
 `{ allowed, plan_hash, violations, plan }` and executes **zero**
 upstream/scripted tool invocations.
+
+### `--approval-secret-env` and `approval_receipt`
+
+`--approval-secret-env VAR` reads the HMAC-SHA256 secret from environment
+variable `VAR` (never pass secrets as CLI flags — `ps` can see them). Unset or
+empty `VAR` exits non-zero at startup.
+
+When the policy lists `require_approval_for_effects`, `weave_run` / `weave_gate`
+accept an optional `approval_receipt` argument. Receipts match Python
+`weave.governance.ApprovalReceipt` (canonical sorted-key JSON signing payload,
+lowercase hex HMAC, optional `expires_at`, `deny_unknown_fields`). Verification
+is constant-time and fail-closed (missing/empty secret, invalid hex, wrong
+signature, plan-hash mismatch, expired `expires_at <= now`). `expires_at` accepts
+RFC 3339 with `Z` or numeric offsets (e.g. `+05:30`); offsets are converted to
+UTC. Invalid offsets fail closed.
+
+Receipts are **stateless and reusable** for the same `plan_hash` until
+`expires_at`. Operators should set a short `expires_at` so a stolen or replayed
+receipt cannot approve the same plan indefinitely.
+
+A verified receipt **only** satisfies `require_approval_for_effects`. It never
+overrides hard denials (`forbid_writes`, `deny_effects`, `deny_tools`,
+`allow_tools`, `max_calls`, `max_fan_out`, `max_stages`). If the policy requires
+approval and `--approval-secret-env` was not set, `weave_run` still fails closed
+(cannot verify → deny, zero upstream calls). Error messages and audit lines never
+echo the secret or signature.
+
+### `--audit-log`
+
+`--audit-log PATH` opens `PATH` in append mode (`create(true).append(true)`). A
+directory or unwritable path exits non-zero at startup. Each `weave_run`,
+`weave_gate`, and direct upstream/scripted `tools/call` appends one JSON line
+(mutex-serialized for concurrent `--http` requests, flushed after write):
+
+| Field | Notes |
+| --- | --- |
+| `ts` | RFC 3339 UTC |
+| `transport` | `"stdio"` or `"http"` |
+| `session_id` | Present for HTTP sessions |
+| `event` | `"weave_run"` / `"weave_gate"` / `"direct_tool_call"` |
+| `tool` | Direct call tool name |
+| `plan_hash` | When a plan was computed |
+| `decision` | `"allowed"` / `"denied"` / `"error"` |
+| `approved_by` | Approver from a verified receipt (never the signature) |
+| `violations` | String array when denied |
+| `duration_ms` | Wall-clock duration |
+
+Privacy: the audit log never records raw bearer tokens, HMAC secrets, receipt
+signatures, script bodies, or tool arguments.
 
 `weave_gate` evaluates without running:
 
@@ -99,6 +163,7 @@ upstream/scripted tool invocations.
 | --- | --- | --- |
 | `script` | yes | Weave source to gate |
 | `policy` | no | Inline policy object; malformed / unknown keys → tool error |
+| `approval_receipt` | no | Optional HMAC receipt; use to test validity before `weave_run` |
 | `tools` | no | Same scripted tool overrides as `weave_plan` / `weave_run` |
 
 If the server has `--policy`, `weave_gate` uses it by default. An inline
@@ -106,9 +171,9 @@ If the server has `--policy`, `weave_gate` uses it by default. An inline
 weaken or bypass the server policy. With neither a server `--policy` nor an
 inline `policy`, `weave_gate` evaluates an empty policy (always allowed aside
 from check/plan errors). The result is JSON text plus `structuredContent` with
-`allowed`, `plan_hash` (Python `plan_hash` parity), `violations`, and `plan`
-(plan.v1). The shared Rust evaluator lives in `weave::governance` so
-`weave-cli` and `weave-mcp` cannot drift.
+`allowed`, `plan_hash` (Python `plan_hash` parity), `violations`, optional
+`approved_by`, and `plan` (plan.v1). The shared Rust evaluator lives in
+`weave::governance` so `weave-cli` and `weave-mcp` cannot drift.
 
 ## curl
 

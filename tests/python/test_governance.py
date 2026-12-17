@@ -271,6 +271,15 @@ def test_approval_receipt_hmac_and_tamper_rejection():
     assert "send_email" in receipt.allowed_writes
     assert receipt.to_dict()["plan_hash"] == digest
 
+    expired = issue_receipt(
+        plan, approver="alice", secret=secret, expires_at="2020-01-01T00:00:00Z"
+    )
+    assert not verify_receipt(expired, digest, secret)
+    fresh = issue_receipt(
+        plan, approver="alice", secret=secret, expires_at="2099-01-01T00:00:00Z"
+    )
+    assert verify_receipt(fresh, digest, secret)
+
 
 def test_unsigned_receipt_verifies_by_hash_only():
     plan = _plan_for('close_ticket("T-1")\n')
