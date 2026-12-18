@@ -21,9 +21,11 @@ An agent says “Report queued.” Did it send the private report to the request
 
 See a proposed report go to the wrong recipient, deny the simulated send, then compare a failing recording with the corrected one.
 
-<video src="https://github.com/user-attachments/assets/c08a7028-5927-4c38-b3e3-8025917763b4" width="800" height="450"></video>
+Turn on sound for the full cut.
 
-[Open the video directly](https://github.com/user-attachments/assets/c08a7028-5927-4c38-b3e3-8025917763b4) · [Try it yourself](https://atharvraotole.github.io/weave/demo/)
+<video src="https://github.com/user-attachments/assets/32e226e1-d71d-406f-8065-4bd4fe18ff5d" width="800" height="450"></video>
+
+[Open the video directly](https://github.com/user-attachments/assets/32e226e1-d71d-406f-8065-4bd4fe18ff5d) · [Try it yourself](https://atharvraotole.github.io/weave/demo/)
 
 ## Quickstart
 
