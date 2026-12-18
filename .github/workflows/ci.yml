@@ -83,7 +83,7 @@ jobs:
           python examples/run_weave_tool.py
           python tests/python/test_agent_tool.py
           python tests/python/test_arg_check.py
-          python -m pip install pytest && python -m pytest -q tests/python/test_plan.py tests/python/test_demo.py tests/python/test_returns.py tests/python/test_error_key.py tests/python/test_governance.py tests/python/test_mcp_approval_interop.py tests/python/test_audit_chain.py tests/python/test_audit_chain_interop.py tests/python/test_policy_digest.py
+          python -m pip install pytest && python -m pytest -q tests/python/test_plan.py tests/python/test_demo.py tests/python/test_returns.py tests/python/test_error_key.py tests/python/test_governance.py tests/python/test_completion.py tests/python/test_mcp_approval_interop.py tests/python/test_audit_chain.py tests/python/test_audit_chain_interop.py tests/python/test_policy_digest.py
           timeout 300 python tests/python/test_isolation.py
           timeout 120 python tests/python/test_privacy.py
           timeout 120 python tests/python/test_bounded_phases.py
