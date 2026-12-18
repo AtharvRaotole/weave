@@ -19,13 +19,13 @@ An agent says “Report queued.” Did it send the private report to the request
 
 ## Watch Weave in 20 seconds
 
-See a proposed report go to the wrong recipient, deny the simulated send, then compare a failing recording with the corrected one.
+See how Weave lets you review a tool call before it runs, then turn a mistake into a regression test. The send is simulated.
 
-Turn on sound for the full cut.
+Turn on sound for the narration.
 
-<video src="https://github.com/user-attachments/assets/32e226e1-d71d-406f-8065-4bd4fe18ff5d" width="800" height="450"></video>
+<video src="https://github.com/user-attachments/assets/ac64331e-a6ac-4285-b3b8-dc86ebb852c1" width="800" height="450"></video>
 
-[Open the video directly](https://github.com/user-attachments/assets/32e226e1-d71d-406f-8065-4bd4fe18ff5d) · [Try it yourself](https://atharvraotole.github.io/weave/demo/)
+[Open the video directly](https://github.com/user-attachments/assets/ac64331e-a6ac-4285-b3b8-dc86ebb852c1) · [Try it yourself](https://atharvraotole.github.io/weave/demo/)
 
 ## Quickstart
 
