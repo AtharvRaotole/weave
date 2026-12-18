@@ -1,4 +1,4 @@
-# Keep Rust, Python, Actions, and the pinned MCP reference-server lockfile current.
+# Keep Rust, Python, Actions, and npm lockfiles current.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -13,10 +13,14 @@ updates:
       interval: weekly
     open-pull-requests-limit: 10
 
-  # playground/ is static JS (no package.json). The repo's npm lockfile lives
-  # with the MCP reference-server fixtures used by CI.
   - package-ecosystem: npm
     directory: "/tests/compat"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: "/sdk/typescript"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

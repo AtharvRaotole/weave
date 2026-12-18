@@ -42,5 +42,6 @@ def test_readme_quickstart(tmp_path):
     section = readme.read_text(encoding="utf-8").split("## Quickstart", 1)[1]
     snippet = section.split("```python\n", 1)[1].split("```", 1)[0]
     result = subprocess.run([sys.executable, "-c", snippet], cwd=tmp_path, capture_output=True, text=True, check=True)
+    assert "send_report('whole-team') irreversible" in result.stdout
+    assert "report:whole-team" in result.stdout
     assert "[not approved] Nothing ran" in result.stdout
-    assert result.stdout.rstrip().endswith("9")

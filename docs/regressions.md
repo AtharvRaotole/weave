@@ -119,7 +119,9 @@ filename and reads that file on replay. Keep the standalone checker beside
 the test or use the source-built package with `weave callcheck`. Regenerate
 the candidate from your agent before each replay. No agent runs when a
 recording is compared. [Try the three-case fixture](../examples/recordings)
-with the [README commands](../README.md#check-a-batch-of-recordings).
+with the [README command](../README.md#check-a-batch-of-recordings).
+To try export without touching the tracked fixtures, copy the recordings
+and standalone checker to a scratch directory before adding the export flags.
 
 ## Start with two recordings instead
 

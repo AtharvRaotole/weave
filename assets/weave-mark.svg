@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Weave">
+  <rect x="2" y="2" width="92" height="92" rx="22" fill="#0d2636" stroke="#248486" stroke-width="2"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M21 34c12 0 19 28 27 28 9 0 15-28 27-28" stroke="#56d8bd" stroke-width="8"/>
+    <path d="M21 62c12 0 19-28 27-28 9 0 15 28 27 28" stroke="#0d2636" stroke-width="16"/>
+    <path d="M21 62c12 0 19-28 27-28 9 0 15 28 27 28" stroke="#c2ec92" stroke-width="8"/>
+    <path d="M41 56c2 4 5 6 7 6 3 0 5-2 7-6" stroke="#56d8bd" stroke-width="8"/>
+  </g>
+</svg>

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -34,8 +35,20 @@ ROOT = Path(__file__).resolve().parents[2]
 DEV_SUITES = ("dev", "real_dev", "real_dev_git")  # tuning allowed; every other suite must be pre-registered
 
 
+TRIAL_SEED_SCHEME = "sha256-json-v1"
+
+
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
+
+
+def _trial_seed(seed, task_id, repeat, latency_ms):
+    # Paired modes share a seed. Do not include the mode or use Python's
+    # randomized hash(); neither should alter the latency comparison.
+    payload = json.dumps([seed, task_id, repeat, float(latency_ms).hex()],
+                         ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    # Keep the recorded integer exact even for JavaScript JSON readers.
+    return int.from_bytes(hashlib.sha256(payload).digest()[:6], "big")
 
 
 def schedule(tasks, modes, repeats, latencies, seed):
@@ -142,6 +155,7 @@ def main(argv=None):
         "modes": modes, "repeats": args.repeats, "latency_ms": latencies, "concurrency_cap": concurrency,
         "max_turns": MAX_TURNS, "system_prompt": SYSTEM, "planned_trials": len(plan), "workers": args.workers, "min_interval_s": args.min_interval_s,
         "token_budget": args.token_budget, "seed": args.seed,
+        "trial_seed_scheme": TRIAL_SEED_SCHEME,
     }
     (out / "run.json").write_text(json.dumps(meta, indent=2) + "\n")
     rows, lock, spent = [], threading.Lock(), [0]
@@ -173,11 +187,13 @@ def main(argv=None):
     def _go(i, task, mode, rep, lat):
         real_mode = "weave" if mode.startswith("weave") else "native"
         ptc = {"weave_ptc": True, "native_noptc": False}.get(mode)  # round-5 parallel_tool_calls ablation arms
+        seed = _trial_seed(args.seed, task.id, rep, lat)
         row = trial(task, real_mode, client_for(task, mode), latency_ms=lat, repeat=rep,
                     concurrency=concurrency,
-                    pipeline_loops=(mode != "weave_nopipe"), footprints=(mode != "weave_nofp"), seed=hash((task.id, rep, lat)) & 0xFFFF,
+                    pipeline_loops=(mode != "weave_nopipe"), footprints=(mode != "weave_nofp"), seed=seed,
                     parallel_tool_calls=ptc, compact=(mode == "weave_compact"))
         row["mode"] = mode
+        row["trial_seed"] = seed
         row["schedule_index"] = i
         with lock:
             spent[0] += row["total_tokens"]

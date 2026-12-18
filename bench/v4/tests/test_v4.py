@@ -5,6 +5,7 @@ Run: python bench/v4/tests/test_v4.py with weave installed (or PYTHONPATH=python
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,7 +18,7 @@ sys.path.insert(0, str(ROOT))  # `weave` itself must be installed or on PYTHONPA
 from bench.v4 import stats  # noqa: E402
 from bench.v4.agent import _fanout_results, trial  # noqa: E402
 from bench.v4.mock import OracleClient  # noqa: E402
-from bench.v4.run import main  # noqa: E402
+from bench.v4.run import TRIAL_SEED_SCHEME, _trial_seed, main  # noqa: E402
 from bench.v4.tasks import SUITES, make, manifest  # noqa: E402
 
 
@@ -110,7 +111,6 @@ class Suites(unittest.TestCase):
         self.assertIn("notify_gold", {t.family for t in SUITES["held_out"]} - families_dev)
 
     def test_suites_do_not_depend_on_the_hash_seed(self):
-        import subprocess
         code = "from bench.v4.tasks import manifest; print(*(manifest(s)['hash'] for s in ('dev', 'held_out', 'scaling', 'confirm2', 'real')))"
         outs = {subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, check=True,
                                env={**os.environ, "PYTHONHASHSEED": seed}).stdout for seed in ("1", "2", "3")}
@@ -189,6 +189,21 @@ class Runner(unittest.TestCase):
             main(["--allow-live", "--model", "x", "--suite", "dev"])
         self.assertIn("refusing", str(cm.exception))
 
+    def test_trial_seed_is_stable_across_processes(self):
+        code = (
+            "from bench.v4.run import _trial_seed; "
+            "print(_trial_seed(2026, 'example', 0, 200.0))"
+        )
+        expected = _trial_seed(2026, "example", 0, 200.0)
+        for hash_seed in ("1", "2", "3"):
+            result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=True,
+                                    capture_output=True, text=True,
+                                    env={**os.environ, "PYTHONHASHSEED": hash_seed})
+            self.assertEqual(int(result.stdout), expected)
+        for other in ((2027, "example", 0, 200.0), (2026, "other", 0, 200.0),
+                      (2026, "example", 1, 200.0), (2026, "example", 0, 0.0)):
+            self.assertNotEqual(_trial_seed(*other), expected)
+
     def test_mock_run_writes_results(self):
         with tempfile.TemporaryDirectory() as tmp:
             main(["--mock", "--suite", "dev", "--repeats", "1", "--latency-ms", "0,50", "--out", tmp])
@@ -197,7 +212,10 @@ class Runner(unittest.TestCase):
             rows = [json.loads(line) for line in (out / "rows.jsonl").read_text().splitlines()]
             self.assertEqual(len(rows), len(SUITES["dev"]) * 2 * 2)
             self.assertTrue(all(r["passed"] for r in rows))
-            self.assertTrue(summary)
+            self.assertEqual(summary["trial_seed_scheme"], TRIAL_SEED_SCHEME)
+            for row in rows:
+                self.assertEqual(row["trial_seed"], _trial_seed(
+                    summary["seed"], row["task"], row["repeat"], row["latency_ms"]))
 
     def test_footprints_close_the_write_loop_gap(self):
         # The oracle's triage script reads every ticket and closes some in one
