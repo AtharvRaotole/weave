@@ -10,7 +10,7 @@
 [![PyPI](https://img.shields.io/pypi/v/weave-lang)](https://pypi.org/project/weave-lang/)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[Try the browser demo](https://atharvraotole.github.io/weave/#review) · [Python quickstart](#quickstart) · [Integrations](#works-with) · [Benchmarks](docs/benchmarks.md)
+**[Try the interactive demo](https://atharvraotole.github.io/weave/demo/)** · [Runtime playground](https://atharvraotole.github.io/weave/#review) · [Python quickstart](#quickstart) · [Integrations](#works-with) · [Benchmarks](docs/benchmarks.md)
 
 An agent says “Report queued.” Did it send the private report to the requester or to the whole team? The tool name and final answer can be identical. The recipient argument is what matters.
 
@@ -75,7 +75,7 @@ Weave does not verify whether a tool marked as read-only actually writes, and it
 | --- | --- |
 | OpenAI Chat Completions, Responses and Agents SDK | [Python integration recipes](docs/getting-started.md) |
 | LangChain and LangGraph | [LangGraph review example](examples/langgraph_review.py) |
-| MCP desktop and IDE clients | [Separate `weave-mcp` binary](docs/getting-started.md#recipe-3-an-mcp-client-through-weave-mcp) |
+| MCP desktop and IDE clients | [Separate `weave-mcp` binary](docs/getting-started.md#recipe-3-an-mcp-client-through-weave-mcp) · [Glama listing](https://glama.ai/mcp/servers/AtharvRaotole/weave) |
 | Rust and shell | [Runtime](docs/runtime.html) · [CLI](docs/cli.md) |
 | Anthropic Messages, Pydantic AI and Google ADK | [Anthropic recipe](docs/getting-started.md#anthropic-messages) · [Python bridge](docs/bridge.md) (source build) |
 | TypeScript and other remote MCP clients | [TypeScript SDK](sdk/typescript/README.md) · [Streamable HTTP](docs/mcp-http.md) (checkout; SDK not on npm) |

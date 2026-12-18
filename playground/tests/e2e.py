@@ -71,7 +71,7 @@ def main():
         def _():
             expect(page.locator(".hero h1")).to_contain_text("before any tool runs")
             expect(page.locator(".hero .lede")).to_contain_text("Python-like")
-            expect(page.locator(".hero a.gh-link")).to_have_count(3)
+            expect(page.locator(".hero a.gh-link")).to_have_count(4)
             page.click(".hero [data-go]")
             expect(page.locator("#reject")).to_be_focused()
 
@@ -409,6 +409,35 @@ def main():
                 assert "weave-regression/test_report.py" in archive.namelist()
                 assert archive.testzip() is None
             lab.close()
+
+        @check("guided demo denies the write and compares both recordings")
+        def _():
+            demo = ctx.new_page()
+            demo.goto(URL)
+            demo.get_by_role("link", name="Guided demo").click()
+            expect(demo).to_have_url(re.compile(r"/demo/$"))
+            expect(demo.locator("#evidence")).to_contain_text("team-inbox")
+            assert demo.locator(".wordmark img").evaluate("(img) => img.complete && img.naturalWidth > 0")
+            control = demo.locator("#next")
+            control.focus()
+            control.press("Enter")
+            expect(demo.locator("#stage-title")).to_be_focused()
+            expect(demo.locator("#evidence")).to_contain_text("requester")
+            if SHOTS:
+                demo.screenshot(path=f"{SHOTS}/guided-demo-desktop.png", full_page=True)
+            demo.set_viewport_size({"width": 360, "height": 780})
+            control.click()
+            expect(demo.locator("#status")).to_contain_text("FAIL: recipient changed")
+            expect(demo.locator("#status")).to_contain_text("Tool calls dispatched: 0")
+            control.click()
+            expect(demo.locator("#status")).to_contain_text("PASS: recipient matches")
+            assert demo.evaluate("document.documentElement.scrollWidth") <= 360
+            if SHOTS:
+                demo.screenshot(path=f"{SHOTS}/guided-demo-mobile.png", full_page=True)
+            control.click()
+            expect(demo.locator("#stage-title")).to_have_text("Inspect the proposed write")
+            expect(demo.locator("#status")).to_be_empty()
+            demo.close()
 
         @check("no console errors and no failed requests")
         def _():

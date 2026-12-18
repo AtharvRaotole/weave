@@ -12,6 +12,7 @@ on:
       - "crates/weave/**"
       - "crates/weave-wasm/**"
       - "playground/**"
+      - "assets/weave-mark.svg"
       - "docs/*.html"
       - "docs/style.css"
       - "docs/diagnostics.js"
