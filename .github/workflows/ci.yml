@@ -110,6 +110,19 @@ jobs:
           PYTHON=/tmp/insttest/bin/python WEAVE_FIND_LINKS=dist sh scripts/install.sh
       - name: installer source selection regression
         run: sh tests/ci/test_install.sh
+      - name: Optional tracing compatibility (offline tools)
+        run: |
+          python -m venv "$RUNNER_TEMP/weave-otel"
+          test_python="$RUNNER_TEMP/weave-otel/bin/python"
+          "$test_python" -m pip install dist/*.whl pytest
+          "$test_python" -c 'from importlib.util import find_spec; assert find_spec("opentelemetry") is None'
+          "$test_python" -m pytest -q tests/python/test_otel.py
+          "$test_python" -m pip install "opentelemetry-api==1.46.2"
+          "$test_python" -c 'import opentelemetry.trace; from importlib.util import find_spec; assert find_spec("opentelemetry.sdk") is None'
+          "$test_python" -m pytest -q tests/python/test_otel.py
+          "$test_python" -m pip install "opentelemetry-sdk==1.46.2"
+          "$test_python" -c 'import opentelemetry.sdk.trace; import opentelemetry.sdk.trace.export'
+          "$test_python" -m pytest -q tests/python/test_otel.py
       - name: offline audit acceptance matrix
         run: |
           python tests/audit/test_adapters.py
