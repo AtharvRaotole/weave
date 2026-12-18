@@ -43,7 +43,8 @@ fi
 "$PY" -m pip --version >/dev/null 2>&1 || "$PY" -m ensurepip --upgrade >/dev/null 2>&1 || {
   echo "install.sh: pip is not available for $PY" >&2; exit 1; }
 echo "Installing $SPEC from $LINKS into $("$PY" -c 'import sys; print(sys.executable)')"
-"$PY" -m pip install --upgrade --only-binary weave-lang --find-links "$LINKS" "$SPEC"
+# Install only from the selected wheel source, not the configured package index.
+"$PY" -m pip install --upgrade --no-index --only-binary weave-lang --find-links "$LINKS" "$SPEC"
 "$PY" -c 'import weave; e = weave.Engine(); print("weave", weave.__version__ if hasattr(weave, "__version__") else "", "ok")'
 
 if [ "$WANT_MCP" = 1 ]; then

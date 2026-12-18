@@ -108,6 +108,8 @@ jobs:
           python examples/apps/repo_scan.py
           python -m venv /tmp/insttest
           PYTHON=/tmp/insttest/bin/python WEAVE_FIND_LINKS=dist sh scripts/install.sh
+      - name: installer source selection regression
+        run: sh tests/ci/test_install.sh
       - name: offline audit acceptance matrix
         run: |
           python tests/audit/test_adapters.py

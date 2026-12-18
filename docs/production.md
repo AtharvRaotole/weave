@@ -1,9 +1,10 @@
 # Running Weave in production
 
-This page states what Weave 1.0 guarantees, what it does not, and what it
-assumes about the host. Every guarantee below names the test that checks it;
-those tests run in CI on every push (Linux) and, for isolation and privacy, on
-macOS and Windows runners too. Anything not listed here is not promised.
+This page describes the runtime’s guarantees and what the host must enforce.
+Each guarantee names the test that checks it. Consult the
+[release notes](https://github.com/AtharvRaotole/weave/releases) for your
+deployed version. For the current checkout’s policy and HTTP server features,
+see [governance](governance.md) and [deployment](deployment.md).
 
 ## Supported production posture
 
@@ -73,14 +74,16 @@ guarantees.
   `WorkerLimits`. **macOS:** no `memory_bytes`.
 - **Escapes from the process group** (`setsid`, daemonizing) are not tracked.
 
-## Not covered by 1.0
+## Unsupported or workload-dependent
 
-- Remote (HTTP/SSE) MCP transports; `weave-mcp` is stdio only.
-- Async Python tool functions.
-- A step debugger or partial traces for failed runs.
-- A performance claim. Live protocol-v3 results (OpenAI only, ten small
-  tasks) show success on par with native tool calling and no speedup; see
-  [benchmarks](benchmarks.md).
+- Remote **upstream** MCP servers and legacy HTTP/SSE. From the current
+  checkout, clients can connect **to** `weave-mcp` using its
+  [Streamable HTTP listener](mcp-http.md). Tools behind it are still registered
+  locally or proxied from stdio servers.
+- Async Python tool functions, as distinct from awaiting a run with sync tools.
+- A step debugger or full partial traces for failed runs.
+- A universal speedup or accuracy gain; see the
+  [benchmark workloads and results](benchmarks.md).
 
 ## Checklist
 

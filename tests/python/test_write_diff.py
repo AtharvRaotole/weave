@@ -105,6 +105,7 @@ def test_order_repetition_types_and_missing_keys_survive():
         ([a, b], [b, a], 0),
         ([call(1)], [call(True)], 0),
         ([call(1)], [call(1.0)], 0),
+        ([call(0.0)], [call(-0.0)], 0),
         ([call(None)], [{"tool": "notify", "args": {}}], 0),
         ([a], [{"tool": "queue", "args": a["args"]}], 0),
     ]:
@@ -113,6 +114,20 @@ def test_order_repetition_types_and_missing_keys_survive():
         assert report["rules"] == [{"when": {}, "members": [0], "witnesses": {}}]
     assert not compare(paired([], []))["rules"]
     assert not compare(paired([call({"a": 1, "b": 2})], [call({"b": 2, "a": 1})]))["rules"]
+
+
+def test_equal_recordings_are_independently_validated_and_detached():
+    identical = [call({"nested": [1, 2]})]
+    report = compare(paired(identical, identical))
+    assert report["changed"] == 0
+    assert report["rules"] == []
+    report["cases"][0]["before"][0]["args"]["recipient"]["nested"].append(3)
+    assert report["cases"][0]["after"] == identical
+    assert identical == [call({"nested": [1, 2]})]
+
+    invalid = [call(float("nan"))]
+    with pytest.raises(ValueError):
+        compare(paired(invalid, invalid))
 
 
 def test_missing_or_duplicate_inputs_are_not_implicitly_unchanged():
