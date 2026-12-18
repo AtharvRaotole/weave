@@ -124,9 +124,11 @@ jobs:
           timeout 35 python tests/audit/test_workers.py
       - name: benchmark v4 harness (offline oracle, no network)
         run: |
-          python -m unittest bench.v4.tests.test_charts
+          python -m unittest bench.v4.tests.test_charts bench.v4.tests.test_verify_oracle
           timeout 300 python bench/v4/tests/test_v4.py
-          python -m bench.v4.run --mock --suite held_out --repeats 1 --latency-ms 0 --out /tmp/v4mock
+          out=$(mktemp -d)
+          python -m bench.v4.run --mock --suite held_out --modes weave,native --repeats 1 --latency-ms 0 --seed 2026 --out "$out"
+          python -m bench.v4.verify_oracle "$out"
 
       - name: Anthropic SDK with in-memory HTTP transport
         run: |
