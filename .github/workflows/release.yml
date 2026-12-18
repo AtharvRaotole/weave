@@ -53,10 +53,7 @@ jobs:
         shell: bash
         run: |
           python -c "import sys, sysconfig; assert sys.implementation.name == 'cpython' and sys.version_info[:2] == (3, 14) and not sysconfig.get_config_var('Py_GIL_DISABLED'), sys.version"
-          python -m pip install --no-index --only-binary :all: --find-links dist weave-lang
-          python -c "import weave; e = weave.Engine(); assert e.run('print(1 + 1)\n').stdout == '2\n'; print('wheel ok')"
-          # Cross-platform isolation gate: runaway tools are killed on this OS.
-          python tests/python/test_isolation.py
+          python -I tests/ci/smoke_release_wheel.py dist
       - name: keep only official CPython 3.9-3.14 wheels
         shell: bash
         run: |
