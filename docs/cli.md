@@ -30,6 +30,10 @@ cargo build -p weave-cli --release
 | `weave policy check PATH` | Validate `policy.json` and print `policy_digest` (+ declared `policy_id`) |
 | `weave policy digest PATH` | Print only the content `policy_digest` (`sha256:…`) |
 
+The Python CLI reads script and trace files and writes traces as UTF-8,
+independent of the machine locale. Convert legacy files saved in another
+encoding before replay. Console encoding is unchanged.
+
 `FILE` may be `-` to read the Weave script from **stdin** (hard-capped at
 **4 MiB** so hostile input cannot OOM the process). Script, `--policy`,
 `--tools-file`, plan, receipt, and trace paths use Unix `O_NONBLOCK` + fd

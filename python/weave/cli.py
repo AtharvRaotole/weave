@@ -160,7 +160,7 @@ def engine_from(tools: list[dict]):
 
 def cmd_check(args: list[str]) -> str:
     flags = parse_flags(args, False)
-    source = Path(flags["file"]).read_text()
+    source = Path(flags["file"]).read_text(encoding="utf-8")
     diags = engine_from(flags["tools"]).check(source)
     if diags:
         raise RuntimeError("\n".join(diags))
@@ -169,7 +169,7 @@ def cmd_check(args: list[str]) -> str:
 
 def cmd_plan(args: list[str]) -> str:
     flags = parse_flags(args, False)
-    source = Path(flags["file"]).read_text()
+    source = Path(flags["file"]).read_text(encoding="utf-8")
     plan = engine_from(flags["tools"]).plan(source)
     if flags["json"]:
         return json.dumps({k: v for k, v in plan.items() if k != "text"}, indent=2)
@@ -178,17 +178,17 @@ def cmd_plan(args: list[str]) -> str:
 
 def cmd_run(args: list[str]) -> str:
     flags = parse_flags(args, False)
-    source = Path(flags["file"]).read_text()
+    source = Path(flags["file"]).read_text(encoding="utf-8")
     result = engine_from(flags["tools"]).run(source)
     if flags["trace_out"]:
-        Path(flags["trace_out"]).write_text(result.trace_json())
+        Path(flags["trace_out"]).write_text(result.trace_json(), encoding="utf-8")
     return result.stdout
 
 
 def cmd_replay(args: list[str]) -> str:
     flags = parse_flags(args, True)
-    source = Path(flags["file"]).read_text()
-    trace = Path(flags["trace"]).read_text()
+    source = Path(flags["file"]).read_text(encoding="utf-8")
+    trace = Path(flags["trace"]).read_text(encoding="utf-8")
     result = engine_from(flags["tools"]).replay(source, trace)
     return result.stdout
 
@@ -222,7 +222,7 @@ def cmd_mcp_config(args: list[str]) -> str:
 def cmd_trace(args: list[str]) -> str:
     if len(args) != 1:
         raise RuntimeError("trace takes one path")
-    trace = json.loads(Path(args[0]).read_text())
+    trace = json.loads(Path(args[0]).read_text(encoding="utf-8"))
     lines = ["seq\tline\ttool\teffect\targs\tresult\terror"]
     for event in trace.get("events", []):
         if event.get("error"):
