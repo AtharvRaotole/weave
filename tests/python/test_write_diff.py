@@ -247,3 +247,40 @@ def test_frozen_test_detects_a_rewritten_baseline_then_accepts_a_fix(tmp_path):
         pin()
     source.write_text(json.dumps(paired(old, old)))
     pin()
+
+
+def test_structural_match_agrees_with_canonical_json():
+    from weave.clarify import _json
+    from weave.diff import _same_json
+
+    atoms = (None, True, False, 0, -1, 1, 0.0, -0.0, -1.0, 1.0, 1e-100, 1e100, "", "1", "weave", "\x00", "🧵")
+    vals = [*atoms, [], {}, *([x] for x in atoms), *({ "x": x } for x in atoms),
+            *({"a":[x, y], "b":{"c":x}} for x,y in itertools.product(atoms[:12], atoms[:8])),
+            {"b":{"c":1}, "a":[1, True]}, {"a":[1,True],"b":{"c":1}}]
+    encoded = [_json(x) for x in vals]
+    for i, a in enumerate(vals):
+        for j, b in enumerate(vals):
+            assert _same_json(a,b) == (encoded[i]==encoded[j])
+
+
+def test_comparison_uses_normalized_json_semantics():
+    left = [call({"b": [True, -0.0], "a": "🧵"})]
+    equivalent = [call({"a": "\ud83e\uddf5", "b": [True, -0.0]})]
+    assert compare(paired(left, equivalent))["changed"] == 0
+    for values in ([True, 0.0], [-0.0, True], [1, -0.0], [True, 0]):
+        right = [call({"a": "🧵", "b": values})]
+        assert compare(paired(left, right))["changed"] == 1
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), {1: "invalid"}, "x" * 65537])
+def test_comparison_rejects_invalid_or_oversized_json(value):
+    with pytest.raises(ValueError):
+        compare(paired([call(value)], [call(value)]))
+
+
+def test_comparison_rejects_duplicate_json_keys(tmp_path):
+    path = tmp_path / "duplicate.json"
+    path.write_text('{"axes":{},"rows":[{"facts":{},"before":[],"after":[],'
+                    '"after":[]}]}', encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate"):
+        compare_file(path)

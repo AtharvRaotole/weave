@@ -81,13 +81,16 @@ class _Limit(Exception):
 def _json(value: Any) -> str:
     # Reject lossy conversions such as {1: 'x'} becoming {'1': 'x'}.
     def check(v):
-        if type(v) is dict and all(type(k) is str for k in v):
-            for child in v.values():
+        kind = type(v)
+        if kind is dict:
+            for key, child in v.items():
+                if type(key) is not str:
+                    raise ValueError("expected JSON values and string keys")
                 check(child)
-        elif type(v) is list:
+        elif kind is list:
             for child in v:
                 check(child)
-        elif v is not None and type(v) not in (str, bool, int, float):
+        elif not (kind is str or kind is int or kind is bool or kind is float or v is None):
             raise ValueError("expected JSON values and string keys")
 
     check(value)

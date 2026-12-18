@@ -12,6 +12,7 @@ import itertools
 import json
 import keyword
 import sys
+from math import copysign
 from pathlib import Path
 from time import monotonic
 from typing import NamedTuple
@@ -168,6 +169,28 @@ def _scripts(spec, grid):
         yield results
 
 
+def _same_json(left, right):
+    """Compare validated JSON structurally, without re-encoding arguments."""
+    if left is right:
+        return True
+    kind = type(left)
+    if kind is not type(right):
+        return False
+    if kind is dict:
+        return left.keys() == right.keys() and all(
+            _same_json(value, right[key]) for key, value in left.items()
+        )
+    if kind is list:
+        return len(left) == len(right) and all(
+            _same_json(a, b) for a, b in zip(left, right)
+        )
+    if kind is float:
+        return left == right and (
+            left != 0 or copysign(1, left) == copysign(1, right)
+        )
+    return left == right
+
+
 def _first_change(before, after):
     """Ignore unchanged arguments when identifying the same first difference."""
     for slot, (a, b) in enumerate(itertools.zip_longest(before, after)):
@@ -176,7 +199,7 @@ def _first_change(before, after):
         left, right = a["args"], b["args"]
         fields = [
             key for key in sorted(left.keys() | right.keys())
-            if key not in left or key not in right or _json(left[key]) != _json(right[key])
+            if key not in left or key not in right or not _same_json(left[key], right[key])
         ]
         if fields:
             return {
