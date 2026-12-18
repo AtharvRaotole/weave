@@ -17,6 +17,14 @@ An agent says “Report queued.” Did it send the private report to the request
 - **Test an agent you already have.** Compare recorded tool calls with reviewed expectations: the tool, arguments, order and number of calls. Start in CI without changing your model, agent framework or runtime.
 - **Review before dispatch.** For tools you run through Weave, its Rust runtime checks an agent’s script, previews the calls and potential writes, and lets your app approve or reject the plan. It can run independent reads concurrently.
 
+## Watch Weave in 20 seconds
+
+See a proposed report go to the wrong recipient, deny the simulated send, then compare a failing recording with the corrected one.
+
+<video src="https://github.com/user-attachments/assets/c08a7028-5927-4c38-b3e3-8025917763b4" width="800" height="450"></video>
+
+[Open the video directly](https://github.com/user-attachments/assets/c08a7028-5927-4c38-b3e3-8025917763b4) · [Try it yourself](https://atharvraotole.github.io/weave/demo/)
+
 ## Quickstart
 
 Use the published Python package in a fresh environment with CPython 3.9–3.13. This example calls only a local mock. No model, credentials or Slack connection is needed.
