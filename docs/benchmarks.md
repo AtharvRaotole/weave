@@ -250,6 +250,13 @@ The paper is [docs/paper/weave.md](paper/weave.md) ([PDF](paper/weave.pdf)). The
 table is generated in [docs/paper/results-tables.md](paper/results-tables.md) by `bench/v4/charts.py` from the rows
 in `bench/results/v4/`.
 
+New v4 rows can include `finish_reason` and `final_output_empty` for diagnosis only.
+`token_limit` requires explicit provider metadata, not a matching token count.
+`unknown` means the reason is unavailable or unrecognized; older rows can omit both fields.
+`final_output_empty` is true for an empty or whitespace-only final answer and null
+when the trial did not reach a final answer. A transport error has no final output.
+These fields do not change scoring or replay.
+
 ![Held-out ratios](../assets/benchmark-v4.png)
 
 ### Does Weave use fewer tokens when it makes the same number of calls?

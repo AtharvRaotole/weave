@@ -17,6 +17,7 @@ import json
 import re
 import time
 
+from .providers import ProviderError, normalize_finish_reason
 from .world import FOOTPRINTS, TOOLS, World, ToolFailure, READ
 
 SYSTEM = ("You are an operations agent with access to tools. Use them to complete the user's task; tool results are "
@@ -171,6 +172,8 @@ def _trial(task, mode, client, world, spec, fps, *, latency_ms, repeat, pipeline
     turns = scripts = script_errors = tool_messages = 0
     llm_s = exec_s = retry_wait = 0.0
     attempts_n = 0
+    finish_reason = "unknown"
+    final_output_empty = None
     status, answer, error_detail = "turn_limit", None, None
     script_log = []
     billed_on_error, partial_output = None, None
@@ -182,6 +185,10 @@ def _trial(task, mode, client, world, spec, fps, *, latency_ms, repeat, pipeline
             msg, u, attempts = client.complete(messages, tools)
             llm_s += time.monotonic() - t0
             attempts_n += len(attempts)
+            terminal_attempt = attempts[-1] if attempts else {}
+            finish_reason = normalize_finish_reason(terminal_attempt.get("finish_reason"))
+            if finish_reason == "unknown":
+                finish_reason = normalize_finish_reason(terminal_attempt.get("done_reason"))
             retry_wait += sum(a.get("wait_s") or 0 for a in attempts)
             if u is None:
                 unknown_usage += 1
@@ -197,6 +204,7 @@ def _trial(task, mode, client, world, spec, fps, *, latency_ms, repeat, pipeline
             messages.append(assistant)
             if not calls:
                 answer = msg.get("content") or ""
+                final_output_empty = isinstance(answer, str) and not answer.strip()
                 status = "answered"
                 break
             t1 = time.monotonic()
@@ -226,6 +234,11 @@ def _trial(task, mode, client, world, spec, fps, *, latency_ms, repeat, pipeline
     except Exception as exc:  # provider failure keeps the row (and its cost) in every denominator
         status = "provider_error:" + getattr(exc, "kind", type(exc).__name__)
         error_detail = str(exc)[:300]
+        final_output_empty = None
+        finish_reason = "unknown"
+        if isinstance(exc, ProviderError):
+            finish_reason = ("transport" if exc.kind == "transport"
+                             else normalize_finish_reason(exc.finish_reason))
         billed = getattr(exc, "usage", None)
         if billed:  # e.g. an incomplete (max_output_tokens) response: billed although unusable
             for k in usage:
@@ -261,6 +274,7 @@ def _trial(task, mode, client, world, spec, fps, *, latency_ms, repeat, pipeline
         "scripts": scripts, "script_errors": script_errors,
         "tokens": usage, "total_tokens": usage["input"] + usage["output"], "unknown_usage_turns": unknown_usage,
         "provider_attempts": attempts_n, "retry_wait_s": retry_wait,
+        "finish_reason": finish_reason, "final_output_empty": final_output_empty,
         "llm_s": llm_s, "exec_s": exec_s, "wall_s": wall, "peak_backend_concurrency": world.peak,
         "scripts_log": script_log,
         "billed_on_error": billed_on_error, "partial_output": partial_output,
