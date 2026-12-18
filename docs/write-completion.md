@@ -12,3 +12,9 @@ An approval receipt authorizes a plan. It does not prove that any write happened
 This helper is not a security boundary against an untrusted adapter, not a new receipt format, and not a general workflow engine for dynamic/branching writes. For data-dependent operations, first derive intent from trusted reads or use an adapter with a stronger domain-specific contract.
 
 Run `python examples/receipt_completion.py` after installing a source build. The local toy backend shows both writes confirmed, one silent no-op despite ordinary `ok` returns, an uncertain response after the first write, and denial with no writes.
+
+The [SQLite regression](../tests/python/test_completion_sqlite.py) exercises the
+real `WeaveTool` path in offline CI. A toy counter update and its attempt-bound
+journal record share one database transaction. A fresh read-only connection
+can confirm a commit even if the tool response is lost, without replaying the
+write. An already-correct value alone does not confirm the current attempt.
