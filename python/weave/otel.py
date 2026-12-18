@@ -162,7 +162,10 @@ def _span_context(span: Any) -> Any | None:
     try:
         sc = get_sc()
         if sc is None or not getattr(sc, "is_valid", False):
-            return span
+            if type(span) is not otel_trace.NonRecordingSpan:
+                return span
+            # An API tracer with no provider creates an invalid, but genuine
+            # OTEL span. Its child API calls still require a Context object.
     except Exception:  # noqa: BLE001
         return span
     try:

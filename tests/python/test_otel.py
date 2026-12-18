@@ -286,6 +286,13 @@ def test_resolve_tracer_otel_true_without_api(monkeypatch):
     assert resolve_tracer(otel=True) is None
 
 
+def test_api_only_noop_tracer_does_not_break_tool_execution(monkeypatch):
+    trace = pytest.importorskip("opentelemetry.trace")
+    monkeypatch.setattr(trace, "get_tracer", lambda _name: trace.NoOpTracer())
+    tool = weave.WeaveTool([get_item], otel=True)
+    assert tool.run('print(get_item("synthetic")["id"])') == "synthetic\n"
+
+
 def test_resolve_tracer_prefers_explicit():
     tracer = FakeTracer()
     assert resolve_tracer(otel=True, tracer=tracer) is tracer
