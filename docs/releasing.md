@@ -18,6 +18,19 @@
 5. Create the GitHub Release from the tag with the changelog section as notes,
    and attach the wheels and sdist (`gh run download <run-id> -D dist`).
 
+## Verify a source build
+
+Use Python 3.12 or newer, Maturin and the repository Rust toolchain.
+Run `python scripts/build-sdist.py --out dist` from a clean checkout.
+The helper fetches the locked dependencies and then works offline. In a
+temporary copy it prunes crates absent from the Python distribution and
+checks the packaged dependency versions and checksums against the repository
+lockfile. It runs Cargo metadata with `--locked` on the final archive.
+
+For a full rebuild, extract the source archive into a fresh directory, enter
+the extracted project and run `maturin build --release --locked --offline`
+with the same Cargo cache.
+
 ## Publishing to PyPI (off by default)
 
 The `pypi` job in `release.yml` uses PyPI
