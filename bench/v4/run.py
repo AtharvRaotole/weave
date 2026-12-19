@@ -2,6 +2,7 @@
 
     # offline, no keys: oracle agents (harness mechanics and interface floors only)
     python -m bench.v4.run --mock --suite dev
+    python -m bench.v4.run --mock --local-only --suite real
 
     # live: spends money; needs BOTH --allow-live and WEAVE_BENCH_LIVE=1
     WEAVE_BENCH_LIVE=1 python -m bench.v4.run --allow-live --provider openai \
@@ -30,6 +31,7 @@ import time
 from . import stats
 from .agent import trial, SYSTEM, MAX_TURNS
 from .tasks import SUITES, manifest
+from .real import needs_pypi, pypi_enabled
 
 ROOT = Path(__file__).resolve().parents[2]
 DEV_SUITES = ("dev", "real_dev", "real_dev_git")  # tuning allowed; every other suite must be pre-registered
@@ -90,7 +92,9 @@ def summarize(rows, seed=0):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--mock", action="store_true", help="offline oracle agents, no network")
+    ap.add_argument("--mock", action="store_true", help="use scripted agents with no model calls")
+    ap.add_argument("--local-only", action="store_true",
+                    help="with --mock, exclude tasks that require the public PyPI API")
     ap.add_argument("--allow-live", action="store_true")
     ap.add_argument("--provider", default="openai")
     ap.add_argument("--model")
@@ -116,6 +120,8 @@ def main(argv=None):
     ap.add_argument("--tag", default="")
     args = ap.parse_args(argv)
 
+    if args.local_only and (not args.mock or pypi_enabled()):
+        ap.error("--local-only requires --mock and WEAVE_BENCH_NET unset or disabled")
     commit, dirty = git("rev-parse", "HEAD"), bool(git("status", "--porcelain", "--untracked-files=no"))
     if not args.mock:
         if not (args.allow_live and os.environ.get("WEAVE_BENCH_LIVE") == "1"):
@@ -135,6 +141,18 @@ def main(argv=None):
         tasks = tuple(t for t in tasks if t.id in want)
         if len(tasks) != len(want):
             raise SystemExit("unknown task id")
+    external = [t.id for t in tasks if needs_pypi(t)]
+    excluded = []
+    if external and args.local_only:
+        if args.tasks:
+            ap.error("a requested task needs PyPI and cannot run with --local-only")
+        excluded = external
+        tasks = tuple(t for t in tasks if not needs_pypi(t))
+        if not tasks:
+            ap.error("no local tasks in this suite")
+        print("Excluded PyPI tasks: " + ", ".join(excluded), file=sys.stderr)
+    elif external and not pypi_enabled():
+        ap.error("this selection uses PyPI. Set WEAVE_BENCH_NET=1 or use --mock --local-only")
     modes = args.modes.split(",")
     latencies = [float(x) for x in args.latency_ms.split(",")]
     plan = schedule(tasks, modes, args.repeats, latencies, args.seed)
@@ -151,7 +169,8 @@ def main(argv=None):
         "source_dirty": dirty, "weave_version": weave.__version__, "python": sys.version.split()[0],
         "provider": "mock" if args.mock else args.provider, "model": name, "effort": args.effort,
         "temperature": args.temperature, "max_tokens": args.max_tokens, "suite": args.suite,
-        "manifest": manifest(args.suite), "task_subset": [t.id for t in tasks] if args.tasks else None,
+        "manifest": manifest(args.suite), "task_subset": [t.id for t in tasks] if args.tasks or excluded else None,
+        "pypi_enabled": pypi_enabled(), "excluded_tasks": excluded,
         "modes": modes, "repeats": args.repeats, "latency_ms": latencies, "concurrency_cap": concurrency,
         "max_turns": MAX_TURNS, "system_prompt": SYSTEM, "planned_trials": len(plan), "workers": args.workers, "min_interval_s": args.min_interval_s,
         "token_budget": args.token_budget, "seed": args.seed,

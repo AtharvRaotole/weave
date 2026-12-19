@@ -10,7 +10,8 @@ Each trial gets a fresh temporary directory holding
 - a real HTTP server on 127.0.0.1 (``http.server``) that serves stock levels
   from the SQLite database over real sockets;
 
-and the ``pypi_package`` tool calls the public PyPI JSON API over the internet.
+and the ``pypi_package`` tool calls the public PyPI JSON API only with
+``WEAVE_BENCH_NET=1``.
 Nothing injects latency: every call costs what the real system costs. Both
 modes call the same Python functions with the same concurrency cap, and the
 grader inspects the real end state (database rows, git tags, file contents).
@@ -87,7 +88,18 @@ PACKAGES = ["requests", "numpy", "flask", "django", "click", "rich", "httpx", "p
 PYPI = "https://pypi.org/pypi/{}/json"
 
 
+def needs_pypi(task):
+    return task.backend == "real" and "packages" in task.data
+
+
+def pypi_enabled():
+    return os.environ.get("WEAVE_BENCH_NET") == "1"
+
+
 def fetch_pypi(name, timeout=15):
+    # Also gate individual tool calls outside the CLI's task selection.
+    if not pypi_enabled():
+        raise ToolFailure("PyPI access disabled. Set WEAVE_BENCH_NET=1 to opt in.")
     req = urllib.request.Request(PYPI.format(urllib.parse.quote(name)), headers={"User-Agent": "weave-bench"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -108,6 +120,8 @@ class RealWorld:
     """Same interface as ``world.World``: ``call``, ``calls``, ``writes``, ``peak``."""
 
     def __init__(self, task, *, concurrency=8, **_):
+        if needs_pypi(task) and not pypi_enabled():
+            raise ToolFailure("PyPI task requires WEAVE_BENCH_NET=1")
         self.task = task
         self.sem = threading.BoundedSemaphore(concurrency)
         self.lock = threading.Lock()
