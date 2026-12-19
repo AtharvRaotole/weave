@@ -1,6 +1,7 @@
 """Portable proposal checks, without provider credentials or network calls."""
 
 import json
+from collections import UserDict
 from types import SimpleNamespace as Obj
 
 import pytest
@@ -45,6 +46,34 @@ def test_sdk_fields_are_read_without_serializing_the_rest_of_a_response():
         assert_same_writes([obj], [formats("owner")[0]])
     with pytest.raises(ValueError):
         writes([Obj(type="message", content=[claude])])
+
+
+def test_direct_tool_use_accepts_mappings_and_sdk_objects():
+    call = formats("owner")[3]
+    for caller in (None, {"type": "direct"}, Obj(type="direct")):
+        assert_same_writes([UserDict(call, caller=caller)], [Obj(**call, caller=caller)])
+
+
+@pytest.mark.parametrize("caller", [
+    {}, "direct", {"type": "code_execution_20260120"}, Obj(type="code_execution_20250825"),
+])
+def test_unresolved_tool_use_cannot_match_direct_calls_even_for_reads(caller):
+    call = formats("private")[3]
+    for item in (dict(call, caller=caller), Obj(**call, caller=caller)):
+        for reads in ([], ["send"]):
+            with pytest.raises(ValueError, match="cannot compare call 1") as exc:
+                assert_same_writes([call], [item], reads=reads)
+            assert "private" not in str(exc.value)
+
+
+def test_grid_comparison_rejects_programmatic_callers():
+    call = formats("owner")[3]
+    indirect = dict(call, caller={"type": "code_execution_20260120"})
+    with pytest.raises(ValueError):
+        compare({
+            "axes": {}, "effects": {"send": "irreversible"},
+            "rows": [{"facts": {}, "before": [call], "after": [indirect]}],
+        })
 
 
 def test_only_explicit_reads_are_ignored_and_their_inputs_still_must_parse():

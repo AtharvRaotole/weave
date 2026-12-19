@@ -63,6 +63,24 @@ The package is called `weave-lang` and imports as `weave`. It shares that import
 
 [Open the regression demo](https://atharvraotole.github.io/weave/regressions/) or [download the offline example](https://atharvraotole.github.io/weave/regressions/weave-regression.zip). Inside the ZIP, run `python test_report.py`: it fails because the planner sends a private report to the team. Apply the fix shown in `report_agent_fixed.py` and rerun the same test. It passes against the original approved recipient.
 
+### Save failures during an evaluation
+
+With a [source build](CONTRIBUTING.md#building-and-testing), wrap an importable offline planner in your evaluation loop. This example uses the [sample planner](examples/regression_demo/report_agent.py).
+
+```python
+from report_agent import propose
+from weave.callcheck import check_agent
+
+check_agent(
+    propose,
+    {"workspace": "shared", "visibility": "private"},
+    [{"name": "send_report", "args": {"recipient": "requester"}}],
+    save_to="regressions",
+)
+```
+
+A wrong recipient raises an assertion and saves a test. Run `python -m pytest -q regressions` after fixing the planner. The test reruns the planner with the original request and reviewed expectation. Keep those files private. Use `await acheck_agent(...)` for async planners. [Run the full example](docs/regressions.md) with a checkout or the offline ZIP. The published 1.3.0 wheel predates these APIs.
+
 ### Check a batch of recordings
 
 From a checkout, run the standalone checker with the Python standard library:

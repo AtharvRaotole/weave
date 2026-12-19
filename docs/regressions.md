@@ -158,9 +158,14 @@ compare just the last step of one run against the whole other run.
 | [OpenAI Chat Completions](https://github.com/openai/openai-python/blob/main/src/openai/types/chat/chat_completion_message_function_tool_call.py) | Function entry from `message.tool_calls` with JSON-encoded `function.arguments` |
 | [OpenAI Responses](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response_function_tool_call.py) | Completed `function_call` item with JSON-encoded `arguments` |
 | [LangChain and LangGraph](https://reference.langchain.com/python/langchain-core/messages/tool/ToolCall) | One valid `AIMessage.tool_calls` dictionary with `name` and `args` |
-| [Claude](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls) | Client `tool_use` block with `name` and object `input` |
+| [Claude](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls) | Direct `tool_use` block with `name` and object `input`. Omit `caller` or use `{"type":"direct"}` |
 | [Vercel AI SDK](https://ai-sdk.dev/docs/reference/ai-sdk-core/generate-text) | Local `tool-call` with `toolName` and object `input` |
 | [MCP](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) | JSON-RPC 2.0 `tools/call` request with `params.name` and optional `params.arguments`, without metadata |
+
+A Claude [programmatic caller](https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling)
+can have the same tool name and arguments as a direct call. Weave rejects
+that recording, even if the tool is listed in `reads`. The CLI returns 2
+and the grid comparison also refuses the input.
 
 Python also accepts objects exposing the Chat, Responses and Claude
 fields as attributes. Use trusted SDK objects. Do not pass whole messages,
