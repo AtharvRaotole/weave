@@ -183,6 +183,57 @@ class Stats(unittest.TestCase):
 
 
 class Runner(unittest.TestCase):
+    def test_pypi_requires_separate_opt_in_before_setup_and_dispatch(self):
+        from unittest import mock
+        from bench.v4.real import RealWorld, ToolFailure, fetch_pypi
+
+        external = next(t for t in SUITES["real"] if t.family == "pypi_major")
+        with mock.patch.dict(os.environ, WEAVE_BENCH_NET="0", WEAVE_BENCH_LIVE="1"), \
+                mock.patch("urllib.request.urlopen") as network, tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ToolFailure, "WEAVE_BENCH_NET"):
+                fetch_pypi("example")
+            with self.assertRaisesRegex(ToolFailure, "WEAVE_BENCH_NET"):
+                RealWorld(external)
+            for extra in ([], ["--local-only", "--tasks", external.id]):
+                with self.assertRaises(SystemExit) as cm:
+                    main(["--mock", "--suite", "real", "--out", tmp, *extra])
+                self.assertEqual(cm.exception.code, 2)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+            network.assert_not_called()
+
+    def test_local_only_records_the_exact_subset(self):
+        from unittest import mock
+
+        external = next(t for t in SUITES["real"] if t.family == "pypi_major")
+        local = SUITES["dev"][0]
+        with mock.patch.dict(os.environ, WEAVE_BENCH_NET="0"), \
+                mock.patch.dict(SUITES, dev=(local, external)), \
+                mock.patch("urllib.request.urlopen") as network, tempfile.TemporaryDirectory() as tmp:
+            main(["--mock", "--local-only", "--suite", "dev", "--out", tmp,
+                  "--repeats", "1", "--latency-ms", "0"])
+            (path,) = Path(tmp).glob("*/summary.json")
+            summary = json.loads(path.read_text())
+            self.assertEqual(summary["task_subset"], [local.id])
+            self.assertEqual(summary["excluded_tasks"], [external.id])
+            self.assertEqual(summary["completed_trials"], 2)
+            self.assertFalse(summary["pypi_enabled"])
+            network.assert_not_called()
+
+    def test_pypi_opt_in_uses_mock_transport_and_does_not_enable_models(self):
+        import io
+        from unittest import mock
+        from bench.v4.real import fetch_pypi
+
+        response = io.BytesIO(b'{"info":{"name":"example","version":"1.0"}}')
+        with mock.patch.dict(os.environ, WEAVE_BENCH_NET="1", WEAVE_BENCH_LIVE="0"), \
+                mock.patch("urllib.request.urlopen", return_value=response) as network:
+            self.assertEqual(fetch_pypi("example")["version"], "1.0")
+            network.assert_called_once()
+            with self.assertRaisesRegex(SystemExit, "refusing"):
+                main(["--allow-live", "--model", "example"])
+            with self.assertRaises(SystemExit):
+                main(["--mock", "--local-only"])
+
     def test_live_needs_both_opt_ins(self):
         os.environ.pop("WEAVE_BENCH_LIVE", None)
         with self.assertRaises(SystemExit) as cm:

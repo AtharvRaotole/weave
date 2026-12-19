@@ -1025,7 +1025,8 @@ git clone https://github.com/AtharvRaotole/weave && cd weave
 make bench-mock                    # offline: oracle agents, no network, no key
 WEAVE_BENCH_LIVE=1 make bench-live MODEL=gpt-5.4-mini-2026-03-17 EFFORT=low   # spends tokens
 python bench/v4/charts.py          # figures and tables from bench/results/v4/ and v5/
-python -m bench.v4.run --mock --suite real --latency-ms 0   # real SQLite, git, files, HTTP; PyPI over the network
+python -m bench.v4.run --mock --local-only --suite real --latency-ms 0  # excludes PyPI
+WEAVE_BENCH_NET=1 python -m bench.v4.run --mock --suite real --latency-ms 0  # includes public PyPI
 ```
 
 A live run needs both `WEAVE_BENCH_LIVE=1` and `--allow-live`. It refuses an uncommitted tree, and it refuses a

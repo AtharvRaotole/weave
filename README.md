@@ -124,6 +124,8 @@ Prior preregistered comparisons used the same models, tools and settings for Wea
 | BFCL v4 multi-turn, round 9 | GPT-4.1: **38/60 vs. 35/60**. GPT-5.4 mini: **18/60 vs. 27/60**, a significant decline. |
 | BFCL held-out long context, then fresh confirmation | Round 15 improved by **10 percentage points**; round 16 **did not confirm** the improvement. |
 
+[Run the benchmarks offline](docs/benchmarks.md#run-the-local-benchmarks) with scripted planners. The local suite uses temporary databases, Git repositories and a loopback server. Public PyPI lookups and live models have separate opt-ins.
+
 Start with repeated lookups or chained calls. If most turns are one tool call or require a person to intervene, use native calls unless a test on your workflow shows a benefit. [All benchmark rounds, methods and raw results](docs/benchmarks.md) · [Paper](docs/paper/weave.md)
 
 ## How it compares

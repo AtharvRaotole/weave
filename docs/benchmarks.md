@@ -1,5 +1,26 @@
 # Benchmarks
 
+## Run the local benchmarks
+
+From a checkout with Weave installed, run the held-out scripted tasks and
+then the local subset of the real-services suite.
+
+```sh
+python -m bench.v4.run --mock --suite held_out --repeats 1 --latency-ms 0
+python -m bench.v4.run --mock --local-only --suite real --repeats 1 --latency-ms 0
+```
+
+The second command uses temporary SQLite databases, Git repositories, files
+and a loopback HTTP server. It lists the PyPI tasks it excludes and records
+`task_subset`, `excluded_tasks` and `pypi_enabled` in the result files.
+Report it as a subset. Scripted trials check execution and grading. They
+cannot measure model accuracy, inference latency or token savings.
+
+For a full suite that queries public PyPI, remove `--local-only` and set
+`WEAVE_BENCH_NET=1` for that command only. Without this opt-in, selecting a
+PyPI task stops the run before any trials start. Using a live model separately
+requires both `WEAVE_BENCH_LIVE=1` and `--allow-live` and can incur charges.
+
 ## Twelve lookups with one slow result and one failure
 
 The first stock lookup takes three seconds. A different lookup raises a

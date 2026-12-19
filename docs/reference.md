@@ -762,8 +762,9 @@ settings.**
 - Gemini (HTTP 429, quota) and GLM (timeout) failed their smoke requests again.
 
 Reproduce: `make bench-mock` (offline) or `WEAVE_BENCH_LIVE=1 make bench-live MODEL=...` (spends tokens).
-The real-services suite runs offline with oracle agents: `python -m bench.v4.run --mock --suite real --latency-ms 0`.
-It needs network access for PyPI.
+Run `python -m bench.v4.run --mock --local-only --suite real --latency-ms 0` for the
+[local subset](benchmarks.md#run-the-local-benchmarks). The full suite also queries PyPI
+and requires a separate `WEAVE_BENCH_NET=1` opt-in.
 
 **Protocol v3 (strict mode, real MCP servers).** The earlier [protocol v3](benchmark-protocol-v3.md) hides
 Weave's error hints and sends both arms the full tool results. It found no difference on 2026-11-09. Its traces led to
