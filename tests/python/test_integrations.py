@@ -104,6 +104,12 @@ def test_anthropic_sdk_messages_round_trip():
         options = dict(model="offline", max_tokens=256, tools=[tool.anthropic_tool()])
         response = client.messages.create(messages=messages, **options)
         assert response.stop_reason == "tool_use"
+        from weave.callcheck import assert_same_writes
+
+        assert_same_writes(
+            [{"name": tool.name, "args": {"source": SCRIPT}}],
+            [response.content[1]],
+        )
         messages.append({"role": "assistant", "content": response.content})
         blocks = [tool.handle_anthropic(b) for b in response.content if b.type == "tool_use"]
         messages.append({"role": "user", "content": blocks})

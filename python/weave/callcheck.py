@@ -37,65 +37,74 @@ def _decode(value):
     return json.loads(value, object_pairs_hook=_unique, parse_constant=_invalid_number)
 
 
-def _canonical(data):
+_ENCODER = json.JSONEncoder(sort_keys=True, ensure_ascii=False, allow_nan=False,
+                            separators=(",", ":"))
+
+
+def _validate_json(item):
     # Avoid coercions like 1 -> "1" in object keys, or tuple -> list.
-    def validate(item):
-        if type(item) is dict:
-            for key, value in item.items():
-                if type(key) is not str:
-                    raise ValueError("expected string keys")
-                validate(value)
-        elif type(item) is list:
-            for value in item:
-                validate(value)
-        elif item is not None and type(item) not in (str, int, float, bool):
-            raise ValueError("expected JSON data")
-
-    validate(data)
-    return json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False,
-                      separators=(",", ":")).encode("utf-8")
+    if type(item) is dict:
+        for key, value in item.items():
+            if type(key) is not str:
+                raise ValueError("expected string keys")
+            _validate_json(value)
+    elif type(item) is list:
+        for value in item:
+            _validate_json(value)
+    elif item is not None and type(item) not in (str, int, float, bool):
+        raise ValueError("expected JSON data")
 
 
-def _field(item, key):
-    if isinstance(item, Mapping):
-        return item.get(key)
-    return getattr(item, key, None)
+def _canonical(data):
+    _validate_json(data)
+    return _ENCODER.encode(data).encode("utf-8")
+
+
+def _reader(item):
+    # Resolve the access strategy once per record, including nested SDK objects.
+    if type(item) is dict or isinstance(item, Mapping):
+        return item.get
+    return lambda key: getattr(item, key, None)
 
 
 def _proposal(item):
     """Read one completed local function proposal, never a message or delta."""
-    kind = _field(item, "type")
-    method = _field(item, "method")
-    if (_field(item, "status") not in (None, "completed")
-            or _field(item, "invalid") or _field(item, "error")
-            or _field(item, "namespace") or _field(item, "toolset_name")
-            or _field(item, "providerExecuted") or _field(item, "partial_args")
-            or _field(item, "will_continue")):
+    get = _reader(item)
+    kind = get("type")
+    method = get("method")
+    if (get("status") not in (None, "completed")
+            or get("invalid") or get("error")
+            or get("namespace") or get("toolset_name")
+            or get("providerExecuted") or get("partial_args")
+            or get("will_continue")):
         raise ValueError("unresolved or nonlocal call")
     # A Chat delta can contain a complete-looking JSON string before the
     # turn ends. Refuse indexed fragments even if those arguments parse.
-    if kind == "function" and _field(item, "index") is not None:
+    if kind == "function" and get("index") is not None:
         raise ValueError("assemble the completed call before comparing")
     if method is not None:
         if (kind is not None or method != "tools/call"
-                or _field(item, "jsonrpc") != "2.0"):
+                or get("jsonrpc") != "2.0"):
             raise ValueError("expected one MCP tools/call request")
-        params = _field(item, "params")
+        params = get("params")
         if type(params) is not dict or set(params) - {"name", "arguments"}:
             raise ValueError("resolve MCP metadata before comparing")
         name, args = params.get("name"), params.get("arguments", {})
     elif kind in ("function", "function_call"):
-        body = _field(item, "function") if kind == "function" else item
-        name, encoded = _field(body, "name"), _field(body, "arguments")
+        body = _reader(get("function")) if kind == "function" else get
+        name, encoded = body("name"), body("arguments")
         if type(encoded) is not str or len(encoded) > _MAX_BYTES:
             raise ValueError("expected JSON-encoded arguments")
         args = _decode(encoded)
     elif kind == "tool_use":
-        name, args = _field(item, "name"), _field(item, "input")
+        caller = get("caller")
+        if caller is not None and _reader(caller)("type") != "direct":
+            raise ValueError("expected a direct tool call")
+        name, args = get("name"), get("input")
     elif kind == "tool-call":
-        name, args = _field(item, "toolName"), _field(item, "input")
+        name, args = get("toolName"), get("input")
     elif kind in (None, "tool_call") and isinstance(item, Mapping):
-        name, args = item.get("name"), item.get("args")
+        name, args = get("name"), get("args")
     else:
         raise ValueError("unsupported call format")
     if type(name) is not str or not name.strip() or type(args) is not dict:
