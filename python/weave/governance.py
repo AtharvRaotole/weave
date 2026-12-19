@@ -66,6 +66,8 @@ AUDIT_CHAIN_GENESIS_HASH = (
 )
 
 _AUDIT_MAX_LINE_BYTES = 1_048_576
+# Match serde_json's default recursion budget, counting the root object.
+_AUDIT_MAX_DEPTH = 127
 _AUDIT_DECISIONS = frozenset({"allowed", "denied", "error"})
 _SHA256_HEX_LEN = 64
 
@@ -2221,6 +2223,31 @@ def _line_is_blank(text: str) -> bool:
     return all(ch.isspace() for ch in text)
 
 
+def _check_audit_depth(text: str) -> None:
+    """Bound nesting before decoding, independent of the Python JSON backend."""
+    # A cheap upper bound avoids a Python scan for ordinary audit records.
+    if text.count("[") + text.count("{") <= _AUDIT_MAX_DEPTH:
+        return
+    depth = 0
+    quoted = escaped = False
+    for ch in text:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                quoted = False
+        elif ch == '"':
+            quoted = True
+        elif ch in "[{":
+            depth += 1
+            if depth > _AUDIT_MAX_DEPTH:
+                raise RecursionError
+        elif ch in "]}":
+            depth -= 1
+
+
 def verify_audit_chain_lines(
     lines: Iterable[str | bytes],
     *,
@@ -2232,7 +2259,8 @@ def verify_audit_chain_lines(
     Enforces blank-line rejection, strict RFC 3339 ``ts``, ``decision`` in
     ``{allowed, denied, error}``, monotonic 1-based ``seq``, ``prev_hash`` /
     ``entry_hash`` format and linkage, and optional ``anchor`` /
-    ``expected_head`` pins. Failure reasons never echo raw contents.
+    ``expected_head`` pins. JSON may nest up to 127 containers including
+    the root object. Failure reasons never echo raw contents.
     """
     if expected_head is not None and not is_audit_chain_hash(expected_head):
         return _audit_fail(
@@ -2289,6 +2317,7 @@ def verify_audit_chain_lines(
             )
 
         try:
+            _check_audit_depth(text)
             value = json.loads(text)
         except RecursionError:
             return _audit_fail(

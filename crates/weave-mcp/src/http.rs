@@ -552,6 +552,11 @@ fn handle_connection(
     state: &Arc<State>,
     peer_ip: IpAddr,
 ) -> Result<(), String> {
+    // On BSD-derived systems accepted sockets can inherit O_NONBLOCK from
+    // the listener. Workers rely on blocking reads bounded by the deadline.
+    stream
+        .set_nonblocking(false)
+        .map_err(|err| err.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(30)))
         .map_err(|err| err.to_string())?;
@@ -1444,23 +1449,21 @@ fn reject_connection_cap(stream: &mut TcpStream, metrics: Option<&Metrics>) {
         m.record_connection_rejected();
         m.record_http_status(503);
     }
-    let body = br#"{"error":"too many concurrent connections"}"#;
+    let body = r#"{"error":"too many concurrent connections"}"#;
     let response = format!(
         "HTTP/1.1 503 Service Unavailable\r\n\
          Content-Type: application/json\r\n\
          Content-Length: {}\r\n\
          Retry-After: 1\r\n\
          Cache-Control: no-store\r\n\
-         Connection: close\r\n\r\n",
+         Connection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.set_write_timeout(Some(REJECT_WRITE_TIMEOUT));
     let _ = stream.set_read_timeout(Some(REJECT_WRITE_TIMEOUT));
-    // Best-effort tiny write; drop the socket immediately on any failure.
-    if let Ok(()) = stream.write_all(response.as_bytes()) {
-        let _ = stream.write_all(body);
-        let _ = stream.flush();
-    }
+    // Queue headers and body together. A separate body write can be delayed
+    // until after close when the rejected client's request is still unread.
+    let _ = stream.write_all(response.as_bytes());
 }
 
 fn write_response(
