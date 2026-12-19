@@ -221,6 +221,24 @@ def test_size_constants():
     assert MAX_CHECKPOINT_LINE_BYTES == 64 * 1024
 
 
+def test_canonical_checkpoints_share_strict_sequence_and_hash_rules():
+    h = AUDIT_CHAIN_GENESIS_HASH
+    last = 2**64 - 1
+    lines = f'{{"hash":"{h}", "seq":1}}\n{format_audit_anchor(last, h)}\r\n'
+    assert parse_checkpoint_anchor_bytes(lines.encode()) == [AuditAnchor(1, h), AuditAnchor(last, h)]
+    for bad in [
+        format_audit_anchor(last + 1, h),
+        format_audit_anchor(0, h),
+        format_audit_anchor(1, h),
+        format_audit_anchor(2, h[:-1] + "A"),
+        format_audit_anchor(2, h) + "x",
+        format_audit_anchor(2, h).replace(":2,", ":02,"),
+    ]:
+        data = f"{format_audit_anchor(1, h)}\n{bad}\n".encode()
+        with pytest.raises(ValueError, match="checkpoint line 2"):
+            parse_checkpoint_anchor_bytes(data)
+
+
 def test_large_checkpoint_file_streams(tmp_path):
     """Checkpoint files over the former 1 MiB whole-file cap must still parse."""
     h = AUDIT_CHAIN_GENESIS_HASH

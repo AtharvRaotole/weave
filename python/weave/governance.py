@@ -2334,14 +2334,19 @@ def parse_head_anchor_bytes(data: bytes) -> AuditAnchor:
     return parse_anchor_object(text)
 
 
-def _consume_checkpoint_line(
-    raw: bytes, *, line_no: int, last_seq: int | None
-) -> AuditAnchor:
-    """Parse one already-sliced checkpoint JSONL line (no trailing ``\\n``)."""
-    if raw.endswith(b"\r"):
-        raw = raw[:-1]
-    if len(raw) > MAX_CHECKPOINT_LINE_BYTES:
-        _anchor_fail(f"checkpoint line {line_no}: line exceeds size limit")
+# Fast path for the exact ASCII form emitted by format_audit_anchor. All
+# other shapes (including escaped keys) use the strict parser below.
+_CHECKPOINT_RECORD = re.compile(
+    rb'\{"seq":(0|[1-9][0-9]{0,19}),"hash":"(sha256:[0-9a-f]{64})"\}'
+)
+
+
+def _parse_checkpoint_record(raw: bytes, line_no: int) -> AuditAnchor:
+    match = _CHECKPOINT_RECORD.fullmatch(raw)
+    if match:
+        seq = int(match[1])
+        if seq <= _U64_MAX:
+            return AuditAnchor(seq, match[2].decode("ascii"))
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -2353,9 +2358,20 @@ def _consume_checkpoint_line(
     if all(ch in _ASCII_WHITESPACE for ch in text):
         _anchor_fail(f"checkpoint line {line_no}: blank line")
     try:
-        anchor = parse_anchor_object(text)
+        return parse_anchor_object(text)
     except ValueError as err:
         _anchor_fail(f"checkpoint line {line_no}: {err}")
+
+
+def _consume_checkpoint_line(
+    raw: bytes, *, line_no: int, last_seq: int | None
+) -> AuditAnchor:
+    """Parse one already-sliced checkpoint JSONL line (no trailing ``\\n``)."""
+    if raw.endswith(b"\r"):
+        raw = raw[:-1]
+    if len(raw) > MAX_CHECKPOINT_LINE_BYTES:
+        _anchor_fail(f"checkpoint line {line_no}: line exceeds size limit")
+    anchor = _parse_checkpoint_record(raw, line_no)
     if anchor.seq < 1:
         _anchor_fail(
             f"checkpoint line {line_no}: malformed anchor seq (checkpoint seq must be >= 1)"
