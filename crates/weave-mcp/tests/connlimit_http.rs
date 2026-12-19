@@ -195,6 +195,33 @@ fn open_slowloris(host: &str) -> TcpStream {
 }
 
 #[test]
+fn valid_request_can_arrive_in_two_writes() {
+    let server = weave_mcp::http::serve(ServerConfig::default(), opts(2, false)).unwrap();
+    let host = server.addr();
+    let mut stream = TcpStream::connect(host).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    stream
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: ")
+        .unwrap();
+    // The worker must wait for the rest of a valid request within its deadline.
+    let mut byte = [0];
+    let err = stream.peek(&mut byte).unwrap_err();
+    assert!(matches!(
+        err.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    ));
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(stream, "{host}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+}
+
+#[test]
 fn third_connection_from_same_ip_gets_503_quickly() {
     let metrics = Arc::new(Metrics::new());
     let config = ServerConfig::default().with_metrics(metrics.clone());

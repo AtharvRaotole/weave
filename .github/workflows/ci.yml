@@ -177,6 +177,14 @@ jobs:
           python tests/python/test_isolation.py
           python tests/python/test_privacy.py
           python tests/python/test_bounded_phases.py
+      - name: verify audit records with the Python 3.14 JSON decoder
+        if: matrix.python == '3.14'
+        run: |
+          python -m pip install pytest
+          python -m pytest -q tests/python/test_audit_chain.py
+      - name: check split HTTP requests and connection limits on macOS
+        if: runner.os == 'macOS'
+        run: cargo test --locked -p weave-mcp --test connlimit_http
 
   reference-mcp:
     # Official MCP reference servers, pinned by lockfiles (npm ci / pip --require-hashes).
