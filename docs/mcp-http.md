@@ -284,6 +284,14 @@ rewrites a tip pin `{"seq":N,"hash":"sha256:…"}` after every durable append;
 default 1) appends mid-chain JSONL pins. Without `--audit-chain`, the
 historical audit record format is unchanged.
 
+Use three distinct regular files in trusted directories. When external anchors
+are enabled the writer rejects symbolic links for these files. Protect the pins
+separately from the log. If someone can rewrite all three, verification cannot
+establish an independent history. Startup verifies pins in the normal log scan
+and retains the checkpoint list in memory. Use a larger checkpoint interval to
+keep that list smaller. An error updating a pin can occur after a log record has
+been durably appended. Inspect the files before retrying.
+
 `weave_gate` evaluates without running:
 
 | Argument | Required | Notes |

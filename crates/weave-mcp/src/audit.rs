@@ -173,10 +173,6 @@ impl AuditLog {
         if checkpoint.is_some() && checkpoint_every < 1 {
             return Err("--audit-checkpoint-every must be >= 1".into());
         }
-        if checkpoint_every >= 1 && checkpoint.is_none() {
-            // Allowed: every is ignored unless a checkpoint path is set.
-        }
-
         // Parent must exist before create; missing parent is a clean startup
         // error (never hang probing a FIFO under a missing directory).
         if let Some(parent) = path.parent() {
@@ -189,8 +185,8 @@ impl AuditLog {
         // closed without hanging; new and pre-existing files end owner-only.
         let mut options = OpenOptions::new();
         options.read(true).create(true).append(true);
-        let file = crate::fsutil::open_regular_file_private(path, options).map_err(|err| {
-            match err {
+        let file =
+            crate::fsutil::open_regular_file_private(path, options).map_err(|err| match err {
                 crate::fsutil::RegularFileError::Directory => {
                     "--audit-log path is a directory".to_string()
                 }
@@ -200,8 +196,7 @@ impl AuditLog {
                 crate::fsutil::RegularFileError::Unreadable => {
                     "--audit-log path is unreadable or not writable".to_string()
                 }
-            }
-        })?;
+            })?;
         let metadata = file
             .metadata()
             .map_err(|_| "--audit-log path is unreadable or not writable".to_string())?;
@@ -209,6 +204,11 @@ impl AuditLog {
             return Err("--audit-log path is unreadable or not writable".into());
         }
 
+        if head_anchor.is_some() || checkpoint.is_some() {
+            // With the log open, also detect alternate spellings on
+            // case-insensitive filesystems via the file identity.
+            check_distinct_paths(path, head_anchor, checkpoint)?;
+        }
         if let Some(p) = head_anchor {
             prepare_anchor_parent(p, "--audit-head-anchor")?;
         }
@@ -234,18 +234,11 @@ impl AuditLog {
             // Exclusive lock covers chain refresh + existing-anchor verification
             // + optional first-time head/checkpoint initialization so a truncated
             // or rewritten log cannot clobber a good external pin on restart.
-            inner.file.lock().map_err(|err| {
-                format!("--audit-log `{}`: lock failed: {err}", path.display())
-            })?;
-            let init = (|| {
-                refresh_chain_locked(&mut inner, path)?;
-                init_anchors_locked(
-                    &mut inner,
-                    path,
-                    head_anchor_path.as_deref(),
-                    checkpoint_path.as_deref(),
-                )
-            })();
+            inner
+                .file
+                .lock()
+                .map_err(|err| format!("--audit-log `{}`: lock failed: {err}", path.display()))?;
+            let init = init_anchors_locked(&mut inner, path, head_anchor, checkpoint);
             let unlock = inner.file.unlock();
             init?;
             unlock.map_err(|err| format!("audit log unlock failed: {err}"))?;
@@ -298,8 +291,8 @@ impl AuditLog {
             return Ok(());
         }
 
-        let head_path = self.head_anchor_path.clone();
-        let checkpoint_path = self.checkpoint_path.clone();
+        let head_path = self.head_anchor_path.as_deref();
+        let checkpoint_path = self.checkpoint_path.as_deref();
         let checkpoint_every = self.checkpoint_every;
         with_file_lock(&mut inner, &self.path, |inner| {
             let mut obj = event_json_map(event);
@@ -346,10 +339,10 @@ impl AuditLog {
             // External anchors MUST update before releasing the exclusive
             // audit-log lock so concurrent writers cannot interleave
             // checkpoint lines or regress the head tip.
-            if let Some(head_path) = &head_path {
+            if let Some(head_path) = head_path {
                 write_head_anchor_atomic(head_path, line_no, &entry_hash)?;
             }
-            if let Some(checkpoint_path) = &checkpoint_path {
+            if let Some(checkpoint_path) = checkpoint_path {
                 if line_no.is_multiple_of(checkpoint_every) {
                     append_checkpoint_anchor(checkpoint_path, line_no, &entry_hash)?;
                 }
@@ -357,6 +350,52 @@ impl AuditLog {
             Ok(())
         })
     }
+}
+
+/// Check destinations before opening or creating them. A head is replaced on
+/// every append, while the log and checkpoint history are append-only.
+fn check_distinct_paths(
+    log: &Path,
+    head: Option<&Path>,
+    checkpoint: Option<&Path>,
+) -> Result<(), String> {
+    const OVERLAP: &str = "audit log, head and checkpoint must be distinct files";
+    let mut names = Vec::new();
+    #[cfg(unix)]
+    let mut identities = Vec::new();
+    for path in [Some(log), head, checkpoint].into_iter().flatten() {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let dir = parent
+            .canonicalize()
+            .map_err(|_| "cannot resolve audit file parent")?;
+        let name = dir.join(path.file_name().ok_or("expected an audit file name")?);
+        if names.contains(&name) {
+            return Err(OVERLAP.into());
+        }
+        names.push(name);
+        match path.symlink_metadata() {
+            Ok(meta) => {
+                if meta.is_symlink() {
+                    return Err("audit files with external anchors must not be symlinks".into());
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    let id = (meta.dev(), meta.ino());
+                    if identities.contains(&id) {
+                        return Err(OVERLAP.into());
+                    }
+                    identities.push(id);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("cannot check audit file metadata".into()),
+        }
+    }
+    Ok(())
 }
 
 fn prepare_anchor_parent(path: &Path, flag: &str) -> Result<(), String> {
@@ -371,7 +410,7 @@ fn prepare_anchor_parent(path: &Path, flag: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// After a verified chain refresh under exclusive lock: check any existing
+/// During the initial chain refresh under exclusive lock, check any existing
 /// external anchors against the log tip / entry hashes, then initialize missing
 /// files. Never clobber a mismatched pin — fail closed so truncation /
 /// rewrite-from-genesis across restarts stays detectable.
@@ -385,44 +424,54 @@ fn init_anchors_locked(
     head_path: Option<&Path>,
     checkpoint_path: Option<&Path>,
 ) -> Result<(), String> {
-    let tip_seq = inner.next_seq.saturating_sub(1);
-    let tip_hash = if tip_seq == 0 {
-        AUDIT_CHAIN_GENESIS_HASH.to_string()
-    } else {
-        inner.prev_hash.clone()
-    };
+    let head = head_path.map(try_load_head_anchor).transpose()?.flatten();
+    let pins = checkpoint_path
+        .map(try_load_checkpoint_anchors)
+        .transpose()?
+        .flatten();
+    let checkpoint_needs_create = checkpoint_path.is_some() && pins.is_none();
+    let mut pending = pins.as_deref().unwrap_or_default().iter().peekable();
 
-    // Collect seq→entry_hash for prefix checks (empty when tip_seq == 0).
-    let entry_hashes = if tip_seq == 0 {
-        Vec::new()
-    } else {
-        collect_entry_hashes_locked(inner, audit_path)?
-    };
-
-    let mut checkpoint_needs_create = false;
-    if let Some(path) = checkpoint_path {
-        match try_load_checkpoint_anchors(path)? {
-            None => {
-                checkpoint_needs_create = true;
+    // Compare the sorted pins during the normal verification pass. Never
+    // copy the log or keep a second index of every verified event in RAM.
+    refresh_chain_locked(inner, audit_path, |seq, hash| {
+        if let Some(pin) = pending.next_if(|pin| pin.seq == seq) {
+            if pin.hash != hash {
+                return Err(format!(
+                    "existing checkpoint hash mismatch at seq {seq} (refusing to continue)"
+                ));
             }
-            Some(pins) => {
-                verify_checkpoints_against_log(&pins, tip_seq, &entry_hashes)?;
-            }
+        }
+        if head
+            .as_ref()
+            .is_some_and(|pin| pin.seq == seq && pin.hash != hash)
+        {
+            return Err("existing head anchor hash mismatch (refusing to overwrite)".into());
+        }
+        Ok(())
+    })?;
+    if let Some(pin) = pending.next() {
+        return Err(format!(
+            "audit log does not reach existing checkpoint seq {} (refusing to continue)",
+            pin.seq
+        ));
+    }
+    let tip_seq = inner.next_seq - 1;
+    if let Some(pin) = &head {
+        if tip_seq == 0 && (pin.seq != 0 || pin.hash != AUDIT_CHAIN_GENESIS_HASH) {
+            return Err(
+                "empty audit log does not match existing head anchor (refusing to overwrite)"
+                    .into(),
+            );
+        }
+        if pin.seq > tip_seq || (pin.seq == 0 && tip_seq != 0) {
+            return Err("existing head anchor sequence mismatch (refusing to overwrite)".into());
         }
     }
 
     if let Some(path) = head_path {
-        match try_load_head_anchor(path)? {
-            None => {
-                write_head_anchor_atomic(path, tip_seq, &tip_hash)?;
-            }
-            Some(existing) => {
-                verify_head_against_log(&existing, tip_seq, &tip_hash, &entry_hashes)?;
-                // Advance tip pin only when the log grew past a still-valid older tip.
-                if existing.seq != tip_seq || existing.hash != tip_hash {
-                    write_head_anchor_atomic(path, tip_seq, &tip_hash)?;
-                }
-            }
+        if head.is_none_or(|pin| pin.seq != tip_seq) {
+            write_head_anchor_atomic(path, tip_seq, &inner.prev_hash)?;
         }
     }
 
@@ -430,9 +479,9 @@ fn init_anchors_locked(
     if checkpoint_needs_create {
         if let Some(path) = checkpoint_path {
             let mut opts = OpenOptions::new();
-            opts.write(true).create(true).append(true);
-            let _ = crate::fsutil::open_regular_file_private(path, opts).map_err(|err| {
-                match err {
+            opts.write(true).create_new(true);
+            let _ =
+                crate::fsutil::open_regular_file_private(path, opts).map_err(|err| match err {
                     crate::fsutil::RegularFileError::Directory => {
                         "--audit-checkpoint path is a directory".to_string()
                     }
@@ -442,181 +491,18 @@ fn init_anchors_locked(
                     crate::fsutil::RegularFileError::Unreadable => {
                         "--audit-checkpoint path is unreadable or not writable".to_string()
                     }
-                }
-            })?;
+                })?;
         }
     }
 
-    // Restore append position after any collect scan.
-    let _ = inner.file.seek(SeekFrom::End(0));
     Ok(())
-}
-
-fn verify_head_against_log(
-    existing: &AuditAnchor,
-    tip_seq: u64,
-    tip_hash: &str,
-    entry_hashes: &[(u64, String)],
-) -> Result<(), String> {
-    if tip_seq == 0 {
-        if existing.seq != 0 || existing.hash != AUDIT_CHAIN_GENESIS_HASH {
-            return Err(
-                "empty audit log does not match existing head anchor (refusing to overwrite)"
-                    .into(),
-            );
-        }
-        return Ok(());
-    }
-    if existing.seq > tip_seq {
-        return Err(format!(
-            "audit log does not reach existing head anchor seq {} (refusing to overwrite)",
-            existing.seq
-        ));
-    }
-    if existing.seq == tip_seq {
-        if existing.hash != tip_hash {
-            return Err(
-                "existing head anchor hash mismatch at tip (refusing to overwrite)".into(),
-            );
-        }
-        return Ok(());
-    }
-    // Prefix: older tip must still match the entry at that seq.
-    let Some((_, hash)) = entry_hashes.iter().find(|(s, _)| *s == existing.seq) else {
-        return Err(format!(
-            "existing head anchor seq {} missing from audit log (refusing to overwrite)",
-            existing.seq
-        ));
-    };
-    if hash != &existing.hash {
-        return Err(
-            "existing head anchor hash mismatch (refusing to overwrite)".into(),
-        );
-    }
-    Ok(())
-}
-
-fn verify_checkpoints_against_log(
-    pins: &[AuditAnchor],
-    tip_seq: u64,
-    entry_hashes: &[(u64, String)],
-) -> Result<(), String> {
-    // Single-pass merge: both sides are strictly increasing in `seq`.
-    let mut i = 0usize;
-    for pin in pins {
-        if pin.seq > tip_seq {
-            return Err(format!(
-                "audit log does not reach existing checkpoint seq {} (refusing to continue)",
-                pin.seq
-            ));
-        }
-        while i < entry_hashes.len() && entry_hashes[i].0 < pin.seq {
-            i += 1;
-        }
-        if i >= entry_hashes.len() || entry_hashes[i].0 != pin.seq {
-            return Err(format!(
-                "existing checkpoint seq {} missing from audit log (refusing to continue)",
-                pin.seq
-            ));
-        }
-        if entry_hashes[i].1 != pin.hash {
-            return Err(format!(
-                "existing checkpoint hash mismatch at seq {} (refusing to continue)",
-                pin.seq
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Re-read verified chain entries under lock; returns `(seq, entry_hash)` pairs.
-fn collect_entry_hashes_locked(
-    inner: &mut AuditInner,
-    path: &Path,
-) -> Result<Vec<(u64, String)>, String> {
-    inner
-        .file
-        .seek(SeekFrom::Start(0))
-        .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
-    // Read exactly the verified prefix into memory so BufRead buffering cannot
-    // advance the fd past `last_known_len`.
-    let mut prefix = vec![0u8; inner.last_known_len as usize];
-    inner.file.read_exact(&mut prefix).map_err(|err| {
-        format!("--audit-log `{}`: {err}", path.display())
-    })?;
-    let mut cursor = std::io::Cursor::new(prefix);
-    let mut out = Vec::new();
-    let mut line_no = 0u64;
-    loop {
-        let next = line_no + 1;
-        let Some((raw, terminated)) =
-            read_line_bounded_buf(&mut cursor, MAX_AUDIT_LINE_BYTES).map_err(|err| {
-                format!("--audit-log `{}` line {next}: {err}", path.display())
-            })?
-        else {
-            break;
-        };
-        line_no = next;
-        if !terminated {
-            return Err(format!(
-                "--audit-log `{}` has a truncated line",
-                path.display()
-            ));
-        }
-        let mut bytes = raw;
-        if bytes.last() == Some(&b'\r') {
-            bytes.pop();
-        }
-        if bytes.iter().all(|b| b.is_ascii_whitespace()) {
-            return Err(format!(
-                "--audit-log `{}` line {line_no}: blank line in chained audit log",
-                path.display()
-            ));
-        }
-        let text = std::str::from_utf8(&bytes).map_err(|_| {
-            format!(
-                "--audit-log `{}` line {line_no}: not valid UTF-8 JSON",
-                path.display()
-            )
-        })?;
-        let value: Json = serde_json::from_str(text).map_err(|_| {
-            format!(
-                "--audit-log `{}` line {line_no}: malformed JSON",
-                path.display()
-            )
-        })?;
-        let obj = value.as_object().ok_or_else(|| {
-            format!(
-                "--audit-log `{}` line {line_no}: expected a JSON object",
-                path.display()
-            )
-        })?;
-        let seq = obj
-            .get("seq")
-            .and_then(|v| v.as_u64())
-            .ok_or_else(|| {
-                format!(
-                    "--audit-log `{}` line {line_no}: missing seq",
-                    path.display()
-                )
-            })?;
-        let hash = obj
-            .get("entry_hash")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| {
-                format!(
-                    "--audit-log `{}` line {line_no}: missing entry_hash",
-                    path.display()
-                )
-            })?
-            .to_string();
-        out.push((seq, hash));
-    }
-    Ok(out)
 }
 
 fn try_load_head_anchor(path: &Path) -> Result<Option<AuditAnchor>, String> {
-    if !path.exists() {
+    if !path
+        .try_exists()
+        .map_err(|_| "cannot inspect anchor path")?
+    {
         return Ok(None);
     }
     let bytes = crate::fsutil::read_regular_file_bounded(path, MAX_HEAD_ANCHOR_BYTES as u64)
@@ -644,7 +530,10 @@ fn try_load_head_anchor(path: &Path) -> Result<Option<AuditAnchor>, String> {
 }
 
 fn try_load_checkpoint_anchors(path: &Path) -> Result<Option<Vec<AuditAnchor>>, String> {
-    if !path.exists() {
+    if !path
+        .try_exists()
+        .map_err(|_| "cannot inspect anchor path")?
+    {
         return Ok(None);
     }
     let mut file = crate::fsutil::open_regular_file(path).map_err(|err| match err {
@@ -685,9 +574,9 @@ fn write_head_anchor_atomic(path: &Path, seq: u64, hash: &str) -> Result<(), Str
 
     {
         let mut opts = OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        let mut file = crate::fsutil::open_regular_file_private(&tmp, opts).map_err(|err| {
-            match err {
+        opts.write(true).create_new(true);
+        let mut file =
+            crate::fsutil::open_regular_file_private(&tmp, opts).map_err(|err| match err {
                 crate::fsutil::RegularFileError::Directory => {
                     "--audit-head-anchor path is a directory".to_string()
                 }
@@ -697,8 +586,7 @@ fn write_head_anchor_atomic(path: &Path, seq: u64, hash: &str) -> Result<(), Str
                 crate::fsutil::RegularFileError::Unreadable => {
                     "--audit-head-anchor path is unreadable or not writable".to_string()
                 }
-            }
-        })?;
+            })?;
         file.write_all(body.as_bytes())
             .map_err(|err| format!("audit head anchor write: {err}"))?;
         file.flush()
@@ -719,8 +607,8 @@ fn append_checkpoint_anchor(path: &Path, seq: u64, hash: &str) -> Result<(), Str
     line.push('\n');
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).append(true);
-    let mut file = crate::fsutil::open_regular_file_private(path, opts).map_err(|err| {
-        match err {
+    let mut file =
+        crate::fsutil::open_regular_file_private(path, opts).map_err(|err| match err {
             crate::fsutil::RegularFileError::Directory => {
                 "--audit-checkpoint path is a directory".to_string()
             }
@@ -730,8 +618,7 @@ fn append_checkpoint_anchor(path: &Path, seq: u64, hash: &str) -> Result<(), Str
             crate::fsutil::RegularFileError::Unreadable => {
                 "--audit-checkpoint path is unreadable or not writable".to_string()
             }
-        }
-    })?;
+        })?;
     file.write_all(line.as_bytes())
         .map_err(|err| format!("audit checkpoint write: {err}"))?;
     file.flush()
@@ -792,7 +679,7 @@ fn with_file_lock<T>(
         .map_err(|err| format!("audit log lock failed: {err}"))?;
     let result = (|| {
         ensure_same_inode(inner, path)?;
-        refresh_chain_locked(inner, path)?;
+        refresh_chain_locked(inner, path, |_, _| Ok(()))?;
         body(inner)
     })();
     let unlock = inner.file.unlock();
@@ -808,9 +695,8 @@ fn with_file_lock<T>(
 #[cfg(unix)]
 fn ensure_same_inode(inner: &AuditInner, path: &Path) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
-    let path_meta = std::fs::metadata(path).map_err(|_| {
-        "audit log file was replaced or removed".to_string()
-    })?;
+    let path_meta = std::fs::metadata(path)
+        .map_err(|_| "audit log file was replaced or removed".to_string())?;
     let file_meta = inner
         .file
         .metadata()
@@ -833,7 +719,11 @@ fn ensure_same_inode(_inner: &AuditInner, _path: &Path) -> Result<(), String> {
 /// truncated trailing line (no final `\n`), oversized lines, or any chain
 /// mismatch. On success advances `(next_seq, prev_hash, last_known_len,
 /// last_entry_offset, last_line_sha256, physical_line_count)`.
-fn refresh_chain_locked(inner: &mut AuditInner, path: &Path) -> Result<(), String> {
+fn refresh_chain_locked(
+    inner: &mut AuditInner,
+    path: &Path,
+    mut verify_pin: impl FnMut(u64, &str) -> Result<(), String>,
+) -> Result<(), String> {
     let end = inner
         .file
         .seek(SeekFrom::End(0))
@@ -877,13 +767,12 @@ fn refresh_chain_locked(inner: &mut AuditInner, path: &Path) -> Result<(), Strin
 
     loop {
         let next_line = line_no + 1;
-        let (raw, terminated) =
-            match read_line_bounded_buf(&mut reader, MAX_AUDIT_LINE_BYTES).map_err(|err| {
-                format!("--audit-log `{}` line {next_line}: {err}", path.display())
-            })? {
-                None => break,
-                Some(pair) => pair,
-            };
+        let (raw, terminated) = match read_line_bounded_buf(&mut reader, MAX_AUDIT_LINE_BYTES)
+            .map_err(|err| format!("--audit-log `{}` line {next_line}: {err}", path.display()))?
+        {
+            None => break,
+            Some(pair) => pair,
+        };
         // Include the trailing `\n` in consumed when present.
         let line_bytes = raw.len() as u64 + u64::from(terminated);
         let entry_start = catchup_start
@@ -935,6 +824,7 @@ fn refresh_chain_locked(inner: &mut AuditInner, path: &Path) -> Result<(), Strin
 
         let entry_hash = verify_audit_chain_value(line_no, &value, expected_seq, &expected_prev)
             .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
+        verify_pin(expected_seq, &entry_hash)?;
         expected_prev = entry_hash;
         expected_seq = next_audit_seq(expected_seq, line_no)
             .map_err(|err| format!("--audit-log `{}`: {err}", path.display()))?;
@@ -1122,17 +1012,14 @@ mod tests {
             if line.trim().is_empty() {
                 continue;
             }
-            let value: Json = serde_json::from_str(line).map_err(|_| "malformed JSON".to_string())?;
-            let hash = verify_audit_chain_value(
-                (idx + 1) as u64,
-                &value,
-                expected_seq,
-                &expected_prev,
-            )
-            .map_err(|e| e.to_string())?;
+            let value: Json =
+                serde_json::from_str(line).map_err(|_| "malformed JSON".to_string())?;
+            let hash =
+                verify_audit_chain_value((idx + 1) as u64, &value, expected_seq, &expected_prev)
+                    .map_err(|e| e.to_string())?;
             expected_prev = hash;
-            expected_seq = next_audit_seq(expected_seq, (idx + 1) as u64)
-                .map_err(|e| e.to_string())?;
+            expected_seq =
+                next_audit_seq(expected_seq, (idx + 1) as u64).map_err(|e| e.to_string())?;
             n += 1;
         }
         Ok(n)
@@ -1300,10 +1187,7 @@ mod tests {
             .unwrap();
 
         let err = log.write(&sample_event(AuditDecision::Error)).unwrap_err();
-        assert!(
-            err.contains("shrank") || err.contains("truncated"),
-            "{err}"
-        );
+        assert!(err.contains("shrank") || err.contains("truncated"), "{err}");
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1461,8 +1345,61 @@ mod tests {
         fs::write(&replacement, "").unwrap();
         fs::rename(&replacement, &path).unwrap();
 
-        let err = log.write(&sample_event(AuditDecision::Allowed)).unwrap_err();
+        let err = log
+            .write(&sample_event(AuditDecision::Allowed))
+            .unwrap_err();
         assert!(err.contains("replaced or removed"), "{err}");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn anchor_files_cannot_alias_the_log_or_each_other() {
+        let dir = tmp("anchor-paths");
+        let path = dir.join("audit.jsonl");
+        let head = dir.join("head.json");
+        let alias = dir.join(".").join("head.json");
+        assert!(AuditLog::open_with_anchors(&path, true, Some(&head), Some(&alias), 1).is_err());
+        assert!(!head.exists());
+        assert!(AuditLog::open_with_anchors(&path, true, None, Some(&path), 1).is_err());
+        assert!(AuditLog::open_with_anchors(&path, true, Some(&path), None, 1).is_err());
+        #[cfg(unix)]
+        {
+            fs::write(&path, "").unwrap();
+            fs::hard_link(&path, &head).unwrap();
+            assert!(AuditLog::open_with_anchors(&path, true, None, Some(&head), 1).is_err());
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn restart_verifies_older_pins_before_advancing_the_head() {
+        let dir = tmp("anchor-prefix");
+        let path = dir.join("audit.jsonl");
+        let head = dir.join("head.json");
+        let checkpoint = dir.join("checkpoint.jsonl");
+        let open = || AuditLog::open_with_anchors(&path, true, Some(&head), Some(&checkpoint), 1);
+        let log = open().unwrap();
+        log.write(&sample_event(AuditDecision::Allowed)).unwrap();
+        drop(log);
+        let saved = fs::read(&head).unwrap();
+        let log = AuditLog::open_with_chain(&path, true).unwrap();
+        log.write(&sample_event(AuditDecision::Denied)).unwrap();
+        drop(log);
+        let wrong = format!("{}\n", format_audit_anchor(1, AUDIT_CHAIN_GENESIS_HASH));
+        fs::write(&checkpoint, &wrong).unwrap();
+        assert!(open().is_err());
+        assert_eq!(fs::read(&head).unwrap(), saved);
+        fs::write(&checkpoint, &saved).unwrap();
+        fs::write(&head, &wrong).unwrap();
+        assert!(open().is_err());
+        fs::write(&head, saved).unwrap();
+        drop(open().unwrap());
+        assert_eq!(
+            parse_head_anchor_bytes(&fs::read(&head).unwrap())
+                .unwrap()
+                .seq,
+            2
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1505,8 +1442,7 @@ mod tests {
         let path = dir.join("audit.jsonl");
         let head = dir.join("head.anchor.json");
         {
-            let log =
-                AuditLog::open_with_anchors(&path, true, Some(&head), None, 1).unwrap();
+            let log = AuditLog::open_with_anchors(&path, true, Some(&head), None, 1).unwrap();
             log.write(&sample_event(AuditDecision::Allowed)).unwrap();
             log.write(&sample_event(AuditDecision::Denied)).unwrap();
         }
@@ -1533,8 +1469,7 @@ mod tests {
         let path = dir.join("audit.jsonl");
         let head = dir.join("head.anchor.json");
         {
-            let log =
-                AuditLog::open_with_anchors(&path, true, Some(&head), None, 1).unwrap();
+            let log = AuditLog::open_with_anchors(&path, true, Some(&head), None, 1).unwrap();
             log.write(&sample_event(AuditDecision::Allowed)).unwrap();
         }
         let head_before = fs::read_to_string(&head).unwrap();
@@ -1553,7 +1488,11 @@ mod tests {
         fs::write(&head, b"").unwrap();
         let err = AuditLog::open_with_anchors(&path, true, Some(&head), None, 1).unwrap_err();
         assert!(err.contains("empty"), "{err}");
-        assert_eq!(fs::metadata(&head).unwrap().len(), 0, "must not overwrite empty head");
+        assert_eq!(
+            fs::metadata(&head).unwrap().len(),
+            0,
+            "must not overwrite empty head"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1566,16 +1505,12 @@ mod tests {
         // Corrupt existing head so startup verification fails.
         fs::write(
             &head,
-            format!(
-                "{}\n",
-                format_audit_anchor(1, AUDIT_CHAIN_GENESIS_HASH)
-            ),
+            format!("{}\n", format_audit_anchor(1, AUDIT_CHAIN_GENESIS_HASH)),
         )
         .unwrap();
         // Empty log cannot match seq=1 head.
-        let err =
-            AuditLog::open_with_anchors(&path, true, Some(&head), Some(&checkpoint), 1)
-                .unwrap_err();
+        let err = AuditLog::open_with_anchors(&path, true, Some(&head), Some(&checkpoint), 1)
+            .unwrap_err();
         assert!(
             err.contains("refusing") || err.contains("empty audit log"),
             "{err}"
@@ -1594,8 +1529,8 @@ mod tests {
         let head = dir.join("head.anchor.json");
         let checkpoint = dir.join("ckpt.anchor.jsonl");
         // Seed empty anchors via first open.
-        let seed = AuditLog::open_with_anchors(&path, true, Some(&head), Some(&checkpoint), 1)
-            .unwrap();
+        let seed =
+            AuditLog::open_with_anchors(&path, true, Some(&head), Some(&checkpoint), 1).unwrap();
         drop(seed);
 
         let a = Arc::new(
@@ -1636,8 +1571,8 @@ mod tests {
             assert_eq!(entry["entry_hash"].as_str().unwrap(), pin.hash);
         }
 
-        let head_pin = parse_head_anchor_bytes(fs::read_to_string(&head).unwrap().trim().as_bytes())
-            .unwrap();
+        let head_pin =
+            parse_head_anchor_bytes(fs::read_to_string(&head).unwrap().trim().as_bytes()).unwrap();
         assert_eq!(head_pin.seq, 30);
         assert_eq!(
             head_pin.hash,
