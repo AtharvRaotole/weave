@@ -283,6 +283,7 @@ result, effect/status, and related field differences.
 weave audit LOG_PATH [--format text|json] [--filter-decision allowed|denied|error]
             [--fail-on-denied] [--verify-chain]
             [--expected-head sha256:HEX] [--anchor SEQ:sha256:HEX]
+            [--head-anchor PATH] [--checkpoint PATH]
 ```
 
 Validates and summarizes a JSONL audit log written by `weave-mcp --audit-log`
@@ -311,6 +312,8 @@ Flags:
 | `--verify-chain` | Verify the full SHA-256 hash chain (`seq` / `prev_hash` / `entry_hash`) across **every** JSONL line (independent of `--filter-decision`). Empty logs verify as an empty chain whose `chain_head` is the genesis sentinel. Failures name the 1-based line and never echo raw contents. |
 | `--expected-head sha256:HEX` | Requires `--verify-chain`. After a successful chain verify, require the final `chain_head` equal this digest (strict `sha256:` + 64 lowercase hex). Empty logs match only the genesis sentinel. Mismatch exits 1 naming expected vs actual. |
 | `--anchor SEQ:sha256:HEX` | Requires `--verify-chain`. During streaming verify, require entry `SEQ` (`u64 >= 1`, no leading zeros) to have this `entry_hash`. If the log never reaches `SEQ` (truncated/rolled back/empty), exit 1. May be combined with `--expected-head`. |
+| `--head-anchor PATH` | Requires `--verify-chain`. Load a weave-mcp head-anchor file (`{"seq":N,"hash":"sha256:…"}`, max 4 KiB, regular file only) and require the verified tip `(chain_last_seq, chain_head)` to match. `seq == 0` pins an empty log to the genesis head. |
+| `--checkpoint PATH` | Requires `--verify-chain`. Load a weave-mcp checkpoint-anchor JSONL file (strictly increasing `seq >= 1`, streamed with a per-line cap; no whole-file size limit) and require each pin's `entry_hash` during streaming verify. Empty checkpoint files are a no-op. |
 
 Examples:
 
@@ -322,6 +325,11 @@ weave audit /var/log/weave/audit.jsonl --verify-chain \
 # Pin a checkpoint mid-chain while the log continues to grow.
 weave audit /var/log/weave/audit.jsonl --verify-chain \
   --anchor 42:sha256:abcd...ef01 --format json
+
+# Verify against weave-mcp --audit-head-anchor / --audit-checkpoint files.
+weave audit /var/log/weave/audit.jsonl --verify-chain \
+  --head-anchor /var/log/weave/head.anchor.json \
+  --checkpoint /var/log/weave/checkpoints.anchor.jsonl
 ```
 
 Summary (text and JSON) includes total events (and filtered count when filtered),

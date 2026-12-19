@@ -277,8 +277,20 @@ lines, or gaps). Chain updates use exclusive `File::lock`, a Unix
 `(st_dev, st_ino)` swap guard, last-entry tail-byte re-hash before catch-up,
 and `flush` + `sync_data`; in-memory chain state advances only after a durable
 write. Verify offline with `weave audit LOG --verify-chain` (optional
-`--expected-head` / `--anchor` for external checkpoints). Without
-`--audit-chain`, the historical audit record format is unchanged.
+`--expected-head` / `--anchor` / `--head-anchor PATH` / `--checkpoint PATH`
+for external checkpoints). Optional `--audit-head-anchor PATH` atomically
+rewrites a tip pin `{"seq":N,"hash":"sha256:…"}` after every durable append;
+`--audit-checkpoint PATH` (with optional `--audit-checkpoint-every N`,
+default 1) appends mid-chain JSONL pins. Without `--audit-chain`, the
+historical audit record format is unchanged.
+
+Use three distinct regular files in trusted directories. When external anchors
+are enabled the writer rejects symbolic links for these files. Protect the pins
+separately from the log. If someone can rewrite all three, verification cannot
+establish an independent history. Startup verifies pins in the normal log scan
+and retains the checkpoint list in memory. Use a larger checkpoint interval to
+keep that list smaller. An error updating a pin can occur after a log record has
+been durably appended. Inspect the files before retrying.
 
 `weave_gate` evaluates without running:
 

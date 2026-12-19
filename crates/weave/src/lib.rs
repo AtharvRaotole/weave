@@ -63,9 +63,11 @@ pub use value::Value;
 pub mod governance;
 
 pub use governance::{
-    compute_audit_entry_hash, compute_audit_entry_hash_value, is_audit_chain_hash, next_audit_seq,
-    sha256_hex_prefixed, verify_audit_chain_entry, verify_audit_chain_value, AuditChainError,
-    AUDIT_CHAIN_GENESIS_HASH,
+    compute_audit_entry_hash, compute_audit_entry_hash_value, format_audit_anchor,
+    is_audit_chain_hash, next_audit_seq, parse_anchor_object, parse_checkpoint_anchor_bytes,
+    parse_checkpoint_anchor_reader, parse_head_anchor_bytes, sha256_hex_prefixed,
+    verify_audit_chain_entry, verify_audit_chain_value, AuditAnchor, AuditAnchorError,
+    AuditChainError, AUDIT_CHAIN_GENESIS_HASH, MAX_CHECKPOINT_LINE_BYTES, MAX_HEAD_ANCHOR_BYTES,
 };
 #[cfg(weave_vt)]
 pub use rt::vclock;

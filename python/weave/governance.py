@@ -28,8 +28,11 @@ from weave.errors import ToolError, describe_exception
 
 __all__ = [
     "AUDIT_CHAIN_GENESIS_HASH",
+    "MAX_CHECKPOINT_LINE_BYTES",
+    "MAX_HEAD_ANCHOR_BYTES",
     "MAX_POLICY_BYTES",
     "ApprovalReceipt",
+    "AuditAnchor",
     "AuditChainResult",
     "CedarPolicy",
     "IndeterminateWriteError",
@@ -47,9 +50,12 @@ __all__ = [
     "canonical_json",
     "compute_audit_entry_hash",
     "evaluate_policy",
+    "format_audit_anchor",
     "idempotency_key",
     "issue_receipt",
     "load_policy_file",
+    "parse_checkpoint_anchor_bytes",
+    "parse_head_anchor_bytes",
     "parse_policy_bytes",
     "parse_policy_str",
     "plan_hash",
@@ -65,11 +71,18 @@ AUDIT_CHAIN_GENESIS_HASH = (
     "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 )
 
+# External audit-chain head / checkpoint anchor file caps (parity with Rust
+# ``weave::governance::audit_anchor``). Checkpoint files are streamed with a
+# per-line cap only — there is no whole-file size limit.
+MAX_HEAD_ANCHOR_BYTES = 4096
+MAX_CHECKPOINT_LINE_BYTES = 64 * 1024
+
 _AUDIT_MAX_LINE_BYTES = 1_048_576
 # Match serde_json's default recursion budget, counting the root object.
 _AUDIT_MAX_DEPTH = 127
 _AUDIT_DECISIONS = frozenset({"allowed", "denied", "error"})
 _SHA256_HEX_LEN = 64
+_ASCII_WHITESPACE = frozenset(" \t\n\r\v\f")
 
 EffectName = Literal["pure", "read", "reversible", "irreversible"]
 PolicyEffect = Literal["allow", "deny", "require_approval"]
@@ -2108,6 +2121,512 @@ def is_audit_chain_hash(value: object) -> bool:
     return all(c in "0123456789abcdef" for c in hex_part)
 
 
+# ---- external audit-chain head / checkpoint anchors ------------------------
+
+
+@dataclass(frozen=True)
+class AuditAnchor:
+    """One external anchor pin: chain ``seq`` + verified ``entry_hash`` / head."""
+
+    seq: int
+    hash: str
+
+
+def format_audit_anchor(seq: int, hash: str) -> str:
+    """Serialize one anchor record as compact JSON (canonical writer form)."""
+    return f'{{"seq":{seq},"hash":"{hash}"}}'
+
+
+def _anchor_fail(message: str) -> None:
+    raise ValueError(message)
+
+
+def _anchor_skip_ws(data: bytes, i: int) -> int:
+    n = len(data)
+    while i < n and data[i] in (0x20, 0x09, 0x0A, 0x0D):
+        i += 1
+    return i
+
+
+def _anchor_read_json_string(data: bytes, i: int) -> tuple[str, int]:
+    """Decode one JSON string; reject lone surrogates and control bytes."""
+    n = len(data)
+    if i >= n or data[i] != 0x22:  # "
+        _anchor_fail("malformed anchor JSON")
+    j = i + 1
+    out: list[str] = []
+    while j < n:
+        b = data[j]
+        if b == 0x5C:  # \
+            j += 1
+            if j >= n:
+                _anchor_fail("malformed anchor JSON")
+            esc = data[j]
+            if esc in (0x22, 0x5C, 0x2F):  # " \ /
+                out.append(chr(esc))
+            elif esc == 0x62:  # b
+                out.append("\b")
+            elif esc == 0x66:  # f
+                out.append("\f")
+            elif esc == 0x6E:  # n
+                out.append("\n")
+            elif esc == 0x72:  # r
+                out.append("\r")
+            elif esc == 0x74:  # t
+                out.append("\t")
+            elif esc == 0x75:  # u
+                if j + 4 >= n:
+                    _anchor_fail("malformed anchor JSON")
+                hex_bytes = data[j + 1 : j + 5]
+                # Strict ASCII hex only — reject ``+``, whitespace, ``_``, etc.
+                # that Python ``int(..., 16)`` would otherwise accept.
+                if not all(
+                    (0x30 <= b <= 0x39) or (0x41 <= b <= 0x46) or (0x61 <= b <= 0x66)
+                    for b in hex_bytes
+                ):
+                    _anchor_fail("malformed anchor JSON")
+                try:
+                    hex_part = hex_bytes.decode("ascii")
+                    code = int(hex_part, 16)
+                except (UnicodeDecodeError, ValueError):
+                    _anchor_fail("malformed anchor JSON")
+                # Reject lone surrogates (parity with Rust ``char::from_u32``).
+                if 0xD800 <= code <= 0xDFFF:
+                    _anchor_fail("malformed anchor JSON")
+                out.append(chr(code))
+                j += 4
+            else:
+                _anchor_fail("malformed anchor JSON")
+            j += 1
+            continue
+        if b == 0x22:  # "
+            return "".join(out), j + 1
+        if b < 0x20:
+            _anchor_fail("malformed anchor JSON")
+        # Consume one UTF-8 scalar from the remaining bytes.
+        rest = data[j:]
+        try:
+            ch = rest.decode("utf-8")[0]
+        except (UnicodeDecodeError, IndexError):
+            _anchor_fail("anchor file is not valid UTF-8")
+        out.append(ch)
+        j += len(ch.encode("utf-8"))
+    _anchor_fail("malformed anchor JSON")
+    raise AssertionError("unreachable")
+
+
+def _anchor_read_u64_token(data: bytes, i: int) -> tuple[int, int]:
+    """Strict ``^(0|[1-9][0-9]*)$`` with value ``<= 2**64-1``."""
+    n = len(data)
+    if i >= n:
+        _anchor_fail(
+            "malformed anchor seq (expected unsigned decimal integer with no leading zeros)"
+        )
+    start = i
+    j = i
+    while j < n and 0x30 <= data[j] <= 0x39:
+        j += 1
+    if j == start:
+        _anchor_fail(
+            "malformed anchor seq (expected unsigned decimal integer with no leading zeros)"
+        )
+    if j < n and data[j] in (0x2E, 0x65, 0x45, 0x2B, 0x2D):  # . e E + -
+        _anchor_fail(
+            "malformed anchor seq (expected unsigned decimal integer with no leading zeros)"
+        )
+    try:
+        token = data[start:j].decode("ascii")
+    except UnicodeDecodeError:
+        _anchor_fail(
+            "malformed anchor seq (expected unsigned decimal integer with no leading zeros)"
+        )
+    if not _U64_TOKEN_RE.fullmatch(token):
+        _anchor_fail(
+            "malformed anchor seq (expected unsigned decimal integer with no leading zeros)"
+        )
+    value = int(token)
+    if value > _U64_MAX:
+        _anchor_fail(
+            "malformed anchor seq (expected unsigned decimal integer with no leading zeros)"
+        )
+    return value, j
+
+
+def parse_anchor_object(text: str) -> AuditAnchor:
+    """Parse one ``{\"seq\":…,\"hash\":…}`` object (optional surrounding WS)."""
+    data = text.encode("utf-8")
+    i = _anchor_skip_ws(data, 0)
+    if i >= len(data) or data[i] != 0x7B:  # {
+        _anchor_fail("malformed anchor JSON")
+    i += 1
+
+    seq: int | None = None
+    hash_value: str | None = None
+
+    i = _anchor_skip_ws(data, i)
+    if i < len(data) and data[i] == 0x7D:  # }
+        _anchor_fail("anchor missing seq")
+
+    while True:
+        i = _anchor_skip_ws(data, i)
+        key, i = _anchor_read_json_string(data, i)
+        i = _anchor_skip_ws(data, i)
+        if i >= len(data) or data[i] != 0x3A:  # :
+            _anchor_fail("malformed anchor JSON")
+        i = _anchor_skip_ws(data, i + 1)
+
+        if key == "seq":
+            if seq is not None:
+                _anchor_fail("anchor has duplicate field")
+            seq, i = _anchor_read_u64_token(data, i)
+        elif key == "hash":
+            if hash_value is not None:
+                _anchor_fail("anchor has duplicate field")
+            value, i = _anchor_read_json_string(data, i)
+            if not is_audit_chain_hash(value):
+                _anchor_fail(
+                    "malformed anchor hash (expected sha256: followed by 64 lowercase hex digits)"
+                )
+            hash_value = value
+        else:
+            _anchor_fail("anchor has unknown field")
+
+        i = _anchor_skip_ws(data, i)
+        if i >= len(data):
+            _anchor_fail("malformed anchor JSON")
+        if data[i] == 0x7D:  # }
+            i += 1
+            break
+        if data[i] != 0x2C:  # ,
+            _anchor_fail("malformed anchor JSON")
+        i += 1
+
+    i = _anchor_skip_ws(data, i)
+    if i != len(data):
+        _anchor_fail("anchor has trailing garbage")
+    if seq is None:
+        _anchor_fail("anchor missing seq")
+    if hash_value is None:
+        _anchor_fail("anchor missing hash")
+    return AuditAnchor(seq=seq, hash=hash_value)
+
+
+def parse_head_anchor_bytes(data: bytes) -> AuditAnchor:
+    """Parse a head-anchor file body (single JSON object). Empty input fails.
+
+    ``seq`` may be ``0`` (empty-log / genesis pin).
+    """
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        _anchor_fail("malformed anchor JSON")
+    raw = bytes(data)
+    if len(raw) > MAX_HEAD_ANCHOR_BYTES:
+        _anchor_fail("anchor file exceeds size limit")
+    if not raw:
+        _anchor_fail("anchor file is empty")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        _anchor_fail("anchor file must not begin with a UTF-8 BOM")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        _anchor_fail("anchor file is not valid UTF-8")
+    if _contains_lone_surrogate(text):
+        _anchor_fail("malformed anchor JSON")
+    return parse_anchor_object(text)
+
+
+# Fast path for the exact ASCII form emitted by format_audit_anchor. All
+# other shapes (including escaped keys) use the strict parser below.
+_CHECKPOINT_RECORD = re.compile(
+    rb'\{"seq":(0|[1-9][0-9]{0,19}),"hash":"(sha256:[0-9a-f]{64})"\}'
+)
+
+
+def _parse_checkpoint_record(raw: bytes, line_no: int) -> AuditAnchor:
+    match = _CHECKPOINT_RECORD.fullmatch(raw)
+    if match:
+        seq = int(match[1])
+        if seq <= _U64_MAX:
+            return AuditAnchor(seq, match[2].decode("ascii"))
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        _anchor_fail(
+            f"checkpoint line {line_no}: anchor file is not valid UTF-8"
+        )
+    if _contains_lone_surrogate(text):
+        _anchor_fail(f"checkpoint line {line_no}: malformed anchor JSON")
+    if all(ch in _ASCII_WHITESPACE for ch in text):
+        _anchor_fail(f"checkpoint line {line_no}: blank line")
+    try:
+        return parse_anchor_object(text)
+    except ValueError as err:
+        _anchor_fail(f"checkpoint line {line_no}: {err}")
+
+
+def _consume_checkpoint_line(
+    raw: bytes, *, line_no: int, last_seq: int | None
+) -> AuditAnchor:
+    """Parse one already-sliced checkpoint JSONL line (no trailing ``\\n``)."""
+    if raw.endswith(b"\r"):
+        raw = raw[:-1]
+    if len(raw) > MAX_CHECKPOINT_LINE_BYTES:
+        _anchor_fail(f"checkpoint line {line_no}: line exceeds size limit")
+    anchor = _parse_checkpoint_record(raw, line_no)
+    if anchor.seq < 1:
+        _anchor_fail(
+            f"checkpoint line {line_no}: malformed anchor seq (checkpoint seq must be >= 1)"
+        )
+    if last_seq is not None and anchor.seq <= last_seq:
+        _anchor_fail(
+            f"checkpoint line {line_no}: seq not strictly increasing"
+        )
+    return anchor
+
+
+def _read_checkpoint_line_capped(
+    stream: Any, pending: bytearray, start: list[int], max_bytes: int
+) -> tuple[bytes, bool] | None | str:
+    """Read one JSONL line (without ``\\n``) with a hard byte cap.
+
+    ``start[0]`` is the live offset into ``pending`` so consuming a line is
+    O(1) (no ``del pending[:n]`` memmove). Compacts when the prefix grows large.
+
+    Returns ``None`` at EOF with no pending content, ``\"oversize\"`` when a
+    line exceeds ``max_bytes``, or ``(raw_bytes, terminated)``.
+    """
+    while True:
+        view_start = start[0]
+        nl = pending.find(b"\n", view_start)
+        if nl >= 0:
+            length = nl - view_start
+            if length > max_bytes:
+                return "oversize"
+            raw = bytes(pending[view_start:nl])
+            start[0] = nl + 1
+            # Compact occasionally so ``pending`` stays O(chunk) not O(file).
+            if start[0] > 64 * 1024 and start[0] * 2 >= len(pending):
+                del pending[: start[0]]
+                start[0] = 0
+            return raw, True
+        live = len(pending) - view_start
+        if live > max_bytes:
+            return "oversize"
+        chunk = stream.read(64 * 1024)
+        if not chunk:
+            if live == 0:
+                return None
+            if live > max_bytes:
+                return "oversize"
+            raw = bytes(pending[view_start:])
+            pending.clear()
+            start[0] = 0
+            return raw, False
+        if view_start > 0 and view_start * 2 >= len(pending):
+            del pending[:view_start]
+            start[0] = 0
+        pending.extend(chunk)
+
+
+def _parse_checkpoint_stream(stream: Any) -> list[AuditAnchor]:
+    """Stream-parse checkpoint JSONL from a binary readable (O(N) time)."""
+    first = stream.read(3)
+    if first == b"\xef\xbb\xbf":
+        _anchor_fail("anchor file must not begin with a UTF-8 BOM")
+    pending = bytearray(first)
+    start = [0]
+
+    out: list[AuditAnchor] = []
+    last_seq: int | None = None
+    line_no = 0
+    saw_content = False
+    last_byte_was_newline = True
+
+    while True:
+        got = _read_checkpoint_line_capped(
+            stream, pending, start, MAX_CHECKPOINT_LINE_BYTES
+        )
+        if got is None:
+            break
+        line_no += 1
+        if got == "oversize":
+            _anchor_fail(f"checkpoint line {line_no}: line exceeds size limit")
+        assert isinstance(got, tuple)
+        raw, terminated = got
+        saw_content = True
+        last_byte_was_newline = terminated
+        anchor = _consume_checkpoint_line(raw, line_no=line_no, last_seq=last_seq)
+        last_seq = anchor.seq
+        out.append(anchor)
+
+    if saw_content and not last_byte_was_newline:
+        _anchor_fail(f"checkpoint line {line_no}: truncated line")
+    return out
+
+
+def parse_checkpoint_anchor_bytes(data: bytes) -> list[AuditAnchor]:
+    """Parse checkpoint-anchor JSONL into ordered pins (``seq >= 1``, strict ↑).
+
+    An empty file yields an empty list (no checkpoints to enforce). No whole-file
+    size cap — only :data:`MAX_CHECKPOINT_LINE_BYTES` per line. Walks ``data``
+    with an offset cursor (O(N); no per-line remainder copies).
+    """
+    if not isinstance(data, (bytes, bytearray, memoryview)):
+        _anchor_fail("malformed anchor JSON")
+    raw = bytes(data)
+    if raw.startswith(b"\xef\xbb\xbf"):
+        _anchor_fail("anchor file must not begin with a UTF-8 BOM")
+    if not raw:
+        return []
+
+    out: list[AuditAnchor] = []
+    last_seq: int | None = None
+    line_no = 0
+    offset = 0
+    n = len(raw)
+    while offset < n:
+        nl = raw.find(b"\n", offset)
+        line_no += 1
+        if nl < 0:
+            # Truncated final line (content without trailing newline).
+            piece = raw[offset:]
+            if len(piece) > MAX_CHECKPOINT_LINE_BYTES:
+                _anchor_fail(
+                    f"checkpoint line {line_no}: line exceeds size limit"
+                )
+            # Force the truncated-line error path via consume + flag.
+            _consume_checkpoint_line(piece, line_no=line_no, last_seq=last_seq)
+            _anchor_fail(f"checkpoint line {line_no}: truncated line")
+        length = nl - offset
+        if length > MAX_CHECKPOINT_LINE_BYTES:
+            _anchor_fail(f"checkpoint line {line_no}: line exceeds size limit")
+        piece = raw[offset:nl]
+        offset = nl + 1
+        anchor = _consume_checkpoint_line(
+            piece, line_no=line_no, last_seq=last_seq
+        )
+        last_seq = anchor.seq
+        out.append(anchor)
+    return out
+
+
+def _open_regular_anchor_file(path: str | os.PathLike[str], *, label: str) -> int:
+    """Open ``path`` as a regular file only (Unix: ``O_NONBLOCK`` + ``fstat``)."""
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NONBLOCK"):
+        flags |= os.O_NONBLOCK
+    try:
+        fd = os.open(os.fspath(path), flags)
+    except OSError:
+        _anchor_fail(f"{label} is unreadable")
+        raise AssertionError("unreachable")
+    try:
+        mode = os.fstat(fd).st_mode
+        if stat.S_ISDIR(mode):
+            os.close(fd)
+            fd = -1
+            _anchor_fail(f"{label} is a directory")
+        if not stat.S_ISREG(mode):
+            os.close(fd)
+            fd = -1
+            _anchor_fail(f"{label} is not a regular file")
+        if hasattr(os, "set_blocking"):
+            try:
+                os.set_blocking(fd, True)
+            except OSError:
+                pass
+        return fd
+    except ValueError:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+    except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        _anchor_fail(f"{label} is unreadable")
+        raise AssertionError("unreachable")
+
+
+def _read_anchor_fd_bounded(fd: int, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        piece = os.read(fd, 64 * 1024)
+        if not piece:
+            break
+        total += len(piece)
+        if total > max_bytes:
+            _anchor_fail("anchor file exceeds size limit")
+        chunks.append(piece)
+    return b"".join(chunks)
+
+
+def _load_anchor_file_bytes(
+    path: str | os.PathLike[str] | Path,
+    *,
+    max_bytes: int,
+    label: str,
+) -> bytes:
+    fd = _open_regular_anchor_file(path, label=label)
+    try:
+        try:
+            size = os.fstat(fd).st_size
+            if size > max_bytes:
+                _anchor_fail("anchor file exceeds size limit")
+        except OSError:
+            pass
+        try:
+            return _read_anchor_fd_bounded(fd, max_bytes)
+        except ValueError:
+            raise
+        except OSError:
+            _anchor_fail(f"{label} is unreadable")
+            raise AssertionError("unreachable")
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def load_head_anchor_file(path: str | os.PathLike[str] | Path) -> AuditAnchor:
+    """Load a head-anchor file via hardened ``O_NONBLOCK`` + ``fstat`` IO."""
+    data = _load_anchor_file_bytes(
+        path, max_bytes=MAX_HEAD_ANCHOR_BYTES, label="head anchor"
+    )
+    return parse_head_anchor_bytes(data)
+
+
+def load_checkpoint_anchor_file(
+    path: str | os.PathLike[str] | Path,
+) -> list[AuditAnchor]:
+    """Load a checkpoint-anchor JSONL file via hardened streaming IO."""
+    fd = _open_regular_anchor_file(path, label="checkpoint anchor")
+    try:
+        stream = os.fdopen(fd, "rb")
+        fd = -1  # ownership transferred to stream
+        try:
+            return _parse_checkpoint_stream(stream)
+        finally:
+            stream.close()
+    except ValueError:
+        raise
+    except OSError:
+        _anchor_fail("checkpoint anchor is unreadable")
+        raise AssertionError("unreachable")
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def compute_audit_entry_hash(entry: Mapping[str, Any]) -> str:
     """Canonical SHA-256 digest of an audit event, excluding ``\"entry_hash\"``.
 
@@ -2248,44 +2767,223 @@ def _check_audit_depth(text: str) -> None:
             depth -= 1
 
 
-def verify_audit_chain_lines(
-    lines: Iterable[str | bytes],
+def _normalize_pin_tuple(
+    pin: object,
     *,
-    expected_head: str | None = None,
-    anchor: tuple[int, str] | None = None,
-) -> AuditChainResult:
-    """Verify a SHA-256 hash-chained weave-mcp audit JSONL sequence.
-
-    Enforces blank-line rejection, strict RFC 3339 ``ts``, ``decision`` in
-    ``{allowed, denied, error}``, monotonic 1-based ``seq``, ``prev_hash`` /
-    ``entry_hash`` format and linkage, and optional ``anchor`` /
-    ``expected_head`` pins. JSON may nest up to 127 containers including
-    the root object. Failure reasons never echo raw contents.
-    """
-    if expected_head is not None and not is_audit_chain_hash(expected_head):
+    allow_zero: bool,
+    label: str,
+) -> tuple[int, str] | AuditChainResult:
+    """Validate an in-memory ``(seq, hash)`` pin; return fail result on error."""
+    if type(pin) is not tuple or len(pin) != 2:
         return _audit_fail(
             line=None,
-            reason="malformed expected_head (expected sha256: followed by 64 lowercase hex digits)",
+            reason=f"malformed {label} (expected (seq, hash) tuple)",
+        )
+    seq_raw, hash_raw = pin
+    if type(seq_raw) is not int or isinstance(seq_raw, bool):
+        return _audit_fail(
+            line=None,
+            reason=(
+                f"malformed {label} seq (expected int >= 0)"
+                if allow_zero
+                else f"malformed {label} seq (expected int >= 1)"
+            ),
+        )
+    if allow_zero:
+        if seq_raw < 0:
+            return _audit_fail(
+                line=None,
+                reason=f"malformed {label} seq (expected int >= 0)",
+            )
+    elif seq_raw < 1:
+        return _audit_fail(
+            line=None,
+            reason=f"malformed {label} seq (expected int >= 1)",
+        )
+    if not is_audit_chain_hash(hash_raw):
+        return _audit_fail(
+            line=None,
+            reason=(
+                f"malformed {label} hash "
+                "(expected sha256: followed by 64 lowercase hex digits)"
+            ),
+        )
+    return (seq_raw, hash_raw)
+
+
+def _resolve_external_anchors(
+    *,
+    expected_head: str | None,
+    anchor: tuple[int, str] | None,
+    head_anchor_path: str | os.PathLike[str] | Path | None,
+    checkpoint_path: str | os.PathLike[str] | Path | None,
+    head_anchor: tuple[int, str] | None,
+    checkpoints: Sequence[tuple[int, str]] | None,
+) -> tuple[
+    str | None,
+    tuple[int, str] | None,
+    list[tuple[int, str]],
+    AuditChainResult | None,
+]:
+    """Load/validate path + in-memory anchors before chain verification.
+
+    Returns ``(expected_head, head_anchor, checkpoint_pins, early_fail)``.
+    """
+    if expected_head is not None and not is_audit_chain_hash(expected_head):
+        return (
+            None,
+            None,
+            [],
+            _audit_fail(
+                line=None,
+                reason=(
+                    "malformed expected_head "
+                    "(expected sha256: followed by 64 lowercase hex digits)"
+                ),
+            ),
         )
 
-    anchor_seq: int | None = None
-    anchor_hash: str | None = None
+    resolved_head: tuple[int, str] | None = None
+    if head_anchor_path is not None:
+        try:
+            loaded = load_head_anchor_file(head_anchor_path)
+        except ValueError as err:
+            return None, None, [], _audit_fail(line=None, reason=str(err))
+        resolved_head = (loaded.seq, loaded.hash)
+
+    if head_anchor is not None:
+        normalized = _normalize_pin_tuple(
+            head_anchor, allow_zero=True, label="head_anchor"
+        )
+        if isinstance(normalized, AuditChainResult):
+            return None, None, [], normalized
+        if resolved_head is not None and resolved_head != normalized:
+            return (
+                None,
+                None,
+                [],
+                _audit_fail(
+                    line=None,
+                    reason="conflicting head_anchor and head_anchor_path",
+                ),
+            )
+        resolved_head = normalized
+
+    if (
+        expected_head is not None
+        and resolved_head is not None
+        and expected_head != resolved_head[1]
+    ):
+        return (
+            None,
+            None,
+            [],
+            _audit_fail(
+                line=None,
+                reason="conflicting expected_head and head_anchor hash",
+            ),
+        )
+
+    checkpoint_pins: list[tuple[int, str]] = []
+    if checkpoint_path is not None:
+        try:
+            loaded_pins = load_checkpoint_anchor_file(checkpoint_path)
+        except ValueError as err:
+            return None, None, [], _audit_fail(line=None, reason=str(err))
+        checkpoint_pins = [(p.seq, p.hash) for p in loaded_pins]
+
+    if checkpoints is not None:
+        # O(N) merge: dict lookup instead of scanning the growing pin list.
+        by_seq: dict[int, str] = {s: h for s, h in checkpoint_pins}
+        had_path_pins = bool(checkpoint_pins)
+        merged: list[tuple[int, str]] = []
+        for pin in checkpoints:
+            normalized = _normalize_pin_tuple(
+                pin, allow_zero=False, label="checkpoint"
+            )
+            if isinstance(normalized, AuditChainResult):
+                return None, None, [], normalized
+            seq, hash_value = normalized
+            existing = by_seq.get(seq)
+            if existing is not None:
+                if existing != hash_value:
+                    return (
+                        None,
+                        None,
+                        [],
+                        _audit_fail(
+                            line=None,
+                            reason=f"conflicting checkpoint pin at seq {seq}",
+                        ),
+                    )
+                # Same pin already present from path — keep path order/hash.
+                continue
+            by_seq[seq] = hash_value
+            merged.append((seq, hash_value))
+        if not had_path_pins:
+            # In-memory-only: keep encounter order (monotonic check below).
+            checkpoint_pins = merged
+        elif merged:
+            # Path pins + extras: sort once after O(N) dict merge.
+            checkpoint_pins = sorted(by_seq.items(), key=lambda item: item[0])
+
     if anchor is not None:
-        if type(anchor) is not tuple or len(anchor) != 2:
-            return _audit_fail(line=None, reason="malformed anchor (expected (seq, hash) tuple)")
-        seq_raw, hash_raw = anchor
-        if type(seq_raw) is not int or isinstance(seq_raw, bool) or seq_raw < 1:
-            return _audit_fail(
-                line=None,
-                reason="malformed anchor seq (expected int >= 1)",
+        normalized = _normalize_pin_tuple(
+            anchor, allow_zero=False, label="anchor"
+        )
+        if isinstance(normalized, AuditChainResult):
+            return None, None, [], normalized
+        seq, hash_value = normalized
+        by_seq = {s: h for s, h in checkpoint_pins}
+        existing = by_seq.get(seq)
+        if existing is not None:
+            if existing != hash_value:
+                return (
+                    None,
+                    None,
+                    [],
+                    _audit_fail(
+                        line=None,
+                        reason=(
+                            f"conflicting anchor / checkpoint pin at seq {seq}"
+                        ),
+                    ),
+                )
+        else:
+            insert_at = len(checkpoint_pins)
+            for i, (s, _) in enumerate(checkpoint_pins):
+                if s > seq:
+                    insert_at = i
+                    break
+            checkpoint_pins.insert(insert_at, (seq, hash_value))
+
+    # Reject non-monotonic checkpoint lists supplied in-memory.
+    for i in range(1, len(checkpoint_pins)):
+        if checkpoint_pins[i][0] <= checkpoint_pins[i - 1][0]:
+            return (
+                None,
+                None,
+                [],
+                _audit_fail(
+                    line=None,
+                    reason="checkpoint seq not strictly increasing",
+                ),
             )
-        if not is_audit_chain_hash(hash_raw):
-            return _audit_fail(
-                line=None,
-                reason="malformed anchor hash (expected sha256: followed by 64 lowercase hex digits)",
-            )
-        anchor_seq = seq_raw
-        anchor_hash = hash_raw
+
+    return expected_head, resolved_head, checkpoint_pins, None
+
+
+def _verify_audit_chain_lines_resolved(
+    lines: Iterable[str | bytes],
+    *,
+    expected_head: str | None,
+    resolved_head: tuple[int, str] | None,
+    checkpoint_pins: list[tuple[int, str]],
+    had_legacy_anchor: bool,
+) -> AuditChainResult:
+    """Single-pass chain verify against already-resolved external pins (O(N))."""
+    had_checkpoint_pins = bool(checkpoint_pins)
+    had_expected_head = expected_head is not None or resolved_head is not None
 
     expected_seq = 1
     expected_prev = AUDIT_CHAIN_GENESIS_HASH
@@ -2295,14 +2993,14 @@ def verify_audit_chain_lines(
     error = 0
     last_seq = 0
     chain_head = AUDIT_CHAIN_GENESIS_HASH
-    anchor_seen = False
+    checkpoint_idx = 0
     line_no = 0
 
     for raw in lines:
         line_no += 1
-        text, early = _decode_audit_line(raw, line_no)
-        if early is not None:
-            return early
+        text, early_line = _decode_audit_line(raw, line_no)
+        if early_line is not None:
+            return early_line
         assert text is not None
         if _line_is_blank(text):
             return _audit_fail(
@@ -2498,11 +3196,18 @@ def verify_audit_chain_lines(
                 chain_last_seq=last_seq,
             )
 
-        if anchor_seq is not None and expected_seq == anchor_seq:
+        while (
+            checkpoint_idx < len(checkpoint_pins)
+            and checkpoint_pins[checkpoint_idx][0] == expected_seq
+        ):
+            anchor_seq, anchor_hash = checkpoint_pins[checkpoint_idx]
             if entry_hash != anchor_hash:
                 return _audit_fail(
                     line=line_no,
-                    reason=f"audit chain line {line_no}: anchor hash mismatch",
+                    reason=(
+                        f"audit chain line {line_no}: "
+                        f"anchor hash mismatch at seq {anchor_seq}"
+                    ),
                     total_events=total,
                     allowed=allowed,
                     denied=denied,
@@ -2510,7 +3215,7 @@ def verify_audit_chain_lines(
                     chain_head=chain_head if total else None,
                     chain_last_seq=last_seq,
                 )
-            anchor_seen = True
+            checkpoint_idx += 1
 
         total += 1
         if decision == "allowed":
@@ -2535,7 +3240,7 @@ def verify_audit_chain_lines(
             )
         expected_seq += 1
 
-    if anchor_seq is not None and not anchor_seen:
+    if checkpoint_idx < len(checkpoint_pins):
         return _audit_fail(
             line=None,
             reason="audit log does not reach anchor seq",
@@ -2548,7 +3253,26 @@ def verify_audit_chain_lines(
             anchor_verified=False,
         )
 
-    if expected_head is not None and chain_head != expected_head:
+    anchor_verified: bool | None = None
+    if had_checkpoint_pins or had_legacy_anchor:
+        anchor_verified = True
+
+    if resolved_head is not None:
+        head_seq, head_hash = resolved_head
+        if last_seq != head_seq or chain_head != head_hash:
+            return _audit_fail(
+                line=None,
+                reason="audit chain head mismatch",
+                total_events=total,
+                allowed=allowed,
+                denied=denied,
+                error=error,
+                chain_head=chain_head,
+                chain_last_seq=last_seq,
+                anchor_verified=anchor_verified,
+                expected_head_verified=False,
+            )
+    elif expected_head is not None and chain_head != expected_head:
         return _audit_fail(
             line=None,
             reason="audit chain head mismatch",
@@ -2558,7 +3282,7 @@ def verify_audit_chain_lines(
             error=error,
             chain_head=chain_head,
             chain_last_seq=last_seq,
-            anchor_verified=True if anchor_seq is not None else None,
+            anchor_verified=anchor_verified,
             expected_head_verified=False,
         )
 
@@ -2569,8 +3293,50 @@ def verify_audit_chain_lines(
         error=error,
         chain_head=chain_head,
         chain_last_seq=last_seq,
-        anchor_verified=True if anchor_seq is not None else None,
-        expected_head_verified=True if expected_head is not None else None,
+        anchor_verified=anchor_verified,
+        expected_head_verified=True if had_expected_head else None,
+    )
+
+
+def verify_audit_chain_lines(
+    lines: Iterable[str | bytes],
+    *,
+    expected_head: str | None = None,
+    anchor: tuple[int, str] | None = None,
+    head_anchor_path: str | os.PathLike[str] | Path | None = None,
+    checkpoint_path: str | os.PathLike[str] | Path | None = None,
+    head_anchor: tuple[int, str] | None = None,
+    checkpoints: Sequence[tuple[int, str]] | None = None,
+) -> AuditChainResult:
+    """Verify a SHA-256 hash-chained weave-mcp audit JSONL sequence.
+
+    Enforces blank-line rejection, strict RFC 3339 ``ts``, ``decision`` in
+    ``{allowed, denied, error}``, monotonic 1-based ``seq``, ``prev_hash`` /
+    ``entry_hash`` format and linkage, and optional ``anchor`` /
+    ``expected_head`` / external head+checkpoint pins. Failure reasons never
+    echo raw contents. JSON may nest up to 127 containers including the root.
+    """
+    (
+        expected_head,
+        resolved_head,
+        checkpoint_pins,
+        early,
+    ) = _resolve_external_anchors(
+        expected_head=expected_head,
+        anchor=anchor,
+        head_anchor_path=head_anchor_path,
+        checkpoint_path=checkpoint_path,
+        head_anchor=head_anchor,
+        checkpoints=checkpoints,
+    )
+    if early is not None:
+        return early
+    return _verify_audit_chain_lines_resolved(
+        lines,
+        expected_head=expected_head,
+        resolved_head=resolved_head,
+        checkpoint_pins=checkpoint_pins,
+        had_legacy_anchor=anchor is not None,
     )
 
 
@@ -2668,12 +3434,36 @@ def verify_audit_log(
     *,
     expected_head: str | None = None,
     anchor: tuple[int, str] | None = None,
+    head_anchor_path: str | os.PathLike[str] | Path | None = None,
+    checkpoint_path: str | os.PathLike[str] | Path | None = None,
+    head_anchor: tuple[int, str] | None = None,
+    checkpoints: Sequence[tuple[int, str]] | None = None,
 ) -> AuditChainResult:
     """Stream-verify a weave-mcp audit JSONL file (constant memory, 1 MiB/line).
 
     Rejects non-regular files safely on Unix (``O_RDONLY|O_NONBLOCK`` +
     ``S_ISREG``) so FIFOs/devices/sockets/directories cannot hang the caller.
+    Optional ``head_anchor_path`` / ``checkpoint_path`` are loaded via the same
+    hardened reader before chain verification.
     """
+    # Parse external anchor files first so structural failures never depend on
+    # audit-log IO (and never echo planted secrets from those files).
+    (
+        expected_head,
+        resolved_head,
+        _checkpoint_pins,
+        early,
+    ) = _resolve_external_anchors(
+        expected_head=expected_head,
+        anchor=anchor,
+        head_anchor_path=head_anchor_path,
+        checkpoint_path=checkpoint_path,
+        head_anchor=head_anchor,
+        checkpoints=checkpoints,
+    )
+    if early is not None:
+        return early
+
     try:
         fd = _open_regular_audit_file(path)
     except OSError as err:
@@ -2694,10 +3484,13 @@ def verify_audit_log(
 
     try:
         try:
-            return verify_audit_chain_lines(
+            # Single resolve + single-pass verify (no second pin merge walk).
+            return _verify_audit_chain_lines_resolved(
                 _iter_bounded_audit_lines(fd),
                 expected_head=expected_head,
-                anchor=anchor,
+                resolved_head=resolved_head,
+                checkpoint_pins=_checkpoint_pins,
+                had_legacy_anchor=anchor is not None,
             )
         except ValueError as err:
             return _audit_fail(line=None, reason=str(err))

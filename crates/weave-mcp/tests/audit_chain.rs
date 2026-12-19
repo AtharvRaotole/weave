@@ -799,3 +799,169 @@ fn audit_chain_http_binary_restart_verifies() {
     }
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Regression: >12k checkpoint pins exceed the former 1 MiB whole-file cap.
+/// `weave-mcp` must restart cleanly and Rust / Python / TypeScript must all
+/// verify the log + head + checkpoint.
+#[test]
+fn large_checkpoint_restart_and_cross_language_verify() {
+    use weave_mcp::{AuditDecision, AuditEvent, Transport};
+
+    let dir = tmp_dir("large-ckpt");
+    let audit_path = dir.join("audit.jsonl");
+    let head_path = dir.join("head.anchor.json");
+    let checkpoint_path = dir.join("ckpt.anchor.jsonl");
+    const N: u64 = 12_500;
+
+    {
+        let log = AuditLog::open_with_anchors(
+            &audit_path,
+            true,
+            Some(&head_path),
+            Some(&checkpoint_path),
+            1,
+        )
+        .expect("open with anchors");
+        for i in 0..N {
+            log.write(&AuditEvent {
+                transport: Transport::Http,
+                session_id: Some(format!("s-{i}")),
+                event: "weave_run",
+                tool: None,
+                plan_hash: None,
+                decision: AuditDecision::Allowed,
+                approved_by: None,
+                violations: Vec::new(),
+                duration_ms: 1,
+                reload_outcome: None,
+                previous_policy_digest: None,
+                policy_digest: None,
+            })
+            .unwrap();
+        }
+    }
+
+    let ckpt_len = fs::metadata(&checkpoint_path).unwrap().len();
+    assert!(
+        ckpt_len > 1024 * 1024,
+        "checkpoint should exceed former 1 MiB cap, got {ckpt_len}"
+    );
+
+    AuditLog::open_with_anchors(
+        &audit_path,
+        true,
+        Some(&head_path),
+        Some(&checkpoint_path),
+        1,
+    )
+    .expect("restart with large checkpoint");
+
+    assert!(weave_bin().is_file(), "weave CLI missing");
+    let (code, stdout, stderr) = weave_audit(&[
+        "audit",
+        audit_path.to_str().unwrap(),
+        "--verify-chain",
+        "--head-anchor",
+        head_path.to_str().unwrap(),
+        "--checkpoint",
+        checkpoint_path.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "weave audit failed: {stderr}\n{stdout}");
+    let parsed: Json = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(parsed["chain_verified"], true);
+    assert_eq!(parsed["anchor_verified"], true);
+    assert_eq!(parsed["expected_head_verified"], true);
+    assert_eq!(parsed["chain_last_seq"], N);
+
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".into());
+    // Load governance without weave/__init__.py so rust CI does not need a
+    // built `weave._native` extension.
+    let py_code = format!(
+        r#"
+from pathlib import Path
+import importlib.util
+import sys
+import types
+
+py_root = Path(r"{py_root}")
+sys.path.insert(0, str(py_root))
+pkg = types.ModuleType("weave")
+pkg.__path__ = [str(py_root / "weave")]
+sys.modules["weave"] = pkg
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+_load("weave.errors", py_root / "weave" / "errors.py")
+mod = _load("weave.governance", py_root / "weave" / "governance.py")
+r = mod.verify_audit_log(
+    Path(r"{audit}"),
+    head_anchor_path=Path(r"{head}"),
+    checkpoint_path=Path(r"{ckpt}"),
+)
+assert r.valid, r.failure_reason
+assert r.chain_last_seq == {n}
+assert r.anchor_verified is True
+assert r.expected_head_verified is True
+"#,
+        py_root = repo.join("python").display(),
+        audit = audit_path.display(),
+        head = head_path.display(),
+        ckpt = checkpoint_path.display(),
+        n = N,
+    );
+    let py = Command::new(&python)
+        .args(["-c", &py_code])
+        .output()
+        .expect("python verify");
+    assert!(
+        py.status.success(),
+        "python verify failed: {}\n{}",
+        String::from_utf8_lossy(&py.stdout),
+        String::from_utf8_lossy(&py.stderr)
+    );
+
+    let ts_dist = repo.join("sdk/typescript/dist/index.js");
+    if ts_dist.is_file() {
+        let script = format!(
+            r#"
+import {{ pathToFileURL }} from "node:url";
+const sdk = await import(pathToFileURL({dist:?}).href);
+const r = sdk.verifyAuditLog({audit:?}, {{
+  headAnchorPath: {head:?},
+  checkpointPath: {ckpt:?},
+}});
+if (!r.valid) {{
+  console.error(r.failureReason);
+  process.exit(1);
+}}
+if (r.chainLastSeq !== {n}) process.exit(2);
+if (r.anchorVerified !== true || r.expectedHeadVerified !== true) process.exit(3);
+"#,
+            dist = ts_dist.display().to_string(),
+            audit = audit_path.display().to_string(),
+            head = head_path.display().to_string(),
+            ckpt = checkpoint_path.display().to_string(),
+            n = N,
+        );
+        let ts = Command::new("node")
+            .args(["--input-type=module", "-e", &script])
+            .output()
+            .expect("node verify");
+        assert!(
+            ts.status.success(),
+            "typescript verify failed: {}\n{}",
+            String::from_utf8_lossy(&ts.stdout),
+            String::from_utf8_lossy(&ts.stderr)
+        );
+    }
+
+    let _ = fs::remove_dir_all(dir);
+}

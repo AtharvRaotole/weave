@@ -2,6 +2,34 @@
 
 ## [Unreleased]
 
+- External audit-chain head / checkpoint anchor file parity (Rust / Python /
+  TypeScript):
+  - `weave-mcp --audit-head-anchor PATH` atomically rewrites tip
+    `{"seq":N,"hash":"sha256:…"}`; `--audit-checkpoint PATH` (+ optional
+    `--audit-checkpoint-every N`) appends mid-chain JSONL pins (requires
+    `--audit-chain`). Startup verifies any existing head/checkpoint under the
+    exclusive audit-log lock and **refuses to overwrite** on truncation /
+    rewrite-from-genesis / empty-log mismatch / existing **0-byte head**.
+    Missing checkpoint files are created only after verification succeeds.
+    Anchor updates run inside that same lock so concurrent writers keep
+    checkpoint `seq` monotonic.
+  - Checkpoint anchors are **streamed** with a **64 KiB per-line** cap (no
+    whole-file 1 MiB limit) so tens of thousands of pins restart and verify
+    in O(N) across Rust / Python / TypeScript (single-pass merge; TypeScript
+    `parseCheckpointAnchorBytes` walks with an offset cursor). Head anchors
+    keep the tight whole-file size cap.
+  - `weave audit --head-anchor PATH` / `--checkpoint PATH` verify those files
+    (hardened regular-file reads; strict `u64` tokens; BOM / unknown /
+    duplicate-key / oversize fail closed; zero-echo errors).
+  - Python `weave.governance` and TypeScript `@weave-lang/sdk` gain matching
+    `head_anchor_path` / `checkpoint_path` (and in-memory) options on
+    `verify_audit_log` / `verifyAuditLog`, plus shared parse helpers.
+    `\uXXXX` escapes require exactly 4 ASCII hex digits in all three languages.
+  - Shared golden fixture
+    [`tests/fixtures/audit_anchor_vectors.json`](tests/fixtures/audit_anchor_vectors.json);
+    E2E extends live MCP roundtrip with real anchor files and truncation /
+    rewrite-from-genesis / restart-refusal rejection across all three verifiers.
+
 - CI cross-language governance end-to-end job (`e2e-cross-language` in
   `.github/workflows/ci.yml`) plus
   [`tests/e2e/test_cross_language_governance.py`](tests/e2e/test_cross_language_governance.py):
