@@ -70,7 +70,9 @@ def main(dist, *, check_isolation=True):
     with tempfile.TemporaryDirectory(prefix="weave-wheel-") as temp:
         sandbox = Path(temp)
         env = sandbox / "venv"
-        venv.EnvBuilder(with_pip=True).create(env)
+        # Match python -m venv. A copied executable can lose the relative
+        # library paths of a standalone Python distribution on macOS.
+        venv.EnvBuilder(with_pip=True, symlinks=os.name == "posix").create(env)
         python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         command = [str(python), "-I"]
         subprocess.run(command + [
