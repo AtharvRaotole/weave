@@ -157,8 +157,29 @@ def test_bool_seq_rejected():
     assert "seq" in (result.failure_reason or "")
 
 
+def test_audit_depth_boundary_counts_containers_only(vectors):
+    first, second = vectors["valid_chain"]["entries"][:2]
+    entry = dict(second)
+    nested = '"\\' + "[{" * 256
+    for i in range(126):
+        nested = [nested] if i % 2 else {"nested": nested}
+    entry["meta"] = nested
+    entry["entry_hash"] = compute_audit_entry_hash(entry)
+    lines = [json.dumps(first), json.dumps(entry)]
+    assert verify_audit_chain_lines(lines).valid
+
+    entry["meta"] = [nested]
+    entry["entry_hash"] = compute_audit_entry_hash(entry)
+    lines[1] = json.dumps(entry)
+    result = verify_audit_chain_lines(lines)
+    assert not result.valid
+    assert result.failure_line == 2
+    assert result.total_events == 1
+    assert result.failure_reason == "audit chain line 2: nesting depth exceeded"
+
+
 def test_deeply_nested_json_returns_fail_closed_not_crash():
-    # Under the 1 MiB line cap but deep enough for json.loads RecursionError.
+    # Some interpreters decode this much nesting without a RecursionError.
     depth = 10_000
     line = '{"x":' + ("[" * depth) + ("]" * depth) + "}"
     assert len(line) < 1_048_576

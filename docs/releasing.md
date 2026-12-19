@@ -9,8 +9,9 @@
 4. `release.yml` builds wheels (Linux x86_64 and aarch64, macOS arm64 and x86_64,
    Windows x64) and an sdist. Each target must produce one standard wheel for
    each CPython from 3.9 through 3.14 (cp39–cp314). Native runners install
-   the 3.14 wheel and run the worker isolation tests. Both filters discard
-   free-threaded, PyPy, mismatched ABI and out-of-range wheels. The `pypi`
+   the 3.14 wheel in a clean offline environment and test worker isolation,
+   Callcheck, the bridge, signed write completion, and Unicode CLI replay. Both filters
+   discard free-threaded, PyPy, mismatched ABI and out-of-range wheels. The `pypi`
    job expects five wheels per interpreter and a single sdist.
    To rehearse the build without publishing, dispatch the release workflow
    on a branch and inspect the 30 wheels and source archive.

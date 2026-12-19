@@ -10,6 +10,7 @@ A separate test exercises the real SDK when it is available.
 from __future__ import annotations
 
 import contextvars
+import json
 import traceback
 import uuid
 from contextlib import contextmanager
@@ -285,6 +286,13 @@ def test_resolve_tracer_otel_true_without_api(monkeypatch):
     assert resolve_tracer(otel=True) is None
 
 
+def test_api_only_noop_tracer_does_not_break_tool_execution(monkeypatch):
+    trace = pytest.importorskip("opentelemetry.trace")
+    monkeypatch.setattr(trace, "get_tracer", lambda _name: trace.NoOpTracer())
+    tool = weave.WeaveTool([get_item], otel=True)
+    assert tool.run('print(get_item("synthetic")["id"])') == "synthetic\n"
+
+
 def test_resolve_tracer_prefers_explicit():
     tracer = FakeTracer()
     assert resolve_tracer(otel=True, tracer=tracer) is tracer
@@ -301,6 +309,35 @@ def test_noop_tracer_and_disabled_run_tracing():
         span.set_attribute("k", "v")
         span.set_status("ERROR")
         span.end()
+
+
+@pytest.mark.parametrize("requested", [False, True])
+def test_disabled_handle_does_not_probe_optional_otel(monkeypatch, requested):
+    import builtins
+
+    original_import = builtins.__import__
+    attempted = []
+
+    def track(name, *args, **kwargs):
+        if name == "opentelemetry" or name.startswith("opentelemetry."):
+            attempted.append(name)
+            raise ImportError("blocked for test")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", track)
+    tool = weave.WeaveTool([get_item], otel=requested)
+    assert attempted == (["opentelemetry"] if requested else [])
+    attempted.clear()
+    call = {
+        "id": "test",
+        "function": {
+            "name": "run_weave",
+            "arguments": json.dumps({"source": 'print(get_item("synthetic")["id"])'}),
+        },
+    }
+    result = tool.handle(call)
+    assert result == {"role": "tool", "tool_call_id": "test", "content": "synthetic\n"}
+    assert attempted == []
 
 
 def test_tracing_disabled_is_backward_compatible():
@@ -551,18 +588,16 @@ def _sdk_available() -> bool:
 
 @pytest.mark.skipif(not _sdk_available(), reason="opentelemetry-sdk not installed")
 def test_real_sdk_no_exception_message_leak_and_parent_linkage():
-    from opentelemetry import trace
     from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.sampling import ALWAYS_ON
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
     exporter = InMemorySpanExporter()
-    provider = TracerProvider()
+    provider = TracerProvider(sampler=ALWAYS_ON)
     provider.add_span_processor(SimpleSpanProcessor(exporter))
-    previous = trace.get_tracer_provider()
-    trace.set_tracer_provider(provider)
     try:
-        tracer = trace.get_tracer("weave-test")
+        tracer = provider.get_tracer("weave-test")
         tool = weave.WeaveTool(
             [get_a, get_b, boom],
             approve=lambda plan: True,
@@ -611,4 +646,4 @@ def test_real_sdk_no_exception_message_leak_and_parent_linkage():
                     stack = (event.attributes or {}).get("exception.stacktrace", "")
                     assert PLANTED_MSG not in str(stack)
     finally:
-        trace.set_tracer_provider(previous)
+        provider.shutdown()

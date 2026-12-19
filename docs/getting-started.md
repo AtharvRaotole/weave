@@ -6,6 +6,10 @@ loop, catch tool errors and combine results. Weave runs independent reads
 concurrently, orders writes by their declared effect, and records a trace you
 can replay without touching live systems.
 
+If you only want to test an agent’s existing tool calls, start with the
+[standalone regression checker](regressions.md). It does not change the
+agent’s runtime.
+
 Weave is a runtime for **fan-out and chained tool work**. Use it when an agent
 routinely needs several dependent or fan-out tool calls per answer and you want
 those calls to happen in your runtime, not in extra model turns.
@@ -26,12 +30,14 @@ See [benchmarks](benchmarks.md) for what has and has not been measured.
 | A Python app calling any function-calling model API (OpenAI Chat Completions or Responses, or anything that takes a JSON-schema tool) | `weave.WeaveTool` | Supported |
 | Anthropic Messages | [Direct client tools](#anthropic-messages) | Available from source |
 | The OpenAI Agents SDK | `WeaveTool.agents_tool()` (`pip install openai-agents`) | Supported; tested in CI |
-| An MCP client (any client that launches stdio servers, e.g. desktop chat apps and IDEs) | the `weave-mcp` binary, optionally proxying your other stdio MCP servers | Supported, stdio only |
+| A desktop or IDE client that launches stdio servers | The `weave-mcp` binary, optionally proxying other stdio servers | Stdio |
+| An HTTP client connecting to a running server | [`weave-mcp --http`](mcp-http.md) | Streamable HTTP, from a checkout |
 | A script you want to run, check or replay from a shell | the `weave` CLI | Supported |
 | A Rust host | the `weave` crate (`crates/weave`) | Supported; not published to crates.io |
 
-Remote (HTTP/SSE) MCP transports, async Python tool functions and a step debugger
-are not supported. See [production](production.md) for the full support statement.
+The HTTP listener serves clients connecting to Weave. Weave still launches
+upstream MCP servers over stdio; it does not proxy remote upstream HTTP/SSE
+servers. See [production](production.md) for other limitations.
 
 ## Install
 

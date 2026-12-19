@@ -473,6 +473,11 @@ read batches still run concurrently, and a single script skips the thread pool.
 The v4 warehouse fixture now queues a full batch of concurrent reads on its
 local HTTP server to avoid connection resets during offline tests.
 
+- Skip redundant comparisons for identical validated write traces, without
+  changing the reported differences, and honor reproducible benchmark seeds.
+- Limit installer wheel resolution to the selected source.
+- Refresh the onboarding and production guides around existing agent stacks.
+
 ## [1.3.0] - 2026-11-27
 
 Plan preview: see what a script will do before any tool runs. `Engine.plan(source)` and

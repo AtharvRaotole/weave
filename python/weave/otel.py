@@ -146,6 +146,10 @@ def _span_context(span: Any) -> Any | None:
     would orphan ``weave.tool`` spans on worker threads that do not inherit
     ``contextvars``.
     """
+    # Disabled tracing reaches here on every script. A no-op span cannot
+    # produce an OTEL parent, so do not look up the optional module at all.
+    if type(span) is NoOpSpan:
+        return span
     try:
         from opentelemetry import context as otel_context  # type: ignore
         from opentelemetry import trace as otel_trace  # type: ignore
@@ -158,7 +162,10 @@ def _span_context(span: Any) -> Any | None:
     try:
         sc = get_sc()
         if sc is None or not getattr(sc, "is_valid", False):
-            return span
+            if type(span) is not otel_trace.NonRecordingSpan:
+                return span
+            # An API tracer with no provider creates an invalid, but genuine
+            # OTEL span. Its child API calls still require a Context object.
     except Exception:  # noqa: BLE001
         return span
     try:

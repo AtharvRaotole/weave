@@ -5,6 +5,7 @@ Run: python bench/v4/tests/test_v4.py with weave installed (or PYTHONPATH=python
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,7 +18,7 @@ sys.path.insert(0, str(ROOT))  # `weave` itself must be installed or on PYTHONPA
 from bench.v4 import stats  # noqa: E402
 from bench.v4.agent import _fanout_results, trial  # noqa: E402
 from bench.v4.mock import OracleClient  # noqa: E402
-from bench.v4.run import main  # noqa: E402
+from bench.v4.run import TRIAL_SEED_SCHEME, _trial_seed, main  # noqa: E402
 from bench.v4.tasks import SUITES, make, manifest  # noqa: E402
 
 
@@ -110,7 +111,6 @@ class Suites(unittest.TestCase):
         self.assertIn("notify_gold", {t.family for t in SUITES["held_out"]} - families_dev)
 
     def test_suites_do_not_depend_on_the_hash_seed(self):
-        import subprocess
         code = "from bench.v4.tasks import manifest; print(*(manifest(s)['hash'] for s in ('dev', 'held_out', 'scaling', 'confirm2', 'real')))"
         outs = {subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, check=True,
                                env={**os.environ, "PYTHONHASHSEED": seed}).stdout for seed in ("1", "2", "3")}
@@ -189,6 +189,21 @@ class Runner(unittest.TestCase):
             main(["--allow-live", "--model", "x", "--suite", "dev"])
         self.assertIn("refusing", str(cm.exception))
 
+    def test_trial_seed_is_stable_across_processes(self):
+        code = (
+            "from bench.v4.run import _trial_seed; "
+            "print(_trial_seed(2026, 'example', 0, 200.0))"
+        )
+        expected = _trial_seed(2026, "example", 0, 200.0)
+        for hash_seed in ("1", "2", "3"):
+            result = subprocess.run([sys.executable, "-c", code], cwd=ROOT, check=True,
+                                    capture_output=True, text=True,
+                                    env={**os.environ, "PYTHONHASHSEED": hash_seed})
+            self.assertEqual(int(result.stdout), expected)
+        for other in ((2027, "example", 0, 200.0), (2026, "other", 0, 200.0),
+                      (2026, "example", 1, 200.0), (2026, "example", 0, 0.0)):
+            self.assertNotEqual(_trial_seed(*other), expected)
+
     def test_mock_run_writes_results(self):
         with tempfile.TemporaryDirectory() as tmp:
             main(["--mock", "--suite", "dev", "--repeats", "1", "--latency-ms", "0,50", "--out", tmp])
@@ -197,7 +212,10 @@ class Runner(unittest.TestCase):
             rows = [json.loads(line) for line in (out / "rows.jsonl").read_text().splitlines()]
             self.assertEqual(len(rows), len(SUITES["dev"]) * 2 * 2)
             self.assertTrue(all(r["passed"] for r in rows))
-            self.assertTrue(summary)
+            self.assertEqual(summary["trial_seed_scheme"], TRIAL_SEED_SCHEME)
+            for row in rows:
+                self.assertEqual(row["trial_seed"], _trial_seed(
+                    summary["seed"], row["task"], row["repeat"], row["latency_ms"]))
 
     def test_footprints_close_the_write_loop_gap(self):
         # The oracle's triage script reads every ticket and closes some in one
@@ -244,6 +262,7 @@ class Accounting(unittest.TestCase):
             with self.assertRaises(providers.ProviderError) as cm:
                 client.complete([{"role": "user", "content": "hi"}], [])
         self.assertEqual(cm.exception.kind, "incomplete")
+        self.assertEqual(cm.exception.finish_reason, "token_limit")
         self.assertEqual(cm.exception.usage["output"], 4096)
         self.assertEqual(cm.exception.usage["input"], 1500)
         self.assertIn("omitted", cm.exception.partial)
@@ -265,6 +284,77 @@ class Accounting(unittest.TestCase):
         self.assertEqual(row["total_tokens"], 5096)
         self.assertEqual(row["billed_on_error"]["output"], 4096)
         self.assertEqual(row["partial_output"], "abc")
+
+
+class FinishTelemetry(unittest.TestCase):
+    def test_only_known_provider_reasons_are_retained(self):
+        from bench.v4.providers import normalize_finish_reason, response_finish_reason
+
+        self.assertEqual(normalize_finish_reason("length"), "token_limit")
+        self.assertEqual(normalize_finish_reason("tool_calls"), "tool_calls")
+        for unknown in (None, {}, "arbitrary vendor content"):
+            self.assertEqual(normalize_finish_reason(unknown), "unknown")
+        self.assertEqual(response_finish_reason(
+            {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}),
+            "token_limit")
+        self.assertEqual(response_finish_reason(
+            {"status": "incomplete", "incomplete_details": {"reason": "unrecognized"}}),
+            "incomplete")
+
+    def test_chat_transport_records_allowlisted_finish_reason(self):
+        from unittest import mock
+        from bench.v4.providers import ChatClient
+
+        client = ChatClient.__new__(ChatClient)
+        client.__dict__.update(provider="gemini", model="m", max_tokens=1024,
+                               reasoning_effort=None, temperature=None, retries=0,
+                               request_cap=2, sent=0, min_interval_s=0, timeout_s=1,
+                               base="http://unused.invalid", _key="fake")
+        with mock.patch("urllib.request.urlopen") as request:
+            response = request.return_value.__enter__.return_value
+            response.status = 200
+            for raw, expected in (("length", "token_limit"), ("private value", "unknown")):
+                response.read.return_value = json.dumps({
+                    "choices": [{"message": {"content": ""}, "finish_reason": raw}],
+                }).encode()
+                _, _, attempts = client.complete([], [])
+                self.assertEqual(attempts[-1]["finish_reason"], expected)
+
+    def test_ollama_terminal_reason_and_empty_answer_are_independent_of_score(self):
+        class Client:
+            provider, model = "local", "offline"
+
+            def __init__(self, reason):
+                self.reason = reason
+
+            def complete(self, messages, tools):
+                return {"content": "", "reasoning": "not retained"}, {
+                    "input": 100, "output": 1024, "cached": 0, "reasoning": 1024,
+                }, [{"status": 503}, {"done_reason": self.reason}]
+
+        task = next(iter(SUITES["dev"]))
+        for raw, normalized in (("length", "token_limit"), ("stop", "stop"), ("private string", "unknown")):
+            row = trial(task, "native", Client(raw), latency_ms=0)
+            self.assertEqual(row["finish_reason"], normalized)
+            self.assertTrue(row["final_output_empty"])
+            self.assertEqual(row["backend_calls"], 0)
+            self.assertEqual(row["status"], "answered")
+            self.assertFalse(row["passed"])
+            self.assertNotIn("not retained", json.dumps(row))
+
+    def test_transport_has_no_final_output(self):
+        from bench.v4.providers import ProviderError
+
+        class Client:
+            provider, model = "fake", "fake"
+
+            def complete(self, messages, tools):
+                raise ProviderError("transport")
+
+        row = trial(next(iter(SUITES["dev"])), "native", Client(), latency_ms=0)
+        self.assertEqual(row["finish_reason"], "transport")
+        self.assertIsNone(row["final_output_empty"])
+        self.assertFalse(row["passed"])
 
 
 class RequestOptions(unittest.TestCase):

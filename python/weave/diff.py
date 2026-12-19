@@ -12,13 +12,20 @@ import itertools
 import json
 import keyword
 import sys
+from math import copysign
 from pathlib import Path
 from time import monotonic
+from typing import NamedTuple
 
 from .clarify import _check_source, _json, _Limit, _signatures, _simulate
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_ROWS = 256
+
+
+class _CallSequence(NamedTuple):
+    rows: list[dict]
+    canonical: str
 
 
 def _require(condition, message):
@@ -58,7 +65,8 @@ def _calls(calls):
             "writes need a tool name and an args object",
         )
     # Detach from the caller, reject lossy JSON and limit the full sequence.
-    return json.loads(_json(calls))
+    canonical = _json(calls)
+    return _CallSequence(json.loads(canonical), canonical)
 
 
 def _provider_calls(items, effects):
@@ -161,6 +169,28 @@ def _scripts(spec, grid):
         yield results
 
 
+def _same_json(left, right):
+    """Compare validated JSON structurally, without re-encoding arguments."""
+    if left is right:
+        return True
+    kind = type(left)
+    if kind is not type(right):
+        return False
+    if kind is dict:
+        return left.keys() == right.keys() and all(
+            _same_json(value, right[key]) for key, value in left.items()
+        )
+    if kind is list:
+        return len(left) == len(right) and all(
+            _same_json(a, b) for a, b in zip(left, right)
+        )
+    if kind is float:
+        return left == right and (
+            left != 0 or copysign(1, left) == copysign(1, right)
+        )
+    return left == right
+
+
 def _first_change(before, after):
     """Ignore unchanged arguments when identifying the same first difference."""
     for slot, (a, b) in enumerate(itertools.zip_longest(before, after)):
@@ -169,7 +199,7 @@ def _first_change(before, after):
         left, right = a["args"], b["args"]
         fields = [
             key for key in sorted(left.keys() | right.keys())
-            if key not in left or key not in right or _json(left[key]) != _json(right[key])
+            if key not in left or key not in right or not _same_json(left[key], right[key])
         ]
         if fields:
             return {
@@ -189,6 +219,8 @@ def _indices(bits):
 
 
 def _rules(cases, axes):
+    if not any(row["change"] is not None for row in cases):
+        return []
     # A bit corresponds to one complete input. Each mask denotes all rows
     # with the same input value or the same first change.
     keys = sorted(axes)
@@ -280,9 +312,13 @@ def compare(spec: dict) -> dict:
             raise ValueError("expected axes and either paired rows or two scripts with actions")
         cases = []
         for facts, (before, after) in zip(grid, pairs):
+            # Both sequences have already been independently validated. Exact
+            # JSON equality preserves type and signed-zero distinctions.
+            change = (None if before.canonical == after.canonical
+                      else _first_change(before.rows, after.rows))
             cases.append({
-                "facts": facts, "before": before, "after": after,
-                "change": _first_change(before, after), "rule": None,
+                "facts": facts, "before": before.rows, "after": after.rows,
+                "change": change, "rule": None,
             })
         _require(len(cases) == len(grid), "incomplete comparison")
         rules = _rules(cases, axes)

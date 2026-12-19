@@ -30,8 +30,8 @@
     "clean": "rm -rf dist"
   },
   "devDependencies": {
-    "@types/node": "^22.15.29",
+    "@types/node": "^26.6.12",
     "tsx": "^4.19.4",
-    "typescript": "^5.8.3"
+    "typescript": "^7.0.2"
   }
 }

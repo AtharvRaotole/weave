@@ -45,16 +45,42 @@ def _pace(interval_s):
     return start - now
 
 
+# Diagnostic vocabulary only. Unknown provider strings never reach trial rows.
+_FINISH_REASONS = {
+    "stop": "stop", "completed": "completed", "length": "token_limit",
+    "max_tokens": "token_limit", "max_output_tokens": "token_limit",
+    "token_limit": "token_limit", "tool_calls": "tool_calls",
+    "function_call": "tool_calls", "content_filter": "content_filter",
+    "incomplete": "incomplete", "transport": "transport",
+}
+
+
+def normalize_finish_reason(reason):
+    return _FINISH_REASONS.get(reason, "unknown") if type(reason) is str else "unknown"
+
+
+def response_finish_reason(response):
+    status = response.get("status")
+    if status == "incomplete":
+        details = response.get("incomplete_details")
+        if isinstance(details, dict):
+            reason = normalize_finish_reason(details.get("reason"))
+            if reason in ("token_limit", "content_filter"):
+                return reason
+    return normalize_finish_reason(status)
+
+
 class ProviderError(Exception):
     """A failed request. ``usage`` holds what the provider billed for it when the response said so
     (an incomplete Responses result is billed in full); None when the provider reported nothing
     (HTTP errors, timeouts). ``partial`` is a short excerpt of an incomplete response's output."""
 
-    def __init__(self, kind, detail="", usage=None, partial=None):
+    def __init__(self, kind, detail="", usage=None, partial=None, finish_reason=None):
         super().__init__(f"{kind}: {detail}")
         self.kind = kind
         self.usage = usage
         self.partial = partial
+        self.finish_reason = normalize_finish_reason(finish_reason)
 
 
 class ChatClient:
@@ -147,16 +173,16 @@ class ChatClient:
                 out = json.loads(raw)
                 if responses:
                     rec["model"] = out.get("model")
-                    rec["finish_reason"] = out.get("status")
+                    rec["finish_reason"] = response_finish_reason(out)
                     usage = normalize_responses_usage(out.get("usage"))
                     rec["usage"] = usage
                     if out.get("status") != "completed":
                         raise ProviderError("incomplete", str(out.get("incomplete_details")), usage=usage,
-                                            partial=_excerpt(out))
+                                            partial=_excerpt(out), finish_reason=rec["finish_reason"])
                     return _from_responses(out), usage, attempts
                 choice = (out.get("choices") or [{}])[0]
                 msg = choice.get("message") or {}
-                rec["finish_reason"] = choice.get("finish_reason")
+                rec["finish_reason"] = normalize_finish_reason(choice.get("finish_reason"))
                 rec["model"] = out.get("model")
                 rec["usage"] = normalize_usage(out.get("usage"))
                 return msg, rec["usage"], attempts

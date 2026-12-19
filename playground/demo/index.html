@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="See Weave review a proposed tool write and catch a recipient regression in a guided, offline demo.">
+<title>Weave Demo · Catch the wrong recipient</title>
+<link rel="icon" href="../assets/weave-mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="tour.css">
+<script src="../regressions/cases.js" defer></script>
+<script src="tour.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#scenario">Skip to demo</a>
+<header class="bar"><a href="../" class="wordmark"><img src="../assets/weave-mark.svg" width="32" height="32" alt=""> Weave</a><a href="https://github.com/AtharvRaotole/weave">GitHub ↗</a></header>
+<main>
+<section class="hero"><p class="eyebrow">INTERACTIVE DEMO · ABOUT 1 MINUTE</p><h1>Same tool.<br><em>Wrong recipient.</em></h1><p>An agent is about to send a private report to the whole team. See how pre-execution review prevents the send, and how a regression check catches the same mistake before release.</p></section>
+<noscript><p class="notice">This guided simulation needs JavaScript. You can still try the <a href="../regressions/">offline regression example</a>.</p></noscript>
+<section id="scenario" class="scenario" aria-labelledby="stage-title">
+<div class="context" aria-label="Scenario"><span>THE REQUEST</span><strong>“Send the private report to the requester.”</strong><span>REVIEWED EXPECTATION</span><code id="expected-call"></code></div>
+<div class="stage">
+<ol class="steps" aria-label="Demo progress"><li aria-current="step">01 · Propose</li><li>02 · Review</li><li>03 · Replay</li></ol>
+<h2 id="stage-title" tabindex="-1">Inspect the proposed write</h2>
+<p id="description">The agent generated a tool call. It has not been dispatched.</p>
+<div id="evidence" class="evidence"></div>
+<div class="actions"><button id="next" type="button" disabled>Review the write <span aria-hidden="true">→</span></button><button id="secondary" class="secondary" type="button" hidden></button></div>
+<p id="status" class="status" role="status"></p>
+</div>
+</section>
+<section class="foot"><div><h2>Try it with your stack</h2><p>The review and dispatch are simulated. The replay results come from Weave’s actual Python checker on synthetic data when the site is built. This page does not run a model or contact a service.</p></div><div><a href="../#review">Try the runtime playground ↗</a><a href="../regressions/">Try the offline regression test ↗</a></div></section>
+</main>
+</body>
+</html>
