@@ -11,9 +11,9 @@ is published by documenting it here.
 | Registry | Name | Status | Decision needed |
 | --- | --- | --- | --- |
 | PyPI | `weave-lang` | **Published** at `1.3.0` (wheels for CPython 3.9–3.13; **no** 3.14 wheel yet). Import name `weave` clashes with W&B if both are installed. | When to cut `1.4.0` (CI already builds cp39–cp314 wheels on tag). |
-| npm | `@weave-lang/sdk` | **Not published** (404). Checkout `sdk/typescript/package.json` is still `0.0.0`. | Confirm ownership of the `@weave-lang` scope and whether to publish `1.4.0` from `release.yml`. |
-| crates.io | `weave`, `weave-cli`, `weave-mcp` | **Taken** by unrelated projects. `weave-lang` appears available. Workspace crates also use path-only `weave` deps (`cargo publish` rejects those without a versioned dependency). | **Option A (binaries):** set `publish = false` on Rust crates and ship `weave` / `weave-mcp` via GitHub Releases. **Option B (crates.io):** rename under `weave-lang*` and add `version` alongside `path`. |
-| GHCR | `weave-mcp` image | **Not published.** CI builds and smoke-tests the root `Dockerfile` only. | Whether to add an image publish job after the first tagged release. |
+| npm | `@weave-lang/sdk` | **Not published** (404). Checkout `sdk/typescript/package.json` is still `0.0.0` (source-only). | **Deferred:** keep source-only until `@weave-lang` npm org ownership and trusted publishing are configured. |
+| crates.io | `weave`, `weave-cli`, `weave-mcp` | **Taken** by unrelated projects. Workspace crates set `publish = false` (Option A) to prevent accidental publishing under conflicting names. | **Decided (Option A):** keep `publish = false` on Rust crates and distribute from source / GitHub Releases. |
+| GHCR | `weave-mcp` image | **Not published.** CI builds and smoke-tests the root `Dockerfile` only. | **Deferred:** build from the root `Dockerfile`; add a GHCR publish job later if needed. |
 
 Do not bump `Cargo.toml` / `pyproject.toml` / `CITATION.cff` / npm `version`,
 do not tag, and do not flip `PYPI_PUBLISH`, until those decisions are made.

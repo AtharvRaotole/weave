@@ -9,6 +9,7 @@ repository.workspace = true
 homepage.workspace = true
 description = "Python bindings for the Weave runtime"
 readme = "../../README.md"
+publish = false
 
 [lib]
 name = "weave_py"

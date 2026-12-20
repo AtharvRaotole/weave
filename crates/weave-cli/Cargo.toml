@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 description = "Command line for checking, gating, running, replaying, and comparing Weave scripts"
 readme = "../../README.md"
+publish = false
 
 [[bin]]
 name = "weave"

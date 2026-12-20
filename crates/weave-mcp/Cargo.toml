@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 description = "MCP server for checking, running, and replaying Weave scripts"
 readme = "../../README.md"
+publish = false
 
 [lib]
 name = "weave_mcp"

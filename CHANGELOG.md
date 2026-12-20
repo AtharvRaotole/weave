@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-20
+
+- Packaging & release decisions:
+  - Set `publish = false` on Rust workspace crates (`weave`, `weave-cli`,
+    `weave-mcp`, `weave-py`, `weave-wasm`) because `weave`, `weave-cli`, and
+    `weave-mcp` are taken on crates.io by unrelated projects; Rust binaries and
+    libraries ship from this repository and GitHub Releases.
+  - `@weave-lang/sdk` (npm) and the `weave-mcp` GHCR image remain unpublished
+    (source-only in this checkout) pending registry scope/publish setup.
+
 - BFCL benchmark harness parity and `recover_v2` option (`bench/bfcl/weave_arm.py`):
   - Inject BFCL's `DEFAULT_USER_PROMPT_FOR_ADDITIONAL_FUNCTION_FC` on `miss_func`
     holdout turns (matching native `inference_multi_turn_FC` after keeping

@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 description = "Parallel runtime for a small Python-like language aimed at agent tool calls"
 readme = "../../README.md"
+publish = false
 
 [dependencies]
 futures = "0.3"
