@@ -46,9 +46,12 @@ docker run --rm --read-only \
 
 Mount `/config` (policy) and `/data` (audit, anchors, ledger) as volumes. The
 image is compatible with a read-only root filesystem when those paths are
-writable mounts. CI builds and smoke-tests this image on pull requests (see the
-`docker` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)); it
-does not push to a registry.
+writable mounts. Bind mounts keep host ownership: `/data` must be writable by
+UID/GID `65532`, and `/config/policy.json` must be readable by that user.
+Kubernetes `fsGroup: 65532` on the data volume covers that for the sample
+Deployment below. CI builds and smoke-tests this image on pull requests (see
+the `docker` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml));
+it does not push to a registry.
 
 Probe from inside the same container (no `curl` in the slim image):
 

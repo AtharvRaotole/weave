@@ -283,6 +283,11 @@ jobs:
                   "require_approval_for_effects": ["irreversible"],
               }, f)
           PY
+          # Bind mounts keep host ownership. The image runs as UID/GID 65532,
+          # so /data must be writable by that user and /config must be readable.
+          chmod 0755 "$cfg"
+          chmod 0644 "$cfg/policy.json"
+          chmod 0777 "$data"
           docker rm -f weave-mcp-ci >/dev/null 2>&1 || true
           docker run -d --name weave-mcp-ci \
             --read-only \
@@ -306,6 +311,11 @@ jobs:
           cleanup() { docker rm -f weave-mcp-ci >/dev/null 2>&1 || true; }
           trap cleanup EXIT
           for _ in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Running}}' weave-mcp-ci 2>/dev/null || true)" != "true" ]; then
+              echo "weave-mcp container exited before becoming healthy" >&2
+              docker logs weave-mcp-ci >&2 || true
+              exit 1
+            fi
             if docker exec -e WEAVE_MCP_TOKEN=ci-docker-smoke-token weave-mcp-ci \
               /usr/local/bin/weave-mcp --probe http://127.0.0.1:8080/healthz \
               --auth-token-env WEAVE_MCP_TOKEN; then
