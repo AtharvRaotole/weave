@@ -73,10 +73,18 @@ Security defaults:
 - **`SIGHUP` policy hot-reload** (Unix; Windows no-op): with `--policy PATH`,
   reloads the same path atomically without dropping HTTP/stdio sessions.
   Invalid / missing / FIFO / oversized files **fail closed** (previous policy
-  stays active). Without `--policy`, `SIGHUP` is a safe no-op. Emits
-  `weave_mcp_policy_reloads_total{result="ok|error"}` and an audit
-  `policy_reload` line when `--audit-log` is set. Under `--audit-fail-closed`,
-  a failed audit write aborts the swap.
+  stays active). Without `--policy`, `SIGHUP` is a safe no-op. The handler is
+  installed before startup config I/O so a reload during boot cannot terminate
+  the process or be lost. Emits `weave_mcp_policy_reloads_total{result="ok|error"}`
+  and an audit `policy_reload` line when `--audit-log` is set. Under
+  `--audit-fail-closed`, a failed audit write aborts the swap.
+- **`--header-timeout-secs SECS`** (default `5`, requires `--http`): wall-clock
+  budget for the HTTP request line and headers (`>= 1`, `<=` the 30s request
+  timeout). Body reads still use the full request timeout. Slowloris clients
+  that drip the request line get `408 Request Timeout` at this deadline.
+- Duplicate `Content-Length`, `Transfer-Encoding`, `Origin`, `Authorization`,
+  or `Mcp-Session-Id` headers are rejected with `400` (fail closed; no silent
+  first/last-wins).
 - **`--rate-limit-rps N`** (opt-in, requires `--http`): per-client-IP token
   bucket at sustained `N` req/s (`1..=100000`). **`--rate-limit-burst M`**
   sets burst capacity (`1..=1000000`; defaults to `N`). Burst without rps

@@ -68,6 +68,12 @@ const MAX_SESSIONS: usize = 1024;
 pub const MAX_CONCURRENT_CONNECTIONS: usize = 128;
 /// Wall-clock budget for reading one HTTP request (headers + body).
 pub const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
+/// Default wall-clock budget for the request line and headers only.
+///
+/// Kept shorter than [`REQUEST_DEADLINE`] so a slowloris client dripping the
+/// request line cannot hold a worker / connection slot for the full body
+/// budget. Body reads still use [`REQUEST_DEADLINE`] / `request_timeout`.
+pub const DEFAULT_HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 const SESSION_IDLE: Duration = Duration::from_secs(30 * 60);
 
 /// Options for the Streamable HTTP listener.
@@ -82,6 +88,10 @@ pub struct HttpOptions {
     /// Wall-clock budget for reading one HTTP request (headers + body).
     /// Defaults to [`REQUEST_DEADLINE`]. Tests may shorten this to catch slowloris.
     pub request_timeout: Duration,
+    /// Wall-clock budget for the request line and headers only.
+    /// Defaults to [`DEFAULT_HEADER_TIMEOUT`]. Must be `> 0` and
+    /// `<= request_timeout`.
+    pub header_timeout: Duration,
     /// Expose `GET /metrics` in Prometheus text format.
     pub metrics_enabled: bool,
     /// Seconds to wait for in-flight requests after SIGTERM/SIGINT (`1..=86400`).
@@ -103,6 +113,12 @@ impl HttpOptions {
         }
         if self.request_timeout.is_zero() {
             return Err("request_timeout must be > 0".into());
+        }
+        if self.header_timeout.is_zero() {
+            return Err("header_timeout must be > 0".into());
+        }
+        if self.header_timeout > self.request_timeout {
+            return Err("header_timeout must be <= request_timeout".into());
         }
         if !(1..=MAX_SHUTDOWN_GRACE_SECS).contains(&self.shutdown_grace_secs) {
             return Err(format!(
@@ -305,10 +321,8 @@ struct Deadline {
 }
 
 impl Deadline {
-    fn new(limit: Duration) -> Self {
-        Self {
-            end: Instant::now() + limit,
-        }
+    fn at(end: Instant) -> Self {
+        Self { end }
     }
 
     fn remaining(&self) -> Result<Duration, ReadError> {
@@ -561,7 +575,11 @@ fn handle_connection(
         .set_write_timeout(Some(Duration::from_secs(30)))
         .map_err(|err| err.to_string())?;
     let metrics = state.metrics();
-    let deadline = Deadline::new(state.opts.request_timeout);
+    // Shared start instant so header_timeout is a true prefix of request_timeout
+    // rather than two independently sampled clocks.
+    let started = Instant::now();
+    let request_deadline = Deadline::at(started + state.opts.request_timeout);
+    let header_deadline = Deadline::at(started + state.opts.header_timeout);
 
     // Rate-limit immediately after the request line (before headers/body) so a
     // denied IP cannot pin a worker on a huge Content-Length. Probe paths stay
@@ -586,7 +604,8 @@ fn handle_connection(
     let request = match read_http_request(
         &mut stream,
         state.opts.max_body_bytes,
-        &deadline,
+        &header_deadline,
+        &request_deadline,
         rate_check,
     ) {
         Ok(req) => req,
@@ -976,7 +995,7 @@ fn resolve_session(
         if sessions.len() >= MAX_SESSIONS {
             return Err("too many MCP sessions".into());
         }
-        let id = new_session_id(&state.session_seq);
+        let id = new_session_id(&state.session_seq)?;
         let session = Arc::new(Session {
             active: Mutex::new(HashMap::new()),
             last_used: Mutex::new(Instant::now()),
@@ -1103,24 +1122,54 @@ fn touch_session(session: &Session) {
     *session.last_used.lock().unwrap() = Instant::now();
 }
 
-fn new_session_id(seq: &AtomicU64) -> String {
+/// Fill `buf` with cryptographically secure OS randomness.
+///
+/// Fail closed on every platform: never fall back to timestamps, counters, or
+/// silently leaving the buffer as zeros when the OS RNG is unavailable.
+fn fill_os_random(buf: &mut [u8]) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let mut file = std::fs::File::open("/dev/urandom")
+            .map_err(|err| format!("open /dev/urandom: {err}"))?;
+        file.read_exact(buf)
+            .map_err(|err| format!("read /dev/urandom: {err}"))?;
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        // RtlGenRandom / SystemFunction036 — CryptGenRandom wrapper present on
+        // all supported Windows versions; no extra crate dependency.
+        #[link(name = "advapi32")]
+        unsafe extern "system" {
+            #[link_name = "SystemFunction036"]
+            fn RtlGenRandom(buffer: *mut u8, length: u32) -> u8;
+        }
+        if buf.len() > u32::MAX as usize {
+            return Err("random buffer too large".into());
+        }
+        // SAFETY: buffer is a valid mutable slice; length matches buf.len().
+        let ok = unsafe { RtlGenRandom(buf.as_mut_ptr(), buf.len() as u32) };
+        if ok == 0 {
+            return Err("RtlGenRandom failed".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = buf;
+        Err("secure OS randomness is unavailable on this platform".into())
+    }
+}
+
+fn new_session_id(seq: &AtomicU64) -> Result<String, String> {
     let n = seq.fetch_add(1, Ordering::SeqCst);
     let mut bytes = [0u8; 16];
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
-        let _ = file.read_exact(&mut bytes);
-    } else {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        bytes[..8].copy_from_slice(&(nanos as u64).to_le_bytes());
-        bytes[8..].copy_from_slice(&n.to_le_bytes());
-    }
-    format!(
+    fill_os_random(&mut bytes)?;
+    Ok(format!(
         "wmcp-{}-{:016x}",
         bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
         n
-    )
+    ))
 }
 
 fn is_loopback(addr: &SocketAddr) -> bool {
@@ -1201,14 +1250,16 @@ enum ReadError {
 fn read_http_request<F>(
     stream: &mut TcpStream,
     max_body: usize,
-    deadline: &Deadline,
+    header_deadline: &Deadline,
+    request_deadline: &Deadline,
     rate_check: F,
 ) -> Result<HttpRequest, ReadError>
 where
     F: FnOnce(&str, &str) -> Result<(), u64>,
 {
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| ReadError::Io(e.to_string()))?);
-    let request_line = read_line_limited(&mut reader, stream, deadline, MAX_LINE_BYTES, true)?;
+    let request_line =
+        read_line_limited(&mut reader, stream, header_deadline, MAX_LINE_BYTES, true)?;
     if request_line.is_empty() {
         return Err(ReadError::Io("empty request".into()));
     }
@@ -1236,8 +1287,12 @@ where
     let mut header_bytes = 0usize;
     let mut content_length = None::<usize>;
     let mut transfer_encoding = None::<String>;
+    let mut saw_origin = false;
+    let mut saw_authorization = false;
+    let mut saw_session_id = false;
     loop {
-        let line = read_line_limited(&mut reader, stream, deadline, MAX_LINE_BYTES, false)?;
+        let line =
+            read_line_limited(&mut reader, stream, header_deadline, MAX_LINE_BYTES, false)?;
         header_bytes = header_bytes.saturating_add(line.len().saturating_add(2)); // approx CRLF
         if header_bytes > MAX_HEADER_BYTES {
             return Err(ReadError::HeaderTooLarge);
@@ -1252,13 +1307,36 @@ where
         let name = name.trim().to_string();
         let value = value.trim().to_string();
         if name.eq_ignore_ascii_case("content-length") {
+            if content_length.is_some() {
+                return Err(ReadError::BadRequest("duplicate Content-Length".into()));
+            }
             content_length = Some(
                 value
                     .parse::<usize>()
                     .map_err(|_| ReadError::BadRequest("bad Content-Length".into()))?,
             );
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            if transfer_encoding.is_some() {
+                return Err(ReadError::BadRequest("duplicate Transfer-Encoding".into()));
+            }
             transfer_encoding = Some(value.to_ascii_lowercase());
+        } else if name.eq_ignore_ascii_case("origin") {
+            if saw_origin {
+                return Err(ReadError::BadRequest("duplicate Origin".into()));
+            }
+            saw_origin = true;
+        } else if name.eq_ignore_ascii_case("authorization") {
+            if saw_authorization {
+                return Err(ReadError::BadRequest("duplicate Authorization".into()));
+            }
+            saw_authorization = true;
+        } else if name.eq_ignore_ascii_case("mcp-session-id") {
+            // Closely related: first-match session routing must not silently
+            // prefer one of two conflicting session ids.
+            if saw_session_id {
+                return Err(ReadError::BadRequest("duplicate Mcp-Session-Id".into()));
+            }
+            saw_session_id = true;
         }
         headers.push((name, value));
     }
@@ -1275,7 +1353,7 @@ where
                 "unsupported Transfer-Encoding `{te}`"
             )));
         }
-        read_chunked_body(&mut reader, stream, deadline, max_body)?
+        read_chunked_body(&mut reader, stream, request_deadline, max_body)?
     } else {
         let len = content_length.unwrap_or(0);
         if len > max_body {
@@ -1284,7 +1362,7 @@ where
         }
         let mut body = vec![0u8; len];
         if len > 0 {
-            read_exact_deadline(&mut reader, stream, deadline, &mut body)?;
+            read_exact_deadline(&mut reader, stream, request_deadline, &mut body)?;
         }
         body
     };
@@ -1519,12 +1597,81 @@ mod tests {
             allow_unauthenticated_non_loopback: false,
             allowed_origins: Vec::new(),
             request_timeout: REQUEST_DEADLINE,
+            header_timeout: DEFAULT_HEADER_TIMEOUT,
             metrics_enabled: false,
             shutdown_grace_secs: DEFAULT_SHUTDOWN_GRACE_SECS,
             rate_limit_rps: None,
             rate_limit_burst: None,
             max_connections_per_ip: None,
         }
+    }
+
+    #[test]
+    fn header_timeout_must_be_positive_and_within_request_timeout() {
+        let zero = HttpOptions {
+            header_timeout: Duration::ZERO,
+            ..base_opts()
+        };
+        assert!(zero.validate().unwrap_err().contains("header_timeout"));
+        let too_long = HttpOptions {
+            header_timeout: REQUEST_DEADLINE + Duration::from_secs(1),
+            ..base_opts()
+        };
+        assert!(too_long
+            .validate()
+            .unwrap_err()
+            .contains("header_timeout must be <= request_timeout"));
+        let ok = HttpOptions {
+            header_timeout: DEFAULT_HEADER_TIMEOUT,
+            request_timeout: REQUEST_DEADLINE,
+            ..base_opts()
+        };
+        assert!(ok.validate().is_ok());
+        let equal = HttpOptions {
+            header_timeout: Duration::from_millis(300),
+            request_timeout: Duration::from_millis(300),
+            ..base_opts()
+        };
+        assert!(equal.validate().is_ok());
+    }
+
+    #[test]
+    fn session_ids_use_os_randomness_and_are_unique() {
+        let seq = AtomicU64::new(0);
+        let mut ids = std::collections::HashSet::new();
+        let mut random_hex_parts = Vec::new();
+        for _ in 0..64 {
+            let id = new_session_id(&seq).expect("OS RNG must succeed");
+            assert!(id.starts_with("wmcp-"), "{id}");
+            let rest = id.strip_prefix("wmcp-").unwrap();
+            let (hex, counter) = rest.split_once('-').expect("wmcp-<hex>-<counter>");
+            assert_eq!(hex.len(), 32, "{id}");
+            assert!(hex.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
+            assert_eq!(counter.len(), 16, "{id}");
+            assert!(ids.insert(id.clone()), "duplicate session id {id}");
+            random_hex_parts.push(hex.to_string());
+        }
+        // Timestamp/counter fallbacks and ignored /dev/urandom errors produce
+        // all-zero entropy; OS RNG must not.
+        assert!(
+            random_hex_parts.iter().any(|h| h != &"0".repeat(32)),
+            "session id entropy was all zeros"
+        );
+        assert!(
+            random_hex_parts
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                > 1,
+            "session id entropy was not unique across samples"
+        );
+    }
+
+    #[test]
+    fn fill_os_random_writes_non_zero_bytes() {
+        let mut buf = [0u8; 32];
+        fill_os_random(&mut buf).expect("OS RNG must succeed");
+        assert!(buf.iter().any(|&b| b != 0), "RNG left buffer all zeros");
     }
 
     #[test]
