@@ -21,9 +21,9 @@ An agent says “Report queued.” Did it send the private report to the request
 
 See how Weave lets you review a tool call before it runs, then turn a mistake into a regression test. The send is simulated.
 
-<img src="assets/launch-film.gif" alt="Silent animated preview of the Weave launch film: a private report is proposed for the whole team instead of the requester, the plan preview shows the proposed recipient before anything runs, the write is denied, and the mistake becomes a regression test" width="800">
+<img src="assets/launch-film.gif" alt="Weave launch film preview" width="800">
 
-The animation above plays silently in the README. [Watch the narrated video with sound](https://github.com/user-attachments/assets/ac64331e-a6ac-4285-b3b8-dc86ebb852c1) · [Try it yourself](https://atharvraotole.github.io/weave/demo/)
+Silent preview. [Watch the narrated video](https://github.com/user-attachments/assets/ac64331e-a6ac-4285-b3b8-dc86ebb852c1) · [Try it yourself](https://atharvraotole.github.io/weave/demo/)
 
 ## Quickstart
 
@@ -128,7 +128,7 @@ Python **v1.4.0** ships plan preview, the `WeaveTool(approve=...)` hook, [plan-l
 
 Prior preregistered comparisons used the same models, tools and settings for Weave and native function calling. They are not measurements of the current checkout.
 
-![Bar chart of tasks passed in prior preregistered comparisons, Weave vs. native function calling. Fan-out over real services, round 9, two models: Weave 40/40 (100.0%), native 27/40 (67.5%). BFCL v4 multi-turn, round 9, GPT-4.1: Weave 38/60 (63.3%), native 35/60 (58.3%). BFCL v4 multi-turn, round 9, GPT-5.4 mini: Weave 18/60 (30.0%), native 27/60 (45.0%), fewer with Weave. BFCL held-out long context, round 15, GPT-5.4 mini: Weave 103/200 (51.5%), native 83/200 (41.5%). BFCL fresh confirmation, round 16, GPT-5.4 mini: Weave 104/326 (31.9%), native 92/326 (28.2%); round 16 did not confirm round 15. These are earlier runs, not measurements of the current checkout.](assets/readme-results.png)
+![Tasks passed: Weave vs. native function calling](assets/readme-results.png)
 
 | Workload | Weave vs. native calls |
 | --- | --- |

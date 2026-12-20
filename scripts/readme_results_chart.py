@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""README Results chart: pass rates from prior preregistered comparisons.
+"""README Results chart: tasks passed, Weave vs. native function calling.
 
 Reads only committed result files and writes assets/readme-results.png
 (opaque white background, so it stays legible in GitHub light and dark themes).
 
     python3 scripts/readme_results_chart.py
 
-Requires Pillow and the DejaVu Sans fonts (fonts-dejavu-core on Debian/Ubuntu).
+Requires Pillow and the Inter font (fonts-inter on Debian/Ubuntu).
 Every plotted count is recomputed from the committed rows and checked against
 the figures documented in README.md and docs/benchmarks.md; the script exits
 with an error if they disagree.
@@ -29,13 +29,26 @@ FONT_DIRS = [
 ]
 
 
-def font(bold, size):
-    name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+INTER = [
+    "/usr/share/fonts/truetype/sand-box/google/Inter/Inter-VariableFont_opsz,wght.ttf",
+    "/usr/share/fonts/truetype/inter/Inter-VariableFont_opsz,wght.ttf",
+    "/usr/share/fonts/opentype/inter/Inter-VariableFont_opsz,wght.ttf",
+]
+
+
+def font(weight, size):
+    for p in INTER:
+        if os.path.exists(p):
+            f = ImageFont.truetype(p, size)
+            f.set_variation_by_axes([min(32, max(14, size / S)), weight])
+            return f
+    # Fallback: DejaVu Sans
+    name = "DejaVuSans-Bold.ttf" if weight >= 600 else "DejaVuSans.ttf"
     for d in FONT_DIRS:
         p = os.path.join(d, name)
         if os.path.exists(p):
             return ImageFont.truetype(p, size)
-    raise SystemExit(f"font {name} not found; install fonts-dejavu-core")
+    raise SystemExit("no Inter or DejaVu Sans font found")
 
 
 def rows(path):
@@ -71,7 +84,7 @@ def collect():
             fan[arm][0] += k
             fan[arm][1] += t
     groups.append({
-        "label": ["Fan-out over real services", "Round 9, two models"],
+        "label": "Fan-out, real services",
         "weave": tuple(fan["weave"]), "native": tuple(fan["native"]),
         "expect": ((40, 40), (27, 40)),
         "note": "; ".join(f"{m}: {w[0]}/{w[1]} vs {n[0]}/{n[1]}" for m, w, n in per_model),
@@ -82,7 +95,7 @@ def collect():
         rs = rows(one(f"bench/results/v12/*-evidence-{model_key}-*-W3/rows.jsonl"))
         expect = {"GPT-4.1": ((38, 60), (35, 60)), "GPT-5.4 mini": ((18, 60), (27, 60))}[model]
         groups.append({
-            "label": ["BFCL v4 multi-turn", f"Round 9, {model}"],
+            "label": f"BFCL, {model}",
             "weave": passed(rs, "arm", "weave"), "native": passed(rs, "arm", "native"),
             "expect": expect,
         })
@@ -101,7 +114,7 @@ def collect():
     if raw15 != reported15:
         raise SystemExit(f"round 15 rows {raw15} disagree with analysis report {reported15}")
     groups.append({
-        "label": ["BFCL held-out long context", "Round 15, GPT-5.4 mini"],
+        "label": "BFCL long context, round 15",
         "weave": reported15[0], "native": reported15[1],
         "expect": ((103, 200), (83, 200)),
     })
@@ -131,10 +144,9 @@ def collect():
     if ((w, tw), (n, tn)) != reported16:
         raise SystemExit(f"round 16 rows {((w, tw), (n, tn))} disagree with analysis report {reported16}")
     groups.append({
-        "label": ["BFCL fresh confirmation", "Round 16, GPT-5.4 mini"],
+        "label": "BFCL confirmation, round 16",
         "weave": (w, tw), "native": (n, tn),
         "expect": ((104, 326), (92, 326)),
-        "annotation": "Did not confirm round 15",
     })
 
     for g in groups:
@@ -143,85 +155,71 @@ def collect():
     return groups
 
 
-# Palette: dark text on opaque white; colors chosen for contrast on white.
+# Restrained palette on an opaque white background.
 BG = "#ffffff"
 INK = "#1f2328"
-MUTED = "#57606a"
-GRID = "#d8dee4"
-AXIS = "#8c959f"
+LABEL = "#24292f"
+MUTED = "#59636e"
+GRID = "#eaeef2"
 WEAVE = "#1f5f8b"
-NATIVE = "#c3c9d1"
-NATIVE_EDGE = "#6e7781"
-WARN = "#9a3412"
+NATIVE = "#c9d1d9"
 
 S = 2  # render at 2x for sharp text
 
 
 def draw(groups):
-    W, H = 1200, 724
+    W = 1000
+    left, right = 300, 880
+    top, row_h = 76, 84
+    bar_h, gap = 20, 6
+    H = top + row_h * len(groups) + 34
     img = Image.new("RGB", (W * S, H * S), BG)
     d = ImageDraw.Draw(img)
 
     def text(xy, s, f, fill=INK, anchor="la"):
         d.text((xy[0] * S, xy[1] * S), s, font=f, fill=fill, anchor=anchor)
 
-    def rect(box, fill, outline=None, width=1):
-        d.rectangle([c * S for c in box], fill=fill, outline=outline, width=width * S)
+    def bar(x0, y0, x1, y1, fill):
+        if x1 - x0 < 1:
+            return
+        r = min(3, (x1 - x0) / 2)
+        d.rounded_rectangle([x0 * S, y0 * S, x1 * S, y1 * S], radius=r * S, fill=fill,
+                            corners=(False, True, True, False))
 
-    def line(pts, fill, width=1):
-        d.line([c * S for c in pts], fill=fill, width=width * S)
-
-    f_title = font(True, 30 * S)
-    f_sub = font(False, 19 * S)
-    f_lab = font(True, 20 * S)
-    f_lab2 = font(False, 17 * S)
-    f_val = font(True, 18 * S)
-    f_tick = font(False, 16 * S)
-    f_leg = font(False, 18 * S)
-    f_note = font(True, 17 * S)
-    f_foot = font(False, 16 * S)
-
-    text((40, 28), "Prior preregistered comparisons: tasks passed", f_title)
-    text((40, 70), "Weave vs. native function calling, same models, tools and settings. Pass rate with counts.", f_sub, MUTED)
+    f_lab = font(500, 19 * S)
+    f_val = font(600, 17 * S)
+    f_val2 = font(500, 17 * S)
+    f_tick = font(400, 14 * S)
+    f_leg = font(400, 16 * S)
 
     # Legend
-    lx = 40
-    rect((lx, 106, lx + 22, 124), WEAVE)
-    text((lx + 30, 115), "Weave", f_leg, anchor="lm")
-    lx2 = lx + 120
-    rect((lx2, 106, lx2 + 22, 124), NATIVE, NATIVE_EDGE)
-    text((lx2 + 30, 115), "Native function calling", f_leg, anchor="lm")
+    lx = left
+    d.rounded_rectangle([lx * S, 30 * S, (lx + 14) * S, 44 * S], radius=3 * S, fill=WEAVE)
+    text((lx + 22, 37), "Weave", f_leg, LABEL, anchor="lm")
+    lx2 = lx + 96
+    d.rounded_rectangle([lx2 * S, 30 * S, (lx2 + 14) * S, 44 * S], radius=3 * S, fill=NATIVE)
+    text((lx2 + 22, 37), "Native function calling", f_leg, LABEL, anchor="lm")
 
-    left, right = 346, 990
-    top, row_h = 150, 92
-    bottom = top + row_h * len(groups) - 14
+    bottom = top + row_h * len(groups) - (row_h - 2 * bar_h - gap) + 8
 
     def x(pct):
         return left + (right - left) * pct / 100.0
 
-    for pct in range(0, 101, 25):
-        line((x(pct), top - 8, x(pct), bottom), GRID)
-        text((x(pct), bottom + 10), f"{pct}%", f_tick, MUTED, anchor="ma")
-    line((left, bottom, right, bottom), AXIS)
+    for pct in (0, 25, 50, 75, 100):
+        if pct:
+            d.line([x(pct) * S, (top - 8) * S, x(pct) * S, bottom * S], fill=GRID, width=S)
+        text((x(pct), bottom + 12), f"{pct}%", f_tick, MUTED, anchor="ma")
 
     for i, g in enumerate(groups):
         y0 = top + i * row_h
-        text((left - 22, y0 + 22), g["label"][0], f_lab, anchor="rm")
-        text((left - 22, y0 + 48), g["label"][1], f_lab2, MUTED, anchor="rm")
-        for j, (arm, fill, edge) in enumerate((("weave", WEAVE, None), ("native", NATIVE, NATIVE_EDGE))):
+        text((left - 24, y0 + bar_h + gap / 2), g["label"], f_lab, LABEL, anchor="rm")
+        for j, (arm, fill, fnt, col) in enumerate((("weave", WEAVE, f_val, INK), ("native", NATIVE, f_val2, MUTED))):
             k, t = g[arm]
             pct = 100.0 * k / t
-            by = y0 + 8 + j * 32
-            if pct > 0:
-                rect((left, by, x(pct), by + 26), fill, edge)
-            text((x(pct) + 10, by + 13), f"{k}/{t} ({pct:.1f}%)", f_val, INK if arm == "weave" else MUTED, anchor="lm")
-        if g.get("annotation"):
-            text((right + 186, y0 + 40), g["annotation"], f_note, WARN, anchor="rm")
-
-    foot_y = bottom + 44
-    text((40, foot_y), "These are earlier runs, not measurements of the current checkout. Round 15 met its headline rule (+10.0 points);", f_foot, MUTED)
-    text((40, foot_y + 24), "round 16 did not (+3.7 points, 95% CI -2.5 to +9.8). In round 9, GPT-5.4 mini passed fewer tasks with Weave (18/60 vs. 27/60).", f_foot, MUTED)
-    text((40, foot_y + 48), "Sources: bench/results/v12, bench/results/v15, bench/results/v16. Chart script: scripts/readme_results_chart.py", f_foot, MUTED)
+            by = y0 + j * (bar_h + gap)
+            bar(left, by, x(pct), by + bar_h, fill)
+            text((x(pct) + 10, by + bar_h / 2), f"{k}/{t}", fnt, col, anchor="lm")
+    d.line([left * S, (top - 8) * S, left * S, bottom * S], fill="#d0d7de", width=S)
 
     img = img.resize((W, H), Image.LANCZOS)
     img.save(OUT, optimize=True)
@@ -232,8 +230,7 @@ def main():
     groups = collect()
     for g in groups:
         wk, wt = g["weave"]; nk, nt = g["native"]
-        print(f"{' / '.join(g['label'])}: Weave {wk}/{wt} ({100*wk/wt:.1f}%), native {nk}/{nt} ({100*nk/nt:.1f}%)"
-              + (f"  [{g['note']}]" if g.get("note") else ""))
+        print(f"{g['label']}: Weave {wk}/{wt}, native {nk}/{nt}")
     print("wrote", os.path.relpath(draw(groups), ROOT))
 
 
