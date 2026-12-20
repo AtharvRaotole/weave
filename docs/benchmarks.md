@@ -84,6 +84,49 @@ send in each mode and checks `answer_ok=true`, `state_ok=false` and
 quality nor provider delivery. This suite is separate from the frozen
 evaluation sets below.
 
+## Round 16: fresh confirmation of round 15 (Azure, 2026-11-28)
+
+Pre-registered in [`research/round16-preregistration.md`](research/round16-preregistration.md).
+Same model, endpoint, and Weave config as round 15
+(`compact,learned,trace,typecheck,gatechoice,errkey,recover`), on **163 fresh
+(category, id) pairs** never run live before (39 long-context, 57 miss_param,
+67 miss_func) × 2 repeats. Details: [`research/round16-results.md`](research/round16-results.md).
+
+| group | pairs | pass W / N | Δ pass rate [95% CI] | tokens W / N (ratio) |
+| --- | ---: | ---: | --- | --- |
+| Primary (all 163 fresh) | 326 | 104 / 92 | **+0.037 [−0.025, +0.098]** | ~22% fewer for Weave (CI excludes 0) |
+| Fresh long-context only | 78 | 26 / 21 | +0.064 [−0.038, +0.167] | — |
+| Fresh miss_func (descriptive) | 134 | 41 / 28 | +0.097 [+0.022, +0.179] | — |
+| Fresh miss_param (descriptive) | 114 | 37 / 43 | −0.053 [−0.184, +0.070] | — |
+
+**Result:** The pre-registered headline rule required a primary difference of at
+least +0.10 whose CI excludes 0. **Not met.** By that rule, **round 15 is not
+confirmed**. Weave still used about **22% fewer tokens**. Wall times are
+unreliable (stalls). **The round 9 GPT-5.4 mini loss stands** (18/60 vs 27/60).
+Spend for rounds 15+16: $14.81 of the $25 cap.
+
+## Round 15: BFCL held-out long context (Azure, 2026-11-27–28)
+
+Pre-registered in [`research/round15-preregistration.md`](research/round15-preregistration.md).
+Model `gpt-5.4-mini-2026-03-17` (effort none) on Azure. Weave = round 11 config
+plus `error_key="error"` and two `run_weave` recovery sentences. Primary set:
+100 `multi_turn_long_context` ids × 2 repeats. Details:
+[`research/round15-results.md`](research/round15-results.md).
+
+| group | pairs | pass W / N | Δ pass rate [95% CI] | notes |
+| --- | ---: | ---: | --- | --- |
+| Primary `lc100r15` | 200 | **103 / 83** | **+0.100 [+0.005, +0.200]** | Headline rule met on the letter, barely |
+| Contaminated secondary `mtb60r9` | 120 | 54 / 49 | +0.042 [−0.058, +0.142] | Same 60 base ids as round 9; **not** evidence the round 9 loss is gone |
+| Live A/B (`live-v2`) | 72 | 69 / 69 | 0.000 | Too easy to separate the arms |
+
+**Result:** Point estimate exactly +10.0 pp; CI lower bound +0.5 pp. McNemar on
+repeat 0 is p = 0.058 (not significant alone). Failure mix: Weave gained from
+fewer state mismatches (49 vs 80) but had **more empty-turn failures** (21 vs
+11). **Round 9's GPT-5.4 mini loss (18/60 vs 27/60) still stands** — the
+contaminated secondary tied at 26/60 vs 26/60 on repeat 0 and was used to design
+fixes. Treat wall times as unreliable (many HTTP 429s). Spend: $8.76.
+**Round 16 did not confirm this headline.**
+
 ## Round 11: fresh confirmation of the write gate on BFCL (Azure, 2026-11-17)
 
 Pre-registered in Addendum 11. Weave = W3 + `write_gate="choice"` against BFCL's native handler, on 63 scenario ids

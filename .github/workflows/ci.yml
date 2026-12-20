@@ -246,6 +246,81 @@ jobs:
           WEAVE_MCP_BIN: ${{ github.workspace }}/target/debug/weave-mcp
         run: npm run test:integration
 
+  docker:
+    # Build and smoke-test the production Dockerfile. Does not push images.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check Docker availability
+        id: docker
+        run: |
+          if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "Docker is not available on this runner; skipping image build."
+          fi
+      - name: Build weave-mcp image
+        if: steps.docker.outputs.available == 'true'
+        run: docker build -t weave-mcp:ci .
+      - name: Smoke-test container (read-only, UID 65532)
+        if: steps.docker.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          cfg="$RUNNER_TEMP/weave-docker-config"
+          data="$RUNNER_TEMP/weave-docker-data"
+          mkdir -p "$cfg" "$data"
+          python3 - <<'PY'
+          import json, os
+          cfg = os.environ["RUNNER_TEMP"] + "/weave-docker-config/policy.json"
+          with open(cfg, "w", encoding="utf-8") as f:
+              json.dump({
+                  "policy_id": "ci-docker-smoke",
+                  "forbid_writes": False,
+                  "require_approval_for_effects": ["irreversible"],
+              }, f)
+          PY
+          docker rm -f weave-mcp-ci >/dev/null 2>&1 || true
+          docker run -d --name weave-mcp-ci \
+            --read-only \
+            --user 65532:65532 \
+            --tmpfs /tmp:rw,size=16m \
+            -e WEAVE_MCP_TOKEN=ci-docker-smoke-token \
+            -e WEAVE_APPROVAL_SECRET=ci-docker-smoke-secret \
+            -v "$cfg:/config:ro" \
+            -v "$data:/data" \
+            -p 127.0.0.1:18080:8080 \
+            weave-mcp:ci \
+            --http 0.0.0.0:8080 \
+            --auth-token-env WEAVE_MCP_TOKEN \
+            --approval-secret-env WEAVE_APPROVAL_SECRET \
+            --policy /config/policy.json \
+            --audit-log /data/audit.jsonl \
+            --audit-fail-closed \
+            --audit-chain \
+            --metrics \
+            --shutdown-grace-secs 5
+          cleanup() { docker rm -f weave-mcp-ci >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          for _ in $(seq 1 30); do
+            if docker exec -e WEAVE_MCP_TOKEN=ci-docker-smoke-token weave-mcp-ci \
+              /usr/local/bin/weave-mcp --probe http://127.0.0.1:8080/healthz \
+              --auth-token-env WEAVE_MCP_TOKEN; then
+              docker exec -e WEAVE_MCP_TOKEN=ci-docker-smoke-token weave-mcp-ci \
+                /usr/local/bin/weave-mcp --probe http://127.0.0.1:8080/readyz \
+                --auth-token-env WEAVE_MCP_TOKEN
+              echo "docker smoke ok"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "weave-mcp did not become healthy in time" >&2
+          docker logs weave-mcp-ci >&2 || true
+          exit 1
+
   e2e-cross-language:
     # Fast deterministic cross-language governance roundtrip:
     # real weave + weave-mcp binaries, Python weave.governance, and

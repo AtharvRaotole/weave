@@ -97,6 +97,18 @@ Weave checks a restricted Python-like script against tools registered by the hos
 
 Weave does not verify whether a tool marked as read-only actually writes, and it cannot undo an external side effect. Keep authentication, authorization and idempotency in your host and downstream systems. See the [threat model and deployment checklist](docs/production.md).
 
+## Production governance and SDKs
+
+These capabilities are in the current checkout. They are not all in the published `weave-lang` 1.3.0 wheel.
+
+| Capability | Start here |
+| --- | --- |
+| Pre-execution policy, HMAC approval receipts, and policy digests | [Governance](docs/governance.md) · `weave policy check` / `digest` · `weave receipt sign` / `verify` in [CLI](docs/cli.md) |
+| Standalone Rust `weave` CLI (SARIF 2.1.0 for CI) | [CLI](docs/cli.md) · [composite GitHub Action](action.yml) |
+| `weave-mcp --http` Streamable HTTP (bearer auth, Origin checks, rate limits, probes, metrics, `SIGHUP` policy reload) | [HTTP MCP](docs/mcp-http.md) · [deployment](docs/deployment.md) · [Dockerfile](Dockerfile) |
+| Zero-dependency TypeScript client `@weave-lang/sdk` | [TypeScript SDK](sdk/typescript/README.md) (checkout only; **not on npm**) |
+| Tamper-evident audit logs and external head/checkpoint anchors | [CLI audit](docs/cli.md) · [HTTP MCP audit flags](docs/mcp-http.md) · [deployment](docs/deployment.md) |
+
 ## Works with
 
 | Your stack | Start here |

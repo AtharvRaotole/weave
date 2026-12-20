@@ -12,13 +12,19 @@ The repo root [`Dockerfile`](../Dockerfile) is a multi-stage build:
 2. **Runtime** — `debian:bookworm-slim` + `ca-certificates`, non-root `USER 65532:65532`,
    `EXPOSE 8080`, `ENTRYPOINT ["/usr/local/bin/weave-mcp"]`
 
+**No published container image yet.** Build from this repository. Do not assume
+a `ghcr.io/...` tag exists until a release explicitly publishes one.
+
 ```bash
 docker build -t weave-mcp:local .
 docker run --rm --read-only \
+  --user 65532:65532 \
   --tmpfs /tmp:rw,size=16m \
   -e WEAVE_MCP_TOKEN=change-me \
   -e WEAVE_APPROVAL_SECRET=change-me-too \
   -p 8080:8080 \
+  -v "$PWD/config:/config:ro" \
+  -v "$PWD/data:/data" \
   weave-mcp:local \
   --http 0.0.0.0:8080 \
   --auth-token-env WEAVE_MCP_TOKEN \
@@ -27,14 +33,30 @@ docker run --rm --read-only \
   --audit-log /data/audit.jsonl \
   --audit-fail-closed \
   --audit-chain \
+  --audit-head-anchor /data/head.json \
+  --audit-checkpoint /data/checkpoints.jsonl \
   --receipt-ledger /data/receipts.jsonl \
   --receipt-max-ttl-secs 3600 \
+  --rate-limit-rps 20 \
+  --rate-limit-burst 40 \
+  --max-connections-per-ip 8 \
   --metrics \
   --shutdown-grace-secs 30
 ```
 
-Mount `/config` (policy) and `/data` (audit + ledger) as volumes. The image is
-compatible with a read-only root filesystem when those paths are writable mounts.
+Mount `/config` (policy) and `/data` (audit, anchors, ledger) as volumes. The
+image is compatible with a read-only root filesystem when those paths are
+writable mounts. CI builds and smoke-tests this image on pull requests (see the
+`docker` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)); it
+does not push to a registry.
+
+Probe from inside the same container (no `curl` in the slim image):
+
+```bash
+docker exec <container> \
+  /usr/local/bin/weave-mcp --probe http://127.0.0.1:8080/healthz \
+  --auth-token-env WEAVE_MCP_TOKEN
+```
 
 ## Kubernetes
 
@@ -111,7 +133,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: weave-mcp
-          image: ghcr.io/example/weave-mcp:1.3.0
+          # Build locally (`docker build -t weave-mcp:local .`) or pin your own
+          # registry tag after you publish one. There is no official GHCR image yet.
+          image: weave-mcp:local
           imagePullPolicy: IfNotPresent
           args:
             - --http
@@ -126,10 +150,20 @@ spec:
             - /data/audit.jsonl
             - --audit-fail-closed
             - --audit-chain
+            - --audit-head-anchor
+            - /data/head.json
+            - --audit-checkpoint
+            - /data/checkpoints.jsonl
             - --receipt-ledger
             - /data/receipts.jsonl
             - --receipt-max-ttl-secs
             - "3600"
+            - --rate-limit-rps
+            - "20"
+            - --rate-limit-burst
+            - "40"
+            - --max-connections-per-ip
+            - "8"
             - --metrics
             - --shutdown-grace-secs
             - "30"
@@ -222,6 +256,35 @@ Notes:
   `weave audit --verify-chain --expected-head …` (and optional `--anchor
   SEQ:sha256:…` checkpoints) to detect silent tail truncation between runs.
 
+## Recovering a half-written checkpoint line
+
+If the process crashes while appending a checkpoint JSONL line, the last line
+may have no trailing newline. Startup then fails closed with a truncated-line
+error. Operator steps:
+
+1. Stop every `weave-mcp` that shares that audit log and checkpoint file.
+2. Verify the audit log against prior good pins (do not rewrite the log yet):
+
+   ```bash
+   weave audit /data/audit.jsonl --verify-chain \
+     --head-anchor /data/head.json \
+     --checkpoint /data/checkpoints.jsonl
+   ```
+
+   If verification already fails for reasons other than a truncated final
+   checkpoint line, stop and investigate; do not trim blindly.
+3. Back up `audit.jsonl`, `head.json`, and `checkpoints.jsonl` to a durable
+   location outside the data volume.
+4. Inspect the last checkpoint line. If it is incomplete (no trailing `\n`),
+   trim only that incomplete final line (keep every complete prior line).
+5. Re-run the `weave audit … --verify-chain` command from step 2 against the
+   trimmed checkpoint file and the unchanged audit log + head anchor.
+6. Restart `weave-mcp` with the same `--audit-log`, `--audit-chain`,
+   `--audit-head-anchor`, and `--audit-checkpoint` paths.
+
+Do not delete mid-chain checkpoint lines or rewrite `head.json` to “unstick”
+startup. Those pins exist so truncation and rewrite-from-genesis are detected.
+
 ## Prometheus scrape
 
 `GET /metrics` is opt-in (`--metrics`) and uses the same Bearer check as `/mcp`
@@ -263,10 +326,11 @@ label values or metric text.
 - [ ] Prefer `SIGHUP` (atomic rename of policy file) over pod restart for policy
       rolls; confirm `weave_mcp_policy_reloads_total` and audit `policy_reload`
 - [ ] `--audit-log` on a durable volume **and** `--audit-fail-closed`
-      (optional `--audit-chain`; verify with `weave audit --verify-chain
-      --expected-head …` / `--anchor …`, so tail truncation and rollbacks are
-      detectable — in-log edits/deletes/reorders/blank-pads are caught by the
-      chain alone)
+      (optional `--audit-chain` with `--audit-head-anchor` /
+      `--audit-checkpoint`; verify with `weave audit --verify-chain
+      --expected-head …` / `--anchor …` / `--head-anchor` / `--checkpoint`, so
+      tail truncation and rollbacks are detectable — in-log
+      edits/deletes/reorders/blank-pads are caught by the chain alone)
 - [ ] `--approval-secret-env WEAVE_APPROVAL_SECRET` (HMAC); never pass the secret on argv
 - [ ] `--receipt-max-ttl-secs` sized to your approval workflow
 - [ ] `--receipt-ledger` on a durable volume (single-use digests; inode-swap fail-closed)

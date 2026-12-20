@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- Docs and CI readiness (no package publish):
+  - README surfaces checkout governance, `weave` CLI, `weave-mcp --http`,
+    `@weave-lang/sdk`, and audit anchors with accurate PyPI 1.3.0 wheel notes
+    (CPython 3.9–3.13; no 3.14 wheel yet).
+  - [`docs/benchmarks.md`](docs/benchmarks.md) documents rounds 15 and 16 from
+    the committed research notes (round 16 did not confirm round 15; round 9
+    GPT-5.4 mini 18/60 vs 27/60 stands).
+  - [`docs/deployment.md`](docs/deployment.md) drops the placeholder GHCR image,
+    documents current hardening / anchor flags, and adds checkpoint crash
+    recovery steps. CI `docker` job builds the root Dockerfile and smoke-tests
+    `--probe` (no registry push).
+  - [`docs/releasing.md`](docs/releasing.md) records crates.io name collisions,
+    npm unpublished status, and owner decisions before any tag or publish.
+
 - External audit-chain head / checkpoint anchor file parity (Rust / Python /
   TypeScript):
   - `weave-mcp --audit-head-anchor PATH` atomically rewrites tip
