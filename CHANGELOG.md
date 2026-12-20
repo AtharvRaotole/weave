@@ -15,8 +15,15 @@
   - Fix conflicting dependency pins in `bench/bfcl/requirements-lock.txt`
     (`datamodel-code-generator==0.25.7`, `inflect==5.6.2`, `isort==5.13.2`) so
     the documented `uv pip install -r bench/bfcl/requirements-lock.txt` command
-    resolves cleanly on Python 3.12, and use `PYTHONPATH=.` in
-    `bench/bfcl/README.md` so installed `weave` wheels are not shadowed.
+    resolves cleanly on Python 3.12, build `weave-lang` from the current
+    checkout via `maturin develop` in `bench/bfcl/README.md`, and use
+    `PYTHONPATH=.` so installed `weave` builds are not shadowed.
+  - Fix pre-`main()` race in `weave-mcp`'s `sighup_during_startup_does_not_terminate`
+    test (where sending `SIGHUP` 1ms after `spawn()` killed the child during
+    `execve`/dynamic-linker startup with raw wait status 1 = signal 1 `SIGHUP`,
+    `status.code() == None`): wait deterministically for the child to install its
+    `SIGHUP` handler (`SigCgt` bit 0 on Linux, `ps -o sigcatch=` on macOS) before
+    the HTTP listener binds, and assert on `ExitStatusExt::signal()`.
 
 - Audit-chain / external-anchor edge-case hardening (Rust / Python / TypeScript):
   - `weave audit --checkpoint` requires `--verify-chain` even when the file is empty.

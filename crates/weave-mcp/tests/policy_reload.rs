@@ -5,6 +5,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -396,16 +397,100 @@ fn weave_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_weave-mcp")).with_file_name("weave")
 }
 
+#[cfg(target_os = "linux")]
+fn process_catches_sighup(pid: i32) -> bool {
+    let status_path = format!("/proc/{pid}/status");
+    let Ok(contents) = fs::read_to_string(&status_path) else {
+        return false;
+    };
+    let Some(line) = contents.lines().find(|l| l.starts_with("SigCgt:")) else {
+        return false;
+    };
+    let Some(hex) = line.split_whitespace().nth(1) else {
+        return false;
+    };
+    u64::from_str_radix(hex, 16).is_ok_and(|mask| (mask & 1) != 0)
+}
+
+#[cfg(target_os = "macos")]
+fn process_catches_sighup(pid: i32) -> bool {
+    let Ok(out) = Command::new("ps")
+        .args(["-o", "sigcatch=", "-p", &pid.to_string()])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let hex = String::from_utf8_lossy(&out.stdout);
+    u64::from_str_radix(hex.trim(), 16).is_ok_and(|mask| (mask & 1) != 0)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn process_catches_sighup(_pid: i32) -> bool {
+    std::thread::sleep(Duration::from_millis(25));
+    true
+}
+
+fn wait_sighup_handler_installed(pid: i32, bind: &str, child: &mut Child) {
+    // Wait until execve + dynamic linker + main() reach install_hup_signal() so
+    // we test weave-mcp's startup SIGHUP handling rather than killing the dynamic
+    // linker with the kernel's pre-main SIG_DFL disposition. Also verify that
+    // the handler is installed before the HTTP listener binds.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            panic!("weave-mcp exited before installing SIGHUP handler: {status:?}");
+        }
+        if process_catches_sighup(pid) {
+            return;
+        }
+        assert!(
+            TcpStream::connect(bind).is_err(),
+            "HTTP listener became reachable before weave-mcp installed SIGHUP handler"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("timed out waiting for weave-mcp to install SIGHUP handler (SIGHUP bit 0)");
+}
+
 #[test]
 fn sighup_during_startup_does_not_terminate() {
-    // Race SIGHUP against startup I/O: the process must never die with signal 1
-    // (exit 129), and once ready must still serve + honor a later policy reload.
+    // Race SIGHUP against real startup config I/O (verifying a chained audit
+    // log before HTTP bind): once main() has installed its SIGHUP handler, the
+    // process must survive SIGHUPs arriving before the HTTP listener binds, and
+    // once ready must still serve + honor a later policy reload.
     let dir = tmp_dir("startup-hup");
     let policy_path = dir.join("policy.json");
     atomic_write(
         &policy_path,
         r#"{ "allow_tools": ["foo"], "deny_tools": ["bar"] }"#,
     );
+
+    // Seed a chained audit log so config_from_args() performs non-trivial
+    // startup I/O between install_hup_signal() and weave_mcp::http::serve().
+    let audit_path = dir.join("audit.jsonl");
+    {
+        let log = weave_mcp::AuditLog::open_with_chain(&audit_path, true).unwrap();
+        let ev = weave_mcp::AuditEvent {
+            transport: weave_mcp::Transport::Http,
+            session_id: Some("seed".into()),
+            event: "weave_run",
+            tool: None,
+            plan_hash: None,
+            decision: weave_mcp::AuditDecision::Allowed,
+            approved_by: None,
+            violations: Vec::new(),
+            duration_ms: 0,
+            reload_outcome: None,
+            previous_policy_digest: None,
+            policy_digest: None,
+        };
+        for _ in 0..2000 {
+            log.write(&ev).unwrap();
+        }
+    }
 
     let port = free_port();
     let bind = format!("127.0.0.1:{port}");
@@ -415,6 +500,9 @@ fn sighup_during_startup_does_not_terminate() {
             &bind,
             "--policy",
             policy_path.to_str().unwrap(),
+            "--audit-log",
+            audit_path.to_str().unwrap(),
+            "--audit-chain",
             "--metrics",
         ])
         .stdout(Stdio::null())
@@ -423,28 +511,45 @@ fn sighup_during_startup_does_not_terminate() {
         .unwrap();
 
     let pid = child.id() as i32;
-    let hup_until = Instant::now() + Duration::from_secs(2);
-    std::thread::sleep(Duration::from_millis(1));
-    while Instant::now() < hup_until {
+    wait_sighup_handler_installed(pid, &bind, &mut child);
+
+    // Hammer SIGHUP while weave-mcp is still in startup I/O (before the HTTP
+    // listener binds) and for a brief period across bind.
+    let mut hups_before_bind = 0u32;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
             let mut err = String::new();
             if let Some(mut stderr) = child.stderr.take() {
                 let _ = stderr.read_to_string(&mut err);
             }
-            // 128 + signal number; SIGHUP == 1 → 129.
-            let code = status.code();
             assert_ne!(
-                code,
+                status.signal(),
+                Some(1),
+                "weave-mcp terminated by SIGHUP during startup: {status:?}\nstderr:\n{err}"
+            );
+            assert_ne!(
+                status.code(),
                 Some(129),
                 "weave-mcp terminated by SIGHUP during startup: {status:?}\nstderr:\n{err}"
             );
             panic!("weave-mcp exited early during startup SIGHUP storm: {status:?}\nstderr:\n{err}");
         }
+        let bound = TcpStream::connect(&bind).is_ok();
         unsafe {
             libc_kill(pid, 1); // SIGHUP
         }
-        std::thread::sleep(Duration::from_millis(2));
+        if !bound {
+            hups_before_bind += 1;
+        } else {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
+    assert!(
+        hups_before_bind >= 1,
+        "expected SIGHUP handler to be installed and receive >=1 SIGHUP before HTTP bind"
+    );
 
     let base = format!("http://{bind}");
     wait_ready(&base, &mut child);
