@@ -2442,8 +2442,10 @@ def _parse_checkpoint_stream(stream: Any) -> list[AuditAnchor]:
     last_byte_was_newline = True
 
     while True:
+        # Allow one extra byte so a trailing CR in CRLF is not charged against
+        # the per-line content cap before stripping (LF / CRLF parity).
         got = _read_checkpoint_line_capped(
-            stream, pending, start, MAX_CHECKPOINT_LINE_BYTES
+            stream, pending, start, MAX_CHECKPOINT_LINE_BYTES + 1
         )
         if got is None:
             break
@@ -2483,13 +2485,17 @@ def parse_checkpoint_anchor_bytes(data: bytes) -> list[AuditAnchor]:
     line_no = 0
     offset = 0
     n = len(raw)
+    # Allow one extra byte so a trailing CR in CRLF is not charged against the
+    # per-line content cap before stripping (LF / CRLF parity). The consume
+    # helper still enforces <= MAX_CHECKPOINT_LINE_BYTES after CR strip.
+    line_cap = MAX_CHECKPOINT_LINE_BYTES + 1
     while offset < n:
         nl = raw.find(b"\n", offset)
         line_no += 1
         if nl < 0:
             # Truncated final line (content without trailing newline).
             piece = raw[offset:]
-            if len(piece) > MAX_CHECKPOINT_LINE_BYTES:
+            if len(piece) > line_cap:
                 _anchor_fail(
                     f"checkpoint line {line_no}: line exceeds size limit"
                 )
@@ -2497,7 +2503,7 @@ def parse_checkpoint_anchor_bytes(data: bytes) -> list[AuditAnchor]:
             _consume_checkpoint_line(piece, line_no=line_no, last_seq=last_seq)
             _anchor_fail(f"checkpoint line {line_no}: truncated line")
         length = nl - offset
-        if length > MAX_CHECKPOINT_LINE_BYTES:
+        if length > line_cap:
             _anchor_fail(f"checkpoint line {line_no}: line exceeds size limit")
         piece = raw[offset:nl]
         offset = nl + 1
@@ -2893,10 +2899,9 @@ def _resolve_external_anchors(
         checkpoint_pins = [(p.seq, p.hash) for p in loaded_pins]
 
     if checkpoints is not None:
-        # O(N) merge: dict lookup instead of scanning the growing pin list.
-        by_seq: dict[int, str] = {s: h for s, h in checkpoint_pins}
-        had_path_pins = bool(checkpoint_pins)
-        merged: list[tuple[int, str]] = []
+        # Reject unsorted in-memory lists up front so behavior matches with or
+        # without checkpoint_path (never silently sort caller-supplied order).
+        normalized_mem: list[tuple[int, str]] = []
         for pin in checkpoints:
             normalized = _normalize_pin_tuple(
                 pin, allow_zero=False, label="checkpoint"
@@ -2904,6 +2909,23 @@ def _resolve_external_anchors(
             if isinstance(normalized, AuditChainResult):
                 return None, None, [], normalized
             seq, hash_value = normalized
+            if normalized_mem and seq <= normalized_mem[-1][0]:
+                return (
+                    None,
+                    None,
+                    [],
+                    _audit_fail(
+                        line=None,
+                        reason="checkpoint seq not strictly increasing",
+                    ),
+                )
+            normalized_mem.append((seq, hash_value))
+
+        # O(N) merge: dict lookup instead of scanning the growing pin list.
+        by_seq: dict[int, str] = {s: h for s, h in checkpoint_pins}
+        had_path_pins = bool(checkpoint_pins)
+        merged: list[tuple[int, str]] = []
+        for seq, hash_value in normalized_mem:
             existing = by_seq.get(seq)
             if existing is not None:
                 if existing != hash_value:
@@ -2924,7 +2946,7 @@ def _resolve_external_anchors(
             # In-memory-only: keep encounter order (monotonic check below).
             checkpoint_pins = merged
         elif merged:
-            # Path pins + extras: sort once after O(N) dict merge.
+            # Path pins + sorted extras: merge by seq (memory already monotonic).
             checkpoint_pins = sorted(by_seq.items(), key=lambda item: item[0])
 
     if anchor is not None:

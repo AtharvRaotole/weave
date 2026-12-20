@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+- Audit-chain / external-anchor edge-case hardening (Rust / Python / TypeScript):
+  - `weave audit --checkpoint` requires `--verify-chain` even when the file is empty.
+  - Startup creates a missing `--audit-checkpoint` before writing the head anchor,
+    and Unix builds `fsync` the parent directory after the atomic head rename.
+    If that head write then fails, a checkpoint this startup created is removed;
+    a preexisting checkpoint is left untouched.
+  - 64 KiB checkpoint line cap treats LF and CRLF content equally; TypeScript
+    rejects anchor `seq` above `Number.MAX_SAFE_INTEGER`; unsorted in-memory
+    checkpoint lists are rejected with or without a checkpoint file.
+  - Operator recovery for a crash-truncated final checkpoint line is documented
+    in `docs/deployment.md`. CI runs the large-checkpoint TypeScript verify with
+    `WEAVE_REQUIRE_TS_VERIFY=1` in `e2e-cross-language`.
+
 - `weave-mcp --http` request/startup hardening:
   - `--header-timeout-secs` (default 5s, `<=` request timeout) disconnects
     slowloris clients during the request line / headers without shortening the

@@ -523,6 +523,12 @@ function readU64Token(
     anchorFail(malformed);
   }
   if (value > U64_MAX) anchorFail(malformed);
+  // Fail closed above Number.MAX_SAFE_INTEGER — never silently round.
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
+    anchorFail(
+      "malformed anchor seq (exceeds JavaScript safe integer range)",
+    );
+  }
   return { value: Number(value), end: j };
 }
 
@@ -735,10 +741,12 @@ function parseCheckpointStream(readChunk: () => Buffer | null): AuditAnchor[] {
   let lastByteWasNewline = true;
 
   for (;;) {
+    // Allow one extra byte so a trailing CR in CRLF is not charged against the
+    // per-line content cap before stripping (LF / CRLF parity).
     const got = readCheckpointLineCapped(
       state,
       readChunk,
-      MAX_CHECKPOINT_LINE_BYTES,
+      MAX_CHECKPOINT_LINE_BYTES + 1,
     );
     if (got === null) break;
     lineNo += 1;
@@ -787,12 +795,15 @@ export function parseCheckpointAnchorBytes(data: Uint8Array): AuditAnchor[] {
   let lastSeq: number | undefined;
   let lineNo = 0;
   let offset = 0;
+  // Allow one extra byte so a trailing CR in CRLF is not charged against the
+  // per-line content cap before stripping (LF / CRLF parity).
+  const lineCap = MAX_CHECKPOINT_LINE_BYTES + 1;
   while (offset < buf.length) {
     const nl = buf.indexOf(0x0a, offset);
     lineNo += 1;
     if (nl < 0) {
       const length = buf.length - offset;
-      if (length > MAX_CHECKPOINT_LINE_BYTES) {
+      if (length > lineCap) {
         anchorFail(`checkpoint line ${lineNo}: line exceeds size limit`);
       }
       // Validate content then reject as truncated (parity with stream parser).
@@ -800,7 +811,7 @@ export function parseCheckpointAnchorBytes(data: Uint8Array): AuditAnchor[] {
       anchorFail(`checkpoint line ${lineNo}: truncated line`);
     }
     const length = nl - offset;
-    if (length > MAX_CHECKPOINT_LINE_BYTES) {
+    if (length > lineCap) {
       anchorFail(`checkpoint line ${lineNo}: line exceeds size limit`);
     }
     const piece = buf.subarray(offset, nl);
@@ -1089,12 +1100,9 @@ function resolveExternalAnchors(options: VerifyAuditChainOptions): {
         }),
       };
     }
-    // O(N) merge via Map (never linear-scan the growing pin list).
-    const hadPathPins = checkpointPins.length > 0;
-    const bySeq = new Map<number, string>(
-      checkpointPins.map((p) => [p.seq, p.hash]),
-    );
-    const merged: AuditChainAnchor[] = [];
+    // Reject unsorted in-memory lists up front so behavior matches with or
+    // without checkpointPath (never silently sort caller-supplied order).
+    const normalizedMem: AuditChainAnchor[] = [];
     for (const pin of options.checkpoints) {
       const normalized = normalizePinObject(pin, {
         allowZero: false,
@@ -1109,6 +1117,31 @@ function resolveExternalAnchors(options: VerifyAuditChainOptions): {
           early: normalized,
         };
       }
+      if (
+        normalizedMem.length > 0 &&
+        normalized.seq <= normalizedMem[normalizedMem.length - 1]!.seq
+      ) {
+        return {
+          expectedHead: undefined,
+          resolvedHead: undefined,
+          checkpointPins: [],
+          hadLegacyAnchor: false,
+          early: fail({
+            line: null,
+            reason: "checkpoint seq not strictly increasing",
+          }),
+        };
+      }
+      normalizedMem.push(normalized);
+    }
+
+    // O(N) merge via Map (never linear-scan the growing pin list).
+    const hadPathPins = checkpointPins.length > 0;
+    const bySeq = new Map<number, string>(
+      checkpointPins.map((p) => [p.seq, p.hash]),
+    );
+    const merged: AuditChainAnchor[] = [];
+    for (const normalized of normalizedMem) {
       const existing = bySeq.get(normalized.seq);
       if (existing !== undefined) {
         if (existing !== normalized.hash) {
@@ -1132,6 +1165,7 @@ function resolveExternalAnchors(options: VerifyAuditChainOptions): {
       checkpointPins.length = 0;
       for (const pin of merged) checkpointPins.push(pin);
     } else if (merged.length > 0) {
+      // Path pins + sorted extras: merge by seq (memory already monotonic).
       checkpointPins.length = 0;
       const seqs = [...bySeq.keys()].sort((a, b) => a - b);
       for (const seq of seqs) {

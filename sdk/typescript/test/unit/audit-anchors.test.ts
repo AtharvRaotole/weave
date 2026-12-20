@@ -45,6 +45,8 @@ interface ParseCase {
   trailing_newline?: boolean;
   synthesize_oversize?: number;
   synthesize_oversize_line?: number;
+  synthesize_exact_line_bytes?: number;
+  line_ending?: "lf" | "crlf";
   expected?: AnchorExpected | AnchorExpected[];
   expect?: { reason_substrings: string[] };
   must_not_echo?: string[];
@@ -82,6 +84,20 @@ const anchorDoc = JSON.parse(
 const chainDoc = JSON.parse(readFileSync(CHAIN_VECTORS_PATH, "utf8")) as ChainDoc;
 
 function decodeFixtureBytes(case_: ParseCase): Buffer {
+  if (case_.synthesize_exact_line_bytes !== undefined) {
+    const n = case_.synthesize_exact_line_bytes;
+    const ending = case_.line_ending ?? "lf";
+    const base = Buffer.from(
+      formatAuditAnchor(1, AUDIT_CHAIN_GENESIS_HASH),
+      "utf8",
+    );
+    const content = Buffer.alloc(n, 0x20);
+    base.copy(content, 0, 0, Math.min(base.length, n));
+    if (ending === "crlf") {
+      return Buffer.concat([content, Buffer.from("\r\n", "utf8")]);
+    }
+    return Buffer.concat([content, Buffer.from("\n", "utf8")]);
+  }
   if (case_.synthesize_oversize_line !== undefined) {
     const n = case_.synthesize_oversize_line;
     const prefix = Buffer.from(
@@ -126,7 +142,7 @@ function decodeFixtureBytes(case_: ParseCase): Buffer {
     return out;
   }
   throw new Error(
-    "case needs text, bytes_hex, lines, synthesize_oversize, or synthesize_oversize_line",
+    "case needs text, bytes_hex, lines, synthesize_oversize, synthesize_oversize_line, or synthesize_exact_line_bytes",
   );
 }
 
@@ -365,5 +381,63 @@ describe("audit anchors", () => {
     const reason = result.failureReason ?? "";
     assert.ok(reason.includes("seq"));
     assert.ok(!reason.includes(secret));
+  });
+
+  it("rejects seq above Number.MAX_SAFE_INTEGER without rounding", () => {
+    const body = `{"seq":9007199254740993,"hash":"${AUDIT_CHAIN_GENESIS_HASH}"}`;
+    assert.throws(
+      () => parseHeadAnchorBytes(Buffer.from(body, "utf8")),
+      /safe integer/i,
+    );
+  });
+
+  it("exact max checkpoint line accepts LF and CRLF equally", () => {
+    const base = Buffer.from(
+      formatAuditAnchor(1, AUDIT_CHAIN_GENESIS_HASH),
+      "utf8",
+    );
+    const content = Buffer.alloc(MAX_CHECKPOINT_LINE_BYTES, 0x20);
+    base.copy(content, 0, 0, Math.min(base.length, content.length));
+    const lf = Buffer.concat([content, Buffer.from("\n")]);
+    const crlf = Buffer.concat([content, Buffer.from("\r\n")]);
+    assert.deepEqual(
+      parseCheckpointAnchorBytes(lf),
+      parseCheckpointAnchorBytes(crlf),
+    );
+    const over = Buffer.alloc(MAX_CHECKPOINT_LINE_BYTES + 1, 0x20);
+    base.copy(over, 0, 0, Math.min(base.length, over.length));
+    assert.throws(
+      () =>
+        parseCheckpointAnchorBytes(
+          Buffer.concat([over, Buffer.from("\r\n")]),
+        ),
+      /size limit/,
+    );
+  });
+
+  it("rejects unsorted in-memory checkpoints with or without checkpointPath", () => {
+    const dir = mkdtempSync(join(tmpdir(), "weave-audit-unsorted-"));
+    const audit = join(dir, "empty.jsonl");
+    writeFileSync(audit, "", "utf8");
+    const unsorted = [
+      { seq: 3, hash: AUDIT_CHAIN_GENESIS_HASH },
+      { seq: 2, hash: AUDIT_CHAIN_GENESIS_HASH },
+    ];
+    const noPath = verifyAuditLog(audit, { checkpoints: unsorted });
+    assert.equal(noPath.valid, false);
+    assert.ok((noPath.failureReason ?? "").includes("strictly increasing"));
+
+    const ckpt = join(dir, "ckpt.jsonl");
+    writeFileSync(
+      ckpt,
+      `${formatAuditAnchor(1, AUDIT_CHAIN_GENESIS_HASH)}\n`,
+      "utf8",
+    );
+    const withPath = verifyAuditLog(audit, {
+      checkpointPath: ckpt,
+      checkpoints: unsorted,
+    });
+    assert.equal(withPath.valid, false);
+    assert.equal(withPath.failureReason, noPath.failureReason);
   });
 });

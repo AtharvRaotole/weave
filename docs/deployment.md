@@ -295,6 +295,43 @@ Exposed series (low cardinality only):
 No tool names, args, session IDs, approver PII, secrets, or signatures appear in
 label values or metric text.
 
+## Recovering an incomplete checkpoint line
+
+`--audit-checkpoint` appends one JSONL pin per interval and `fsync`s the file.
+If the process crashes mid-write, the last line may lack a trailing newline.
+On the next start Weave fails closed and does **not** silently discard the
+incomplete bytes (that would hide tampering). The exact error depends on where
+the write stopped: a complete JSON object without a trailing newline is
+reported as `truncated line`; a crash that cuts the line in the middle of the
+JSON is reported as `malformed anchor JSON`.
+
+Safe operator recovery:
+
+1. Stop writers that use the same `--audit-log` / `--audit-checkpoint` paths.
+2. Verify the audit log against known-good external pins that were already
+   durable before the crash, for example:
+   ```bash
+   weave audit /data/audit.jsonl --verify-chain \
+     --head-anchor /data/head.anchor.json
+   ```
+   If you keep an out-of-band copy of earlier checkpoint lines (or a backup of
+   the checkpoint file from before the crash), verify against that copy too.
+3. Back up the damaged checkpoint file before editing:
+   ```bash
+   cp -a /data/ckpt.anchor.jsonl /data/ckpt.anchor.jsonl.crash.bak
+   ```
+4. Inspect the final incomplete line (no trailing newline). Confirm it is a
+   partial write — not a forged complete record — then remove **only** that
+   incomplete trailing fragment, leaving every prior complete `\n`-terminated
+   pin untouched. Prefer a reviewed edit or restore from the pre-crash backup
+   over automated truncation scripts.
+5. Re-verify the audit log with the repaired checkpoint file, then restart
+   `weave-mcp` with the same `--audit-chain` / `--audit-head-anchor` /
+   `--audit-checkpoint` flags.
+
+If step 2 fails, treat the log or anchors as compromised: restore from backup
+rather than trimming pins until verification passes.
+
 ## Security checklist
 
 - [ ] `--auth-token-env WEAVE_MCP_TOKEN` (or `--bearer-token` / env) on every

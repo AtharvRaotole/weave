@@ -695,6 +695,7 @@ fn cmd_audit(args: &[String]) -> Outcome {
     let mut anchor: Option<(u64, String)> = None;
     let mut head_anchor: Option<(u64, String)> = None;
     let mut checkpoints: Vec<(u64, String)> = Vec::new();
+    let mut saw_checkpoint = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -794,10 +795,11 @@ fn cmd_audit(args: &[String]) -> Outcome {
                         .collect::<Vec<_>>(),
                     Err(err) => return Outcome::Err(err),
                 };
-                if !checkpoints.is_empty() && checkpoints != parsed {
+                if saw_checkpoint && checkpoints != parsed {
                     return Outcome::Err("conflicting --checkpoint values".into());
                 }
                 checkpoints = parsed;
+                saw_checkpoint = true;
                 i += 2;
             }
             "--json" => {
@@ -826,7 +828,7 @@ fn cmd_audit(args: &[String]) -> Outcome {
     if (expected_head.is_some()
         || anchor.is_some()
         || head_anchor.is_some()
-        || !checkpoints.is_empty())
+        || saw_checkpoint)
         && !verify_chain
     {
         return Outcome::Err(

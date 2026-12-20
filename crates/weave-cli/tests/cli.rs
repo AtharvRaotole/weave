@@ -2185,6 +2185,30 @@ fn audit_expected_head_and_anchor_cli() {
         "{stdout}{stderr}"
     );
 
+    // Empty --checkpoint still requires --verify-chain (CLI help contract).
+    fs::write(&log, &original).unwrap();
+    let empty_ckpt = dir.join("empty-checkpoint.jsonl");
+    fs::write(&empty_ckpt, "").unwrap();
+    let (code, _, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--checkpoint",
+        empty_ckpt.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 1);
+    assert!(
+        stderr.contains("--verify-chain") && stderr.contains("--checkpoint"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = weave(&[
+        "audit",
+        log.to_str().unwrap(),
+        "--verify-chain",
+        "--checkpoint",
+        empty_ckpt.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+
     let _ = fs::remove_dir_all(&dir);
 }
 

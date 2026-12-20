@@ -416,8 +416,11 @@ fn prepare_anchor_parent(path: &Path, flag: &str) -> Result<(), String> {
 /// rewrite-from-genesis across restarts stays detectable.
 ///
 /// A missing checkpoint file is created only **after** head/checkpoint
-/// verification succeeds, so a failed startup cannot leave behind an empty
-/// checkpoint that later looks like a legitimate first-run pin set.
+/// verification succeeds and **before** the head-anchor write, so a failed
+/// checkpoint create cannot leave a newly written head tip. If this startup
+/// created the checkpoint and the subsequent head-anchor write fails, that
+/// new checkpoint file is removed. A checkpoint that already existed is never
+/// deleted.
 fn init_anchors_locked(
     inner: &mut AuditInner,
     audit_path: &Path,
@@ -469,13 +472,9 @@ fn init_anchors_locked(
         }
     }
 
-    if let Some(path) = head_path {
-        if head.is_none_or(|pin| pin.seq != tip_seq) {
-            write_head_anchor_atomic(path, tip_seq, &inner.prev_hash)?;
-        }
-    }
-
-    // Create a missing checkpoint only after all startup verification passed.
+    // Create a missing checkpoint *before* writing the head anchor so a failed
+    // checkpoint create never leaves a newly written tip pin behind.
+    let mut created_checkpoint = false;
     if checkpoint_needs_create {
         if let Some(path) = checkpoint_path {
             let mut opts = OpenOptions::new();
@@ -492,6 +491,22 @@ fn init_anchors_locked(
                         "--audit-checkpoint path is unreadable or not writable".to_string()
                     }
                 })?;
+            created_checkpoint = true;
+        }
+    }
+
+    if let Some(path) = head_path {
+        if head.is_none_or(|pin| pin.seq != tip_seq) {
+            if let Err(err) = write_head_anchor_atomic(path, tip_seq, &inner.prev_hash) {
+                // Roll back only a checkpoint this startup created. Never delete
+                // a pin file that was already on disk before open.
+                if created_checkpoint {
+                    if let Some(ckpt) = checkpoint_path {
+                        let _ = std::fs::remove_file(ckpt);
+                    }
+                }
+                return Err(err);
+            }
         }
     }
 
@@ -599,6 +614,21 @@ fn write_head_anchor_atomic(path: &Path, seq: u64, hash: &str) -> Result<(), Str
         let _ = std::fs::remove_file(&tmp);
         format!("audit head anchor rename: {err}")
     })?;
+    // Durably record the directory entry that names the new head file.
+    // Supported on Unix; best-effort elsewhere (rename already succeeded).
+    #[cfg(unix)]
+    {
+        match File::open(dir) {
+            Ok(dir_file) => {
+                if let Err(err) = dir_file.sync_all() {
+                    return Err(format!("audit head anchor directory sync: {err}"));
+                }
+            }
+            Err(err) => {
+                return Err(format!("audit head anchor directory sync: {err}"));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1493,6 +1523,128 @@ mod tests {
             0,
             "must not overwrite empty head"
         );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_checkpoint_create_does_not_leave_new_head_anchor() {
+        let dir = tmp("ckpt-create-no-head");
+        let path = dir.join("audit.jsonl");
+        let head = dir.join("head.anchor.json");
+        let ro = dir.join("ro");
+        fs::create_dir_all(&ro).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&ro, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let mut perms = fs::metadata(&ro).unwrap().permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(&ro, perms).unwrap();
+        }
+        let checkpoint = ro.join("ckpt.anchor.jsonl");
+        let err = AuditLog::open_with_anchors(&path, true, Some(&head), Some(&checkpoint), 1)
+            .unwrap_err();
+        assert!(
+            err.contains("unreadable or not writable") || err.contains("audit-checkpoint"),
+            "{err}"
+        );
+        assert!(
+            !head.exists(),
+            "failed checkpoint create must not leave a new head anchor"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&ro, fs::Permissions::from_mode(0o700));
+        }
+        #[cfg(not(unix))]
+        {
+            let mut perms = fs::metadata(&ro).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            {
+                perms.set_readonly(false);
+            }
+            let _ = fs::set_permissions(&ro, perms);
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn set_dir_readonly(path: &Path, readonly: bool) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if readonly { 0o500 } else { 0o700 };
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let mut perms = fs::metadata(path).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            {
+                perms.set_readonly(readonly);
+            }
+            fs::set_permissions(path, perms).unwrap();
+        }
+    }
+
+    #[test]
+    fn failed_head_write_removes_checkpoint_created_by_this_startup() {
+        let dir = tmp("ckpt-rollback-new");
+        let path = dir.join("audit.jsonl");
+        let head_dir = dir.join("head-ro");
+        fs::create_dir_all(&head_dir).unwrap();
+        let head = head_dir.join("head.anchor.json");
+        let checkpoint = dir.join("ckpt.anchor.jsonl");
+        set_dir_readonly(&head_dir, true);
+
+        let err = AuditLog::open_with_anchors(&path, true, Some(&head), Some(&checkpoint), 1)
+            .unwrap_err();
+        assert!(
+            err.contains("unreadable or not writable")
+                || err.contains("audit-head-anchor")
+                || err.contains("head anchor"),
+            "{err}"
+        );
+        assert!(
+            !checkpoint.exists(),
+            "failed head write must remove a checkpoint this startup created"
+        );
+        assert!(!head.exists(), "failed head write must not leave a new head tip");
+
+        set_dir_readonly(&head_dir, false);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_head_write_keeps_preexisting_checkpoint() {
+        let dir = tmp("ckpt-rollback-keep");
+        let path = dir.join("audit.jsonl");
+        let head_dir = dir.join("head-ro");
+        fs::create_dir_all(&head_dir).unwrap();
+        let head = head_dir.join("head.anchor.json");
+        let checkpoint = dir.join("ckpt.anchor.jsonl");
+        fs::write(&checkpoint, b"").unwrap();
+        let before = fs::read(&checkpoint).unwrap();
+        set_dir_readonly(&head_dir, true);
+
+        let err = AuditLog::open_with_anchors(&path, true, Some(&head), Some(&checkpoint), 1)
+            .unwrap_err();
+        assert!(
+            err.contains("unreadable or not writable")
+                || err.contains("audit-head-anchor")
+                || err.contains("head anchor"),
+            "{err}"
+        );
+        assert!(
+            checkpoint.exists(),
+            "preexisting checkpoint must not be deleted after a failed head write"
+        );
+        assert_eq!(fs::read(&checkpoint).unwrap(), before);
+
+        set_dir_readonly(&head_dir, false);
         let _ = fs::remove_dir_all(dir);
     }
 
