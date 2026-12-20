@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "weave"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "futures",
  "hmac",
@@ -889,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "weave-cli"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "weave-mcp"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "serde_json",
  "weave",
@@ -906,7 +906,7 @@ dependencies = [
 
 [[package]]
 name = "weave-py"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "pyo3",
  "serde_json",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "weave-wasm"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "serde_json",
  "wasm-bindgen",

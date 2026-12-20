@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-20
+
+- README images and repository links now use absolute GitHub URLs, so the logo,
+  launch preview, results chart and links display correctly on the PyPI project page.
+
 ## [1.4.0] - 2026-12-20
 
 - Packaging & release decisions:
