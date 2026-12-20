@@ -19,6 +19,7 @@ fn http_opts(token: Option<&str>) -> HttpOptions {
         allow_unauthenticated_non_loopback: false,
         allowed_origins: Vec::new(),
         request_timeout: weave_mcp::http::REQUEST_DEADLINE,
+        header_timeout: weave_mcp::http::DEFAULT_HEADER_TIMEOUT,
         metrics_enabled: false,
         shutdown_grace_secs: DEFAULT_SHUTDOWN_GRACE_SECS,
     rate_limit_rps: None,

@@ -37,6 +37,7 @@ docker run --rm --read-only \
   --audit-checkpoint /data/checkpoints.jsonl \
   --receipt-ledger /data/receipts.jsonl \
   --receipt-max-ttl-secs 3600 \
+  --header-timeout-secs 5 \
   --rate-limit-rps 20 \
   --rate-limit-burst 40 \
   --max-connections-per-ip 8 \
@@ -161,6 +162,8 @@ spec:
             - /data/receipts.jsonl
             - --receipt-max-ttl-secs
             - "3600"
+            - --header-timeout-secs
+            - "5"
             - --rate-limit-rps
             - "20"
             - --rate-limit-burst
@@ -338,6 +341,9 @@ label values or metric text.
 - [ ] `--receipt-max-ttl-secs` sized to your approval workflow
 - [ ] `--receipt-ledger` on a durable volume (single-use digests; inode-swap fail-closed)
 - [ ] `--metrics` only when scraped over authenticated paths
+- [ ] `--header-timeout-secs` at the default 5s (or a value you sized; must be
+      `>= 1` and `<=` the 30s request timeout) so slow header drips time out
+      without shortening the body budget
 - [ ] Optional `--rate-limit-rps` / `--rate-limit-burst` sized to your clients
       (`/healthz` + `/readyz` stay exempt; peer IP only)
 - [ ] Optional `--max-connections-per-ip` to stop one IP from filling the

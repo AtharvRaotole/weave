@@ -18,6 +18,7 @@ fn opts(token: Option<&str>) -> HttpOptions {
         allow_unauthenticated_non_loopback: false,
         allowed_origins: Vec::new(),
         request_timeout: weave_mcp::http::REQUEST_DEADLINE,
+        header_timeout: weave_mcp::http::DEFAULT_HEADER_TIMEOUT,
         metrics_enabled: false,
         shutdown_grace_secs: weave_mcp::http::DEFAULT_SHUTDOWN_GRACE_SECS,
     rate_limit_rps: None,
@@ -546,6 +547,7 @@ fn chunked_body_roundtrip_and_oversize() {
 fn slowloris_request_line_hits_wall_clock_deadline() {
     let mut options = opts(None);
     options.request_timeout = Duration::from_millis(300);
+    options.header_timeout = Duration::from_millis(300);
     let server = weave_mcp::http::serve(ServerConfig::default(), options).unwrap();
     let base = format!("http://{}", server.addr());
     std::thread::sleep(Duration::from_millis(20));
@@ -579,6 +581,208 @@ fn slowloris_request_line_hits_wall_clock_deadline() {
     assert!(
         text.contains("408") || text.contains("Request Timeout"),
         "expected 408 Request Timeout, got: {text:?}"
+    );
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn header_timeout_is_shorter_than_request_timeout() {
+    // header_timeout=200ms, request_timeout=5s: a stalled request line must
+    // 408 within ~1s, not wait for the full body budget.
+    let mut options = opts(None);
+    options.header_timeout = Duration::from_millis(200);
+    options.request_timeout = Duration::from_secs(5);
+    let server = weave_mcp::http::serve(ServerConfig::default(), options).unwrap();
+    let base = format!("http://{}", server.addr());
+    std::thread::sleep(Duration::from_millis(20));
+    let host = base.strip_prefix("http://").unwrap();
+
+    let started = Instant::now();
+    let mut stream = TcpStream::connect(host).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream.write_all(b"POST ").unwrap();
+    let _ = stream.flush();
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "header timeout should fire well under request_timeout; took {elapsed:?}"
+    );
+    assert!(
+        elapsed >= Duration::from_millis(150),
+        "should wait roughly for header_timeout, got {elapsed:?}"
+    );
+    let text = String::from_utf8_lossy(&raw);
+    assert!(
+        text.contains("408") || text.contains("Request Timeout"),
+        "expected 408 Request Timeout, got: {text:?}"
+    );
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn duplicate_content_length_is_rejected() {
+    let (server, base) = start(None);
+    let host = base.strip_prefix("http://").unwrap();
+    let body = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let resp = raw_request(
+        host,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len(),
+            body.len()
+        ),
+        body,
+    );
+    assert_eq!(resp.status, 400, "{}", resp.text());
+    assert!(
+        resp.text().contains("duplicate Content-Length"),
+        "{}",
+        resp.text()
+    );
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn duplicate_transfer_encoding_is_rejected() {
+    let (server, base) = start(None);
+    let host = base.strip_prefix("http://").unwrap();
+    let resp = raw_request(
+        host,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+             Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+        ),
+        b"0\r\n\r\n",
+    );
+    assert_eq!(resp.status, 400, "{}", resp.text());
+    assert!(
+        resp.text().contains("duplicate Transfer-Encoding"),
+        "{}",
+        resp.text()
+    );
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn duplicate_origin_is_rejected_fail_closed() {
+    let (server, base) = start(None);
+    let host = base.strip_prefix("http://").unwrap();
+    let body = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    // First Origin is loopback (would be allowed); second is hostile. Must not
+    // silently authorize on the first match.
+    let resp = raw_request(
+        host,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+             Origin: http://127.0.0.1\r\nOrigin: http://evil.example\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        ),
+        body,
+    );
+    assert_eq!(resp.status, 400, "{}", resp.text());
+    assert!(resp.text().contains("duplicate Origin"), "{}", resp.text());
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn duplicate_authorization_is_rejected_fail_closed() {
+    let (server, base) = start(Some("correct-token"));
+    let host = base.strip_prefix("http://").unwrap();
+    let body = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let resp = raw_request(
+        host,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+             Authorization: Bearer correct-token\r\nAuthorization: Bearer wrong-token\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        ),
+        body,
+    );
+    assert_eq!(resp.status, 400, "{}", resp.text());
+    assert!(
+        resp.text().contains("duplicate Authorization"),
+        "{}",
+        resp.text()
+    );
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn duplicate_mcp_session_id_is_rejected() {
+    let (server, base) = start(None);
+    let host = base.strip_prefix("http://").unwrap();
+    let body = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let resp = raw_request(
+        host,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+             Mcp-Session-Id: sess-a\r\nMcp-Session-Id: sess-b\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        ),
+        body,
+    );
+    assert_eq!(resp.status, 400, "{}", resp.text());
+    assert!(
+        resp.text().contains("duplicate Mcp-Session-Id"),
+        "{}",
+        resp.text()
+    );
+    server.shutdown_and_join().unwrap();
+}
+
+#[test]
+fn header_timeout_cli_requires_http() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_weave-mcp"))
+        .args(["--header-timeout-secs", "3"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("--header-timeout-secs requires --http"),
+        "{err}"
+    );
+}
+
+#[test]
+fn body_still_uses_request_timeout_after_fast_headers() {
+    // Headers finish quickly; body arrives after header_timeout would have
+    // expired. The request must still succeed under request_timeout.
+    let mut options = opts(None);
+    options.header_timeout = Duration::from_millis(200);
+    options.request_timeout = Duration::from_secs(2);
+    let server = weave_mcp::http::serve(ServerConfig::default(), options).unwrap();
+    let base = format!("http://{}", server.addr());
+    std::thread::sleep(Duration::from_millis(20));
+    let host = base.strip_prefix("http://").unwrap();
+
+    let body = br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let mut stream = TcpStream::connect(host).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    stream.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+    let headers = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(headers.as_bytes()).unwrap();
+    let _ = stream.flush();
+    std::thread::sleep(Duration::from_millis(400));
+    stream.write_all(body).unwrap();
+    let _ = stream.flush();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).unwrap();
+    let text = String::from_utf8_lossy(&raw);
+    assert!(
+        text.contains("200") || text.contains("\"jsonrpc\""),
+        "body delayed past header_timeout must still succeed: {text:?}"
     );
     server.shutdown_and_join().unwrap();
 }
