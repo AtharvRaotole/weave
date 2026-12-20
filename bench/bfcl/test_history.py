@@ -1,4 +1,10 @@
-"""Offline regression: a Weave text reply must stay in the BFCL chat history.
+"""Offline regressions for the BFCL Weave arm harness.
+
+Covers:
+- Keeping assistant text replies in chat history across turns (matching native FC).
+- Injecting BFCL's DEFAULT_USER_PROMPT_FOR_ADDITIONAL_FUNCTION_FC on miss_func
+  holdout turns after a text-only turn, without mutating the caller's entry.
+- Keeping preregistered `recover` wording distinct from `recover_v2`.
 
 No network and no live model. Stubs `bfcl_eval` when it is not installed so the
 check can run in the regular Python CI job.
@@ -6,6 +12,7 @@ check can run in the regular Python CI job.
 
 from __future__ import annotations
 
+import json
 import sys
 import types
 import unittest
@@ -24,6 +31,9 @@ def _ensure_bfcl_stub() -> None:
     constants = types.ModuleType("bfcl_eval.constants")
     prompts = types.ModuleType("bfcl_eval.constants.default_prompts")
     prompts.MAXIMUM_STEP_LIMIT = 20
+    prompts.DEFAULT_USER_PROMPT_FOR_ADDITIONAL_FUNCTION_FC = (
+        "I have updated some more functions you can choose from. What about now?"
+    )
     checker = types.ModuleType("bfcl_eval.eval_checker")
     multi = types.ModuleType("bfcl_eval.eval_checker.multi_turn_eval")
     utils = types.ModuleType("bfcl_eval.eval_checker.multi_turn_eval.multi_turn_utils")
@@ -46,7 +56,12 @@ def _ensure_bfcl_stub() -> None:
 
 _ensure_bfcl_stub()
 
-from bench.bfcl.weave_arm import inference_multi_turn_weave  # noqa: E402
+from bench.bfcl.weave_arm import (  # noqa: E402
+    DEFAULT_USER_PROMPT_FOR_ADDITIONAL_FUNCTION_FC,
+    RECOVER,
+    RECOVER_V2,
+    inference_multi_turn_weave,
+)
 
 
 def _message(content, tool_calls=None):
@@ -67,7 +82,7 @@ def _tool_call(source: str):
     return types.SimpleNamespace(
         id="c0",
         type="function",
-        function=types.SimpleNamespace(name="run_weave", arguments='{"source": %s}' % __import__("json").dumps(source)),
+        function=types.SimpleNamespace(name="run_weave", arguments=json.dumps({"source": source})),
     )
 
 
@@ -132,6 +147,100 @@ class HistoryTests(unittest.TestCase):
             m.get("content") if isinstance(m, dict) else getattr(m, "content", None)
             for m in meta["messages"]
         ])
+
+    def test_miss_func_holdout_injects_bfcl_prompt_after_text_reply(self):
+        entry = {
+            "id": "multi_turn_miss_func_holdout",
+            "question": [
+                [{"role": "user", "content": "Show my watchlist."}],
+                [],
+            ],
+            "function": [{
+                "name": "ping",
+                "description": "Return a constant.",
+                "parameters": {"type": "dict", "properties": {}},
+            }],
+            "missed_function": {
+                "1": [{
+                    "name": "get_watchlist",
+                    "description": "Return the current stock watchlist.",
+                    "parameters": {"type": "dict", "properties": {}},
+                }],
+            },
+            "initial_config": {},
+            "involved_classes": [],
+        }
+        original_func_count = len(entry["function"])
+        handler = types.SimpleNamespace(model_name="offline", temperature=0)
+        seen_calls = []
+
+        def create(**kw):
+            messages = kw["messages"]
+            roles = [m.get("role") if isinstance(m, dict) else getattr(m, "role", None) for m in messages]
+            contents = [m.get("content") if isinstance(m, dict) else getattr(m, "content", None) for m in messages]
+            tool_desc = kw["tools"][0]["function"]["description"]
+            seen_calls.append((roles, contents, tool_desc))
+            if len(seen_calls) == 1:
+                self.assertEqual(roles, ["user"])
+                self.assertNotIn("get_watchlist", tool_desc)
+                msg = _message("I do not have a watchlist tool yet.")
+            elif len(seen_calls) == 2:
+                # Holdout turn must follow the assistant text reply with BFCL's user prompt.
+                self.assertEqual(roles, ["user", "assistant", "user"])
+                self.assertEqual(contents[1], "I do not have a watchlist tool yet.")
+                self.assertEqual(contents[2], DEFAULT_USER_PROMPT_FOR_ADDITIONAL_FUNCTION_FC)
+                self.assertIn("get_watchlist", tool_desc)
+                msg = _message(None, [_tool_call("get_watchlist()\n")])
+            else:
+                msg = _message("Here is your watchlist.")
+            usage = types.SimpleNamespace(prompt_tokens=1, completion_tokens=1)
+            return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)], usage=usage)
+
+        turns, _ = inference_multi_turn_weave(handler, entry, "holdout", create, config="compact")
+        self.assertEqual(len(entry["function"]), original_func_count)
+        self.assertEqual(turns[0], ["I do not have a watchlist tool yet."])
+        self.assertEqual(turns[1][0], [{"get_watchlist": "{}"}])
+        self.assertEqual(turns[1][1], "Here is your watchlist.")
+
+    def test_recover_and_recover_v2_are_distinct_configs(self):
+        entry = {
+            "id": "multi_turn_base_recover",
+            "question": [[{"role": "user", "content": "hi"}]],
+            "function": [{
+                "name": "ping",
+                "description": "Return a constant.",
+                "parameters": {"type": "dict", "properties": {}},
+            }],
+            "initial_config": {},
+            "involved_classes": [],
+        }
+        handler = types.SimpleNamespace(model_name="offline", temperature=0)
+
+        def capture_desc(config: str) -> str:
+            captured = []
+
+            def create(**kw):
+                captured.append(kw["tools"][0]["function"]["description"])
+                usage = types.SimpleNamespace(prompt_tokens=1, completion_tokens=1)
+                return types.SimpleNamespace(
+                    choices=[types.SimpleNamespace(message=_message("ok"))],
+                    usage=usage,
+                )
+
+            inference_multi_turn_weave(handler, entry, f"cfg_{config}", create, config=config)
+            return captured[0]
+
+        desc_v1 = capture_desc("compact,recover")
+        desc_v2 = capture_desc("compact,recover_v2")
+        self.assertIn(RECOVER, desc_v1)
+        self.assertIn("Never make up credentials or placeholders.", desc_v1)
+        self.assertIn(RECOVER_V2, desc_v2)
+        self.assertNotIn("Never make up credentials", desc_v2)
+        self.assertIn("ask the user instead of guessing", desc_v2)
+        self.assertIn("call the appropriate function", desc_v2)
+
+        with self.assertRaises(ValueError):
+            capture_desc("compact,recover,recover_v2")
 
 
 if __name__ == "__main__":

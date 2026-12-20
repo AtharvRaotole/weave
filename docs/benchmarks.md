@@ -116,21 +116,30 @@ These notes come from the saved traces. Their effect on the reported scores has
   miss_param (**29 vs 15**).
 - The Round 15 `recover` sentences, including “Never make up credentials or
   placeholders.”, were added only to Weave’s `run_weave` description
-  (`bench/bfcl/weave_arm.py`). In four Weave-empty / native-pass traces the
+  (`bench/bfcl/weave_arm.py`). In five Weave-empty / native-pass traces the
   model refused a user-provided BFCL token: `multi_turn_long_context_192`
   (Round 16 long-context repeat 0), `multi_turn_miss_param_192` (Round 16
-  miss_param repeats 0 and 1), and `multi_turn_long_context_186` (Round 15
-  long-context repeat 1). Changing that preregistered wording is reserved for a
-  future preregistered round.
+  miss_param repeats 0 and 1), `multi_turn_miss_func_192` (Round 16 miss_func
+  repeat 0), and `multi_turn_long_context_186` (Round 15 long-context
+  repeat 1). The preregistered `recover` option remains unchanged for
+  reproducibility; a separately named `recover_v2` option is now available for
+  a future preregistered round (avoiding the false-positive credential refusal
+  trigger, instructing the model to ask rather than guess missing required
+  parameters, and instructing it to call tools on new turns rather than
+  answering only from an earlier turn’s summary). Its effect has not been
+  measured in a live run.
 - In several Weave-empty / native-pass traces the model answered a later turn
   from earlier tool results without calling a tool. Examples:
   `multi_turn_miss_param_21`, `_24`, `_105`, `_116`, `_119` and Round 15
   `multi_turn_long_context_108`, `_135`.
 - Until this checkout, the Weave arm ended a text-reply turn without appending
-  that assistant message to the chat history. BFCL’s native handler keeps it.
-  Later turns could therefore see consecutive user messages and lose earlier
-  assistant text. The harness now keeps the text reply, matching the native
-  loop. That fix applies to future runs only.
+  that assistant message to the chat history, and on `miss_func` holdout turns
+  (whose dataset turn is empty) it did not inject BFCL’s
+  `DEFAULT_USER_PROMPT_FOR_ADDITIONAL_FUNCTION_FC` user prompt (and dropped
+  native tools in `hybrid` mode). BFCL’s native handler keeps text replies and
+  injects that prompt on holdout turns. The harness now matches the native loop
+  on both, without mutating the caller’s `entry["function"]` list. Those fixes
+  apply to future runs only.
 
 ## Round 15: BFCL held-out long context (Azure, 2026-11-27–28)
 

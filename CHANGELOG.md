@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- BFCL benchmark harness parity and `recover_v2` option (`bench/bfcl/weave_arm.py`):
+  - Inject BFCL's `DEFAULT_USER_PROMPT_FOR_ADDITIONAL_FUNCTION_FC` on `miss_func`
+    holdout turns (matching native `inference_multi_turn_FC` after keeping
+    assistant text replies), preserve native tools in `hybrid` mode on holdout
+    turns, avoid mutating the caller's `entry["function"]` list, and close
+    `shapes.json`/`effects.json` file handles cleanly.
+  - Add a separately named `recover_v2` configuration for future preregistered
+    rounds (keeping Round 15/16 `recover` unchanged for reproducibility) with
+    offline regression tests in `bench/bfcl/test_history.py`. Historical result
+    files are unchanged.
+
 - Audit-chain / external-anchor edge-case hardening (Rust / Python / TypeScript):
   - `weave audit --checkpoint` requires `--verify-chain` even when the file is empty.
   - Startup creates a missing `--audit-checkpoint` before writing the head anchor,

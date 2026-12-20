@@ -18,8 +18,15 @@ import os
 import time
 from typing import Any, Dict, List
 
+from bfcl_eval.constants import default_prompts as _bfcl_prompts
 from bfcl_eval.constants.default_prompts import MAXIMUM_STEP_LIMIT
 from bfcl_eval.eval_checker.multi_turn_eval.multi_turn_utils import execute_multi_turn_func_call
+
+DEFAULT_USER_PROMPT_FOR_ADDITIONAL_FUNCTION_FC = getattr(
+    _bfcl_prompts,
+    "DEFAULT_USER_PROMPT_FOR_ADDITIONAL_FUNCTION_FC",
+    "I have updated some more functions you can choose from. What about now?",
+)
 
 GORILLA_TYPES = {"string": "str", "integer": "int", "float": "float", "number": "float", "boolean": "bool",
                  "array": "list", "dict": "dict", "object": "dict", "tuple": "list", "any": "any"}
@@ -74,7 +81,11 @@ def learned_shapes() -> dict:
     global _SHAPES
     if _SHAPES is None:
         path = os.path.join(os.path.dirname(__file__), "shapes.json")
-        _SHAPES = json.load(open(path))["shapes"] if os.path.exists(path) else {}
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                _SHAPES = json.load(f)["shapes"]
+        else:
+            _SHAPES = {}
     return _SHAPES
 
 
@@ -91,7 +102,11 @@ def learned_reads() -> list:
     global _READS
     if _READS is None:
         path = os.path.join(os.path.dirname(__file__), "effects.json")
-        _READS = json.load(open(path))["reads"] if os.path.exists(path) else []
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                _READS = json.load(f)["reads"]
+        else:
+            _READS = []
     return _READS
 
 
@@ -173,6 +188,18 @@ RECOVER = ("If a call fails, fix the cause (look up what is missing or meet the 
            "before you answer. Pass only values the user gave or a call returned. Never make up credentials or "
            "placeholders.")
 
+# Separately named wording for future preregistered rounds (keeps preregistered R15/R16 `recover` unchanged):
+# - avoids false-positive refusals of user-provided tokens/codes triggered by "Never make up credentials"
+# - instructs asking rather than guessing when a required parameter is missing
+# - instructs calling tools on follow-up turns instead of answering only from an earlier turn's summary
+RECOVER_V2 = (
+    "If a call fails, fix the cause (look up what is missing or meet the precondition) and run the script again "
+    "before you answer. Use only values the user gave in the conversation (including any tokens, codes, or IDs "
+    "they provided) or values returned by a call; if a required parameter is missing, ask the user instead of "
+    "guessing it. When a new user turn asks to fetch, verify, or perform an action, call the appropriate "
+    "function rather than answering only from an earlier turn's output."
+)
+
 DEFAULT_CONFIG = "doc"  # round 8: full rules, doc response schemas, no reply()
 
 
@@ -183,6 +210,9 @@ def inference_multi_turn_weave(handler, entry: dict, instance_name: str, create,
     import weave
 
     opts = set(filter(None, config.split(",")))
+    if "recover" in opts and "recover_v2" in opts:
+        raise ValueError("choose either 'recover' or 'recover_v2', not both")
+    entry = {**entry, "function": list(entry["function"])}
     shapes = "learned" if "learned" in opts else ("none" if "noshapes" in opts else "doc")
     stats = {"tool_calls": 0, "scripts": 0, "script_errors": 0, "agent_calls": 0, "replies": 0}
     step_calls: List[dict] = []
@@ -204,19 +234,27 @@ def inference_multi_turn_weave(handler, entry: dict, instance_name: str, create,
 
     def chat_tools(t):
         spec = t.chat_tool()
-        if "recover" in opts:  # round 15, pre-registered wording
+        if "recover" in opts:  # round 15/16, pre-registered wording
             spec["function"]["description"] = spec["function"]["description"].rstrip() + " " + RECOVER
+        elif "recover_v2" in opts:
+            spec["function"]["description"] = spec["function"]["description"].rstrip() + " " + RECOVER_V2
         return [spec]
 
+    def build_tools(t):
+        spec_list = chat_tools(t)
+        if "hybrid" in opts:
+            # Adaptive routing: BFCL's own native schemas (as the native arm sends them) plus run_weave for chains.
+            from bfcl_eval.constants.enums import ModelStyle
+            from bfcl_eval.constants.type_mappings import GORILLA_TO_OPENAPI
+            from bfcl_eval.model_handler.utils import convert_to_tool
+            return (
+                convert_to_tool(entry["function"], GORILLA_TO_OPENAPI, ModelStyle.OPENAI_COMPLETIONS) + spec_list,
+                {f.__name__: f for f in t.functions},
+            )
+        return spec_list, {}
+
     tool = build_tool()
-    tools = chat_tools(tool)
-    if "hybrid" in opts:
-        # Adaptive routing: BFCL's own native schemas (as the native arm sends them) plus run_weave for chains.
-        from bfcl_eval.constants.enums import ModelStyle
-        from bfcl_eval.constants.type_mappings import GORILLA_TO_OPENAPI
-        from bfcl_eval.model_handler.utils import convert_to_tool
-        tools = convert_to_tool(entry["function"], GORILLA_TO_OPENAPI, ModelStyle.OPENAI_COMPLETIONS) + tools
-        direct = {f.__name__: f for f in tool.functions}
+    tools, direct = build_tools(tool)
     # Instantiate the backends now, as the native loop does before its first query.
     execute_multi_turn_func_call([], entry["initial_config"], entry["involved_classes"], instance_name, entry["id"],
                                  long_context=_long_context(entry), is_evaL_run=False)
@@ -229,7 +267,11 @@ def inference_multi_turn_weave(handler, entry: dict, instance_name: str, create,
         if str(turn_idx) in holdout:
             entry["function"].extend(holdout[str(turn_idx)])
             tool = build_tool(tool.gate._shown if tool.gate is not None else None)
-            tools = chat_tools(tool)
+            tools, direct = build_tools(tool)
+            if not turn:
+                # Match BFCL's native `inference_multi_turn_FC`: holdout turns carry no user message in the
+                # dataset and inject DEFAULT_USER_PROMPT_FOR_ADDITIONAL_FUNCTION_FC after updating tools.
+                turn = [{"role": "user", "content": DEFAULT_USER_PROMPT_FOR_ADDITIONAL_FUNCTION_FC}]
         messages.extend(turn)
         for m in turn:  # the write gate counts what the user said as seen
             tool.note_shown(m.get("content", "") if isinstance(m, dict) else "")
