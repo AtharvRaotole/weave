@@ -4,6 +4,7 @@ Covers:
 - Keeping assistant text replies in chat history across turns (matching native FC).
 - Injecting BFCL's DEFAULT_USER_PROMPT_FOR_ADDITIONAL_FUNCTION_FC on miss_func
   holdout turns after a text-only turn, without mutating the caller's entry.
+- Preserving native tools and direct routing in `hybrid` mode on holdout turns.
 - Keeping preregistered `recover` wording distinct from `recover_v2`.
 
 No network and no live model. Stubs `bfcl_eval` when it is not installed so the
@@ -43,11 +44,36 @@ def _ensure_bfcl_stub() -> None:
             return [], {}
         return ["ok"] * len(calls), {}
 
+    enums = types.ModuleType("bfcl_eval.constants.enums")
+    enums.ModelStyle = types.SimpleNamespace(OPENAI_COMPLETIONS="openai_completions")
+    type_mappings = types.ModuleType("bfcl_eval.constants.type_mappings")
+    type_mappings.GORILLA_TO_OPENAPI = {"dict": "object", "string": "string"}
+    model_handler = types.ModuleType("bfcl_eval.model_handler")
+    mh_utils = types.ModuleType("bfcl_eval.model_handler.utils")
+
+    def convert_to_tool(functions, _mapping, _style):
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": f["name"],
+                    "description": f.get("description", ""),
+                    "parameters": f.get("parameters", {"type": "object", "properties": {}}),
+                },
+            }
+            for f in functions
+        ]
+
+    mh_utils.convert_to_tool = convert_to_tool
     utils.execute_multi_turn_func_call = execute_multi_turn_func_call
     sys.modules.update({
         "bfcl_eval": bfcl,
         "bfcl_eval.constants": constants,
         "bfcl_eval.constants.default_prompts": prompts,
+        "bfcl_eval.constants.enums": enums,
+        "bfcl_eval.constants.type_mappings": type_mappings,
+        "bfcl_eval.model_handler": model_handler,
+        "bfcl_eval.model_handler.utils": mh_utils,
         "bfcl_eval.eval_checker": checker,
         "bfcl_eval.eval_checker.multi_turn_eval": multi,
         "bfcl_eval.eval_checker.multi_turn_eval.multi_turn_utils": utils,
@@ -241,6 +267,70 @@ class HistoryTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             capture_desc("compact,recover,recover_v2")
+
+
+    def test_hybrid_holdout_preserves_native_tools_and_updates_direct(self):
+        entry = {
+            "id": "multi_turn_miss_func_hybrid_holdout",
+            "question": [
+                [{"role": "user", "content": "Show my watchlist."}],
+                [],
+            ],
+            "function": [{
+                "name": "ping",
+                "description": "Return a constant.",
+                "parameters": {"type": "dict", "properties": {}},
+            }],
+            "missed_function": {
+                "1": [{
+                    "name": "get_watchlist",
+                    "description": "Return the current watchlist.",
+                    "parameters": {"type": "dict", "properties": {}},
+                }],
+            },
+            "initial_config": {},
+            "involved_classes": [],
+        }
+        original_func_count = len(entry["function"])
+        handler = types.SimpleNamespace(model_name="offline", temperature=0)
+        seen_tool_names: list[list[str]] = []
+        seen_tool_results: list[str] = []
+        step = {"n": 0}
+
+        def create(**kw):
+            step["n"] += 1
+            seen_tool_names.append([t["function"]["name"] for t in kw["tools"]])
+            tool_msgs = [m["content"] for m in kw["messages"] if isinstance(m, dict) and m.get("role") == "tool"]
+            seen_tool_results.extend(tool_msgs[len(seen_tool_results):])
+            usage = types.SimpleNamespace(prompt_tokens=1, completion_tokens=1)
+            if step["n"] == 1:
+                msg = _message("Watchlist tool is not available yet.")
+            elif step["n"] == 2:
+                # Call the newly added holdout function directly via hybrid native routing.
+                direct_call = types.SimpleNamespace(
+                    id="c1",
+                    type="function",
+                    function=types.SimpleNamespace(name="get_watchlist", arguments="{}"),
+                )
+                msg = _message(None, tool_calls=[direct_call])
+            else:
+                msg = _message("Here is your watchlist.")
+            return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)], usage=usage)
+
+        turns, meta = inference_multi_turn_weave(
+            handler, entry, "hybrid_holdout", create, config="compact,hybrid"
+        )
+
+        self.assertEqual(seen_tool_names[0], ["ping", "run_weave"])
+        self.assertEqual(seen_tool_names[1], ["ping", "get_watchlist", "run_weave"])
+        self.assertEqual(len(seen_tool_results), 1)
+        self.assertNotIn("the only tool is", seen_tool_results[0])
+        self.assertEqual(meta["weave"]["direct_calls"], 1)
+        self.assertEqual(meta["weave"]["script_errors"], 0)
+        self.assertEqual(len(entry["function"]), original_func_count)
+        self.assertEqual(turns[0], ["Watchlist tool is not available yet."])
+        self.assertEqual(turns[1][0], [{"get_watchlist": "{}"}])
+        self.assertEqual(turns[1][1], "Here is your watchlist.")
 
 
 if __name__ == "__main__":

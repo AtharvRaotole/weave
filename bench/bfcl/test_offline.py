@@ -1,6 +1,6 @@
 """Offline check of the BFCL harness: an oracle model that replays BFCL's ground truth must pass in both arms,
 and a model that does nothing must fail. No network; run with bfcl-eval installed:
-    PYTHONPATH=python:. python bench/bfcl/test_offline.py"""
+    PYTHONPATH=. python bench/bfcl/test_offline.py"""
 
 import ast
 import json

@@ -19,7 +19,7 @@ click==8.5.1
 cohere==5.18.0
 cryptography==50.0.2
 dashscope==2.1.0
-datamodel-code-generator==0.96.0
+datamodel-code-generator==0.25.7
 distro==1.9.0
 docstring-parser==0.18.0
 dotenv==0.9.9
@@ -43,8 +43,8 @@ httpx-sse==0.4.0
 httpx2==2.16.0
 huggingface-hub==2.4.0
 idna==3.20
-inflect==7.6.0
-isort==8.0.1
+inflect==5.6.2
+isort==5.13.2
 jaraco-functools==4.6.0
 jinja2==3.1.6
 jiter==0.19.0

@@ -12,6 +12,11 @@
     rounds (keeping Round 15/16 `recover` unchanged for reproducibility) with
     offline regression tests in `bench/bfcl/test_history.py`. Historical result
     files are unchanged.
+  - Fix conflicting dependency pins in `bench/bfcl/requirements-lock.txt`
+    (`datamodel-code-generator==0.25.7`, `inflect==5.6.2`, `isort==5.13.2`) so
+    the documented `uv pip install -r bench/bfcl/requirements-lock.txt` command
+    resolves cleanly on Python 3.12, and use `PYTHONPATH=.` in
+    `bench/bfcl/README.md` so installed `weave` wheels are not shadowed.
 
 - Audit-chain / external-anchor edge-case hardening (Rust / Python / TypeScript):
   - `weave audit --checkpoint` requires `--verify-chain` even when the file is empty.
