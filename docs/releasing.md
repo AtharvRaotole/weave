@@ -10,15 +10,15 @@ is published by documenting it here.
 
 | Registry | Name | Status | Decision needed |
 | --- | --- | --- | --- |
-| PyPI | `weave-lang` | **Published** at `1.3.0` (wheels for CPython 3.9–3.13; **no** 3.14 wheel yet). Import name `weave` clashes with W&B if both are installed. | When to cut `1.4.0` (CI already builds cp39–cp314 wheels on tag). |
+| PyPI | `weave-lang` | **Published** at `1.4.0` (30 wheels for CPython 3.9–3.14 + sdist via OIDC trusted publishing). Import name `weave` clashes with W&B if both are installed. | Published (`v1.4.0` live on PyPI and GitHub Releases). |
 | npm | `@weave-lang/sdk` | **Not published** (404). Checkout `sdk/typescript/package.json` is still `0.0.0` (source-only). | **Deferred:** keep source-only until `@weave-lang` npm org ownership and trusted publishing are configured. |
 | crates.io | `weave`, `weave-cli`, `weave-mcp` | **Taken** by unrelated projects. Workspace crates set `publish = false` (Option A) to prevent accidental publishing under conflicting names. | **Decided (Option A):** keep `publish = false` on Rust crates and distribute from source / GitHub Releases. |
 | GHCR | `weave-mcp` image | **Not published.** CI builds and smoke-tests the root `Dockerfile` only. | **Deferred:** build from the root `Dockerfile`; add a GHCR publish job later if needed. |
 
 Do not bump `Cargo.toml` / `pyproject.toml` / `CITATION.cff` / npm `version`,
 do not tag, and do not flip `PYPI_PUBLISH`, until those decisions are made.
-Keep README PyPI wheel wording at CPython 3.9–3.13 until `1.4.0` is actually on
-PyPI with a `cp314` wheel.
+Always verify live PyPI availability before updating README wheel coverage for
+a new release.
 
 ## Cutting a release
 

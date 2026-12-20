@@ -57,7 +57,7 @@ The preview identifies `send_report` and the proposed recipient. Rejecting the p
 
 ### Install
 
-The package is called `weave-lang` and imports as `weave`. It shares that import name with the unrelated W&B package; keep them in separate environments. For alternate wheel installs or a CPython 3.14 source build, see [install options](docs/getting-started.md#install).
+The package is called `weave-lang` and imports as `weave`. It shares that import name with the unrelated W&B package; keep them in separate environments. Prebuilt wheels cover CPython 3.9–3.14 on Linux (x86_64/aarch64), macOS (Apple Silicon/Intel), and Windows (x64); see [install options](docs/getting-started.md#install).
 
 ## Turn a bad tool call into a test
 
@@ -79,7 +79,7 @@ check_agent(
 )
 ```
 
-A wrong recipient raises an assertion and saves a test. Run `python -m pytest -q regressions` after fixing the planner. The test reruns the planner with the original request and reviewed expectation. Keep those files private. Use `await acheck_agent(...)` for async planners. [Run the full example](docs/regressions.md) with a checkout or the offline ZIP. The published 1.3.0 wheel predates these APIs.
+A wrong recipient raises an assertion and saves a test. Run `python -m pytest -q regressions` after fixing the planner. The test reruns the planner with the original request and reviewed expectation. Keep those files private. Use `await acheck_agent(...)` for async planners. [Run the full example](docs/regressions.md) with `weave-lang>=1.4.0`, a checkout, or the offline ZIP.
 
 ### Check a batch of recordings
 
@@ -99,7 +99,7 @@ Weave does not verify whether a tool marked as read-only actually writes, and it
 
 ## Production governance and SDKs
 
-These capabilities are in the current checkout. They are not all in the published `weave-lang` 1.3.0 wheel.
+Python governance APIs (`weave-lang` 1.4.0) are published on PyPI; the standalone Rust binaries (`weave`, `weave-mcp`), TypeScript SDK (`@weave-lang/sdk`), and Dockerfile build from this repository.
 
 | Capability | Start here |
 | --- | --- |
@@ -124,7 +124,7 @@ These capabilities are in the current checkout. They are not all in the publishe
 
 [Use the OpenAI integration recipe](docs/getting-started.md#recipe-2-give-a-model-one-tool) to connect a model. Unlike the quickstart above, live model calls can incur charges.
 
-Python **v1.3.0** ships plan preview and the `WeaveTool(approve=...)` hook shown above. The current checkout also includes [plan-level policy and signed approvals](docs/governance.md), [OpenTelemetry tracing](docs/observability.md), and [deployment options for the Streamable HTTP listener](docs/deployment.md). Check the [release notes](https://github.com/AtharvRaotole/weave/releases) before relying on checkout features.
+Python **v1.4.0** ships plan preview, the `WeaveTool(approve=...)` hook, [plan-level policy and signed approvals](docs/governance.md), and [OpenTelemetry tracing](docs/observability.md). See [deployment options for the Streamable HTTP listener](docs/deployment.md) and the [release notes](https://github.com/AtharvRaotole/weave/releases).
 
 ## Results
 

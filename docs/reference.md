@@ -117,7 +117,7 @@ No model account or API key is needed for this example.
 ```bash
 curl -fsSL https://raw.githubusercontent.com/AtharvRaotole/weave/main/scripts/install.sh | sh
 # or, with pip directly (pick the release tag):
-pip install weave-lang --only-binary weave-lang -f https://github.com/AtharvRaotole/weave/releases/expanded_assets/v1.3.0
+pip install weave-lang --only-binary weave-lang -f https://github.com/AtharvRaotole/weave/releases/expanded_assets/v1.4.0
 ```
 
 [`scripts/install.sh`](../scripts/install.sh) checks for standard CPython (3.9–3.14), installs the matching wheel and imports it;
@@ -127,9 +127,9 @@ public. CI runs the script against freshly built wheels.
 **Prebuilt wheels by hand:** download the wheel matching your Python version, operating
 system, and architecture from the [latest release](https://github.com/AtharvRaotole/weave/releases/latest).
 In a virtual environment, run `python -m pip install /path/to/downloaded.whl`,
-replacing the path with the actual filename. The v1.3.0 release includes CPython
-3.9–3.13 wheels for Linux x86_64/aarch64, macOS Intel/Apple Silicon, and Windows
-x64. CPython 3.14 joins the next wheel set. Until then, use the source instructions below.
+replacing the path with the actual filename. The v1.4.0 release includes CPython
+3.9–3.14 wheels for Linux x86_64/aarch64, macOS Intel/Apple Silicon, and Windows
+x64.
 
 **From source, macOS/Linux:** install [Rust via rustup](https://rustup.rs/) and
 CPython 3.9–3.14 first. The checkout pins Rust 1.99.1; the declared minimum is 1.97.
@@ -164,7 +164,7 @@ Run the example below with `.\.venv\Scripts\python`.
 **Package name:** the distribution is `weave-lang` (import name `weave`).
 `pip install weave-lang` is the public command. You can also install a release
 wheel as above, or build from the tagged source with
-`pip install "git+https://github.com/AtharvRaotole/weave@v1.3.0"` (needs Rust).
+`pip install "git+https://github.com/AtharvRaotole/weave@v1.4.0"` (needs Rust).
 `pip install weave` installs
 [Weights & Biases Weave](https://github.com/wandb/weave), a different project
 with the same import name, so do not install both in one environment.
