@@ -397,6 +397,94 @@ fn weave_bin() -> PathBuf {
 }
 
 #[test]
+fn sighup_during_startup_does_not_terminate() {
+    // Race SIGHUP against startup I/O: the process must never die with signal 1
+    // (exit 129), and once ready must still serve + honor a later policy reload.
+    let dir = tmp_dir("startup-hup");
+    let policy_path = dir.join("policy.json");
+    atomic_write(
+        &policy_path,
+        r#"{ "allow_tools": ["foo"], "deny_tools": ["bar"] }"#,
+    );
+
+    let port = free_port();
+    let bind = format!("127.0.0.1:{port}");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_weave-mcp"))
+        .args([
+            "--http",
+            &bind,
+            "--policy",
+            policy_path.to_str().unwrap(),
+            "--metrics",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let pid = child.id() as i32;
+    let hup_until = Instant::now() + Duration::from_secs(2);
+    std::thread::sleep(Duration::from_millis(1));
+    while Instant::now() < hup_until {
+        if let Ok(Some(status)) = child.try_wait() {
+            let mut err = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut err);
+            }
+            // 128 + signal number; SIGHUP == 1 → 129.
+            let code = status.code();
+            assert_ne!(
+                code,
+                Some(129),
+                "weave-mcp terminated by SIGHUP during startup: {status:?}\nstderr:\n{err}"
+            );
+            panic!("weave-mcp exited early during startup SIGHUP storm: {status:?}\nstderr:\n{err}");
+        }
+        unsafe {
+            libc_kill(pid, 1); // SIGHUP
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    let base = format!("http://{bind}");
+    wait_ready(&base, &mut child);
+    assert_eq!(get(&base, "/healthz").status, 200);
+
+    let a_foo = gate(&base, "foo()\n");
+    assert_eq!(a_foo["allowed"], true, "{a_foo}");
+    let a_bar = gate(&base, "bar()\n");
+    assert_eq!(a_bar["allowed"], false, "{a_bar}");
+
+    // Policy reload must still work after the startup SIGHUP storm.
+    atomic_write(
+        &policy_path,
+        r#"{ "allow_tools": ["bar"], "deny_tools": ["foo"] }"#,
+    );
+    unsafe {
+        libc_kill(pid, 1);
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut switched = false;
+    while Instant::now() < deadline {
+        let foo = gate(&base, "foo()\n");
+        let bar = gate(&base, "bar()\n");
+        if foo["allowed"] == false && bar["allowed"] == true {
+            switched = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(switched, "policy reload after startup SIGHUP storm failed");
+
+    unsafe {
+        libc_kill(pid, 15);
+    }
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(0), "{status:?}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn sighup_without_policy_is_noop() {
     let port = free_port();
     let bind = format!("127.0.0.1:{port}");

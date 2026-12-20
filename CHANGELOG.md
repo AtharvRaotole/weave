@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+- `weave-mcp --http` request/startup hardening:
+  - `--header-timeout-secs` (default 5s, `<=` request timeout) disconnects
+    slowloris clients during the request line / headers without shortening the
+    body budget for normal requests.
+  - Duplicate `Content-Length`, `Transfer-Encoding`, `Origin`, `Authorization`,
+    and `Mcp-Session-Id` headers are rejected with `400` (fail closed).
+  - `SIGHUP` is caught before startup config I/O so a reload during boot cannot
+    terminate the process or be swallowed before the policy reload poller starts.
+  - HTTP session IDs use fail-closed OS CSPRNG on Unix and Windows (no
+    timestamp/counter fallback, no ignored `/dev/urandom` errors).
+
 - External audit-chain head / checkpoint anchor file parity (Rust / Python /
   TypeScript):
   - `weave-mcp --audit-head-anchor PATH` atomically rewrites tip

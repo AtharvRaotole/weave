@@ -20,17 +20,22 @@ fn main() {
 }
 
 fn serve() -> Result<(), String> {
+    // Install SIGHUP before any slow startup I/O (policy / audit / anchors).
+    // Unix default action for SIGHUP is terminate; catching it early means a
+    // supervisor reload during startup cannot kill the process, and the
+    // generation counter still records the signal for a post-startup reload.
+    install_hup_signal()?;
     match config_from_args()? {
         Mode::Probe { url, bearer_token } => {
             weave_mcp::run_probe(&url, bearer_token.as_deref())?;
             Ok(())
         }
         Mode::Stdio(config) => {
-            install_policy_reload_watcher(&config, weave_mcp::Transport::Stdio)?;
+            start_policy_reload_from_config(&config, weave_mcp::Transport::Stdio);
             serve_stdio(config)
         }
         Mode::Http { config, opts } => {
-            install_policy_reload_watcher(&config, weave_mcp::Transport::Http)?;
+            start_policy_reload_from_config(&config, weave_mcp::Transport::Http);
             let server = weave_mcp::http::serve(config, opts)?;
             eprintln!(
                 "weave-mcp: streamable HTTP on http://{}/mcp (healthz http://{}/healthz, readyz http://{}/readyz)",
@@ -160,6 +165,8 @@ fn config_from_args() -> Result<Mode, String> {
     let mut rate_limit_burst_set = false;
     let mut max_connections_per_ip = None::<usize>;
     let mut max_connections_per_ip_set = false;
+    let mut header_timeout = weave_mcp::http::DEFAULT_HEADER_TIMEOUT;
+    let mut header_timeout_set = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--config" => {
@@ -318,6 +325,26 @@ fn config_from_args() -> Result<Mode, String> {
                 max_connections_per_ip = Some(n);
                 max_connections_per_ip_set = true;
             }
+            "--header-timeout-secs" => {
+                let raw = args
+                    .next()
+                    .ok_or("--header-timeout-secs needs a positive integer")?;
+                let safe = weave_mcp::escape_cli_error(&raw);
+                let secs: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("bad --header-timeout-secs `{safe}`"))?;
+                if secs < 1 {
+                    return Err("--header-timeout-secs must be >= 1".into());
+                }
+                let max_secs = weave_mcp::http::REQUEST_DEADLINE.as_secs();
+                if secs > max_secs {
+                    return Err(format!(
+                        "--header-timeout-secs must be <= request timeout ({max_secs}s)"
+                    ));
+                }
+                header_timeout = std::time::Duration::from_secs(secs);
+                header_timeout_set = true;
+            }
             "-V" | "--version" => {
                 println!("weave-mcp {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
@@ -347,6 +374,7 @@ fn config_from_args() -> Result<Mode, String> {
             ("--rate-limit-rps", rate_limit_rps_set),
             ("--rate-limit-burst", rate_limit_burst_set),
             ("--max-connections-per-ip", max_connections_per_ip_set),
+            ("--header-timeout-secs", header_timeout_set),
             ("--max-body-bytes", max_body_bytes != weave_mcp::http::DEFAULT_MAX_BODY_BYTES),
             ("--allowed-origin", !allowed_origins.is_empty()),
             (
@@ -392,6 +420,9 @@ fn config_from_args() -> Result<Mode, String> {
     }
     if max_connections_per_ip_set && http_bind.is_none() {
         return Err("--max-connections-per-ip requires --http".into());
+    }
+    if header_timeout_set && http_bind.is_none() {
+        return Err("--header-timeout-secs requires --http".into());
     }
 
     let mut config = match path {
@@ -475,6 +506,7 @@ fn config_from_args() -> Result<Mode, String> {
                     allow_unauthenticated_non_loopback,
                     allowed_origins,
                     request_timeout: weave_mcp::http::REQUEST_DEADLINE,
+                    header_timeout,
                     metrics_enabled,
                     shutdown_grace_secs,
                     rate_limit_rps,
@@ -539,22 +571,21 @@ fn install_shutdown_signals(_flag: Arc<AtomicBool>) -> Result<(), String> {
     Ok(())
 }
 
-/// Install `SIGHUP` handler + poller for fail-closed `--policy` hot-reload.
+/// Start the fail-closed `--policy` hot-reload poller.
 ///
-/// When `--policy` is not configured, `SIGHUP` is a safe no-op (handler still
-/// installed on Unix so the default terminate-on-HUP behavior is overridden).
-/// Reload work runs on a normal thread (~50ms poll), never inside the handler.
-fn install_policy_reload_watcher(
+/// The `SIGHUP` handler itself is installed at the very start of [`serve`] so
+/// a reload during config load cannot terminate the process. When `--policy`
+/// is not configured, `SIGHUP` remains a safe no-op. Reload work runs on a
+/// normal thread (~50ms poll), never inside the handler.
+fn start_policy_reload_from_config(
     config: &weave_mcp::ServerConfig,
     transport: weave_mcp::Transport,
-) -> Result<(), String> {
-    install_hup_signal()?;
+) {
     let holder = config.policy.clone();
     let audit_log = config.audit_log.clone();
     let audit_fail_closed = config.audit_fail_closed;
     let metrics = config.metrics.clone();
     start_policy_reload_poller(holder, audit_log, audit_fail_closed, metrics, transport);
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -592,7 +623,9 @@ fn start_policy_reload_poller(
     #[cfg(unix)]
     {
         std::thread::spawn(move || {
-            let mut seen = SIGNAL_RELOAD_GEN.load(Ordering::SeqCst);
+            // Start at 0 so a SIGHUP that arrived during startup (after the
+            // handler was installed, before this poller began) is not swallowed.
+            let mut seen = 0u64;
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 let gen = SIGNAL_RELOAD_GEN.load(Ordering::SeqCst);
@@ -633,6 +666,7 @@ fn print_help() {
          \x20         [--metrics] [--shutdown-grace-secs SECS]\n\
          \x20         [--rate-limit-rps N] [--rate-limit-burst M]\n\
          \x20         [--max-connections-per-ip N]\n\
+         \x20         [--header-timeout-secs SECS]\n\
          \x20         [--probe URL] [--version]\n\
          \n\
          Default transport: stdio MCP.\n\
@@ -700,6 +734,12 @@ fn print_help() {
                        {{\"error\":\"too many concurrent connections\"}}.\n\
                        Counter weave_mcp_http_connections_rejected_total (also\n\
                        counts global-cap rejections). Requires --http.\n\
+         --header-timeout-secs SECS\n\
+                       Wall-clock budget for the HTTP request line and headers\n\
+                       (default 5, must be >= 1 and <= request timeout 30s).\n\
+                       Body reads still use the full request timeout. Requires\n\
+                       --http. Slowloris clients that drip the request line are\n\
+                       disconnected at this deadline with 408.\n\
          --probe URL   One-shot HTTP/1.1 GET against URL (http://host:port/path).\n\
                        Exit 0 iff status is 200. Optional --auth-token-env VAR\n\
                        sends Authorization: Bearer (token never logged). Incompatible\n\
