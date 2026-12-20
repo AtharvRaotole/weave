@@ -144,6 +144,7 @@ jobs:
           out=$(mktemp -d)
           python -m bench.v4.run --mock --suite held_out --modes weave,native --repeats 1 --latency-ms 0 --seed 2026 --out "$out"
           python -m bench.v4.verify_oracle "$out"
+          PYTHONPATH=. python bench/bfcl/test_history.py
 
       - name: Anthropic SDK with in-memory HTTP transport
         run: |
@@ -254,20 +255,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Check Docker availability
-        id: docker
-        run: |
-          if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-            echo "available=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            echo "Docker is not available on this runner; skipping image build."
-          fi
       - name: Build weave-mcp image
-        if: steps.docker.outputs.available == 'true'
         run: docker build -t weave-mcp:ci .
       - name: Smoke-test container (read-only, UID 65532)
-        if: steps.docker.outputs.available == 'true'
         run: |
           set -euo pipefail
           cfg="$RUNNER_TEMP/weave-docker-config"

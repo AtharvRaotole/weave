@@ -105,6 +105,33 @@ confirmed**. Weave still used about **22% fewer tokens**. Wall times are
 unreliable (stalls). **The round 9 GPT-5.4 mini loss stands** (18/60 vs 27/60).
 Spend for rounds 15+16: $14.81 of the $25 cap.
 
+### Harness and prompt notes from the committed Round 15 and Round 16 traces
+
+These notes come from the saved traces. Their effect on the reported scores has
+**not** been measured with a new live run. Historical result files are unchanged.
+
+- Empty turns (the model answered with text and no tool call, which BFCL grades
+  as a failure): Round 15 Weave **21** vs native **11** of 200; Round 16 Weave
+  **98** vs native **84** of 326. In Round 16 the excess was concentrated in
+  miss_param (**29 vs 15**).
+- The Round 15 `recover` sentences, including “Never make up credentials or
+  placeholders.”, were added only to Weave’s `run_weave` description
+  (`bench/bfcl/weave_arm.py`). In four Weave-empty / native-pass traces the
+  model refused a user-provided BFCL token: `multi_turn_long_context_192`
+  (Round 16 long-context repeat 0), `multi_turn_miss_param_192` (Round 16
+  miss_param repeats 0 and 1), and `multi_turn_long_context_186` (Round 15
+  long-context repeat 1). Changing that preregistered wording is reserved for a
+  future preregistered round.
+- In several Weave-empty / native-pass traces the model answered a later turn
+  from earlier tool results without calling a tool. Examples:
+  `multi_turn_miss_param_21`, `_24`, `_105`, `_116`, `_119` and Round 15
+  `multi_turn_long_context_108`, `_135`.
+- Until this checkout, the Weave arm ended a text-reply turn without appending
+  that assistant message to the chat history. BFCL’s native handler keeps it.
+  Later turns could therefore see consecutive user messages and lose earlier
+  assistant text. The harness now keeps the text reply, matching the native
+  loop. That fix applies to future runs only.
+
 ## Round 15: BFCL held-out long context (Azure, 2026-11-27–28)
 
 Pre-registered in [`research/round15-preregistration.md`](research/round15-preregistration.md).

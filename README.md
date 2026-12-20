@@ -134,7 +134,7 @@ Prior preregistered comparisons used the same models, tools and settings for Wea
 | --- | --- |
 | Fan-out over real services (40 trials, two models) | **40/40 vs. 27/40** passed; **2.1–2.7 s vs. 4.3 s** per task; **0.45–0.50×** the cost |
 | BFCL v4 multi-turn, round 9 | GPT-4.1: **38/60 vs. 35/60**. GPT-5.4 mini: **18/60 vs. 27/60**, a significant decline. |
-| BFCL held-out long context, then fresh confirmation | Round 15 improved by **10 percentage points**; round 16 **did not confirm** the improvement. |
+| BFCL held-out long context, then fresh confirmation | Round 15 improved by **10 percentage points**; round 16 **did not confirm** the improvement. Committed traces also show Weave harness and prompt issues; their effect on those scores has not been remeasured. |
 
 [Run the benchmarks offline](docs/benchmarks.md#run-the-local-benchmarks) with scripted planners. The local suite uses temporary databases, Git repositories and a loopback server. Public PyPI lookups and live models have separate opt-ins.
 

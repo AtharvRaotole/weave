@@ -262,35 +262,6 @@ Notes:
   `weave audit --verify-chain --expected-head …` (and optional `--anchor
   SEQ:sha256:…` checkpoints) to detect silent tail truncation between runs.
 
-## Recovering a half-written checkpoint line
-
-If the process crashes while appending a checkpoint JSONL line, the last line
-may have no trailing newline. Startup then fails closed with a truncated-line
-error. Operator steps:
-
-1. Stop every `weave-mcp` that shares that audit log and checkpoint file.
-2. Verify the audit log against prior good pins (do not rewrite the log yet):
-
-   ```bash
-   weave audit /data/audit.jsonl --verify-chain \
-     --head-anchor /data/head.json \
-     --checkpoint /data/checkpoints.jsonl
-   ```
-
-   If verification already fails for reasons other than a truncated final
-   checkpoint line, stop and investigate; do not trim blindly.
-3. Back up `audit.jsonl`, `head.json`, and `checkpoints.jsonl` to a durable
-   location outside the data volume.
-4. Inspect the last checkpoint line. If it is incomplete (no trailing `\n`),
-   trim only that incomplete final line (keep every complete prior line).
-5. Re-run the `weave audit … --verify-chain` command from step 2 against the
-   trimmed checkpoint file and the unchanged audit log + head anchor.
-6. Restart `weave-mcp` with the same `--audit-log`, `--audit-chain`,
-   `--audit-head-anchor`, and `--audit-checkpoint` paths.
-
-Do not delete mid-chain checkpoint lines or rewrite `head.json` to “unstick”
-startup. Those pins exist so truncation and rewrite-from-genesis are detected.
-
 ## Prometheus scrape
 
 `GET /metrics` is opt-in (`--metrics`) and uses the same Bearer check as `/mcp`

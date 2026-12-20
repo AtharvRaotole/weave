@@ -242,6 +242,11 @@ def inference_multi_turn_weave(handler, entry: dict, instance_name: str, create,
             msg = res.choices[0].message
             calls = msg.tool_calls or []
             if not calls:
+                # Native FC appends every assistant message, including a text
+                # reply, before ending the turn (`_add_assistant_message_FC`).
+                # Dropping it left consecutive user messages and hid earlier
+                # assistant text from later turns.
+                messages.append(msg)
                 turn_responses.append(msg.content)  # what the native handler records for a text reply
                 break
             messages.append(msg)

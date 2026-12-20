@@ -20,12 +20,16 @@
   - [`docs/benchmarks.md`](docs/benchmarks.md) documents rounds 15 and 16 from
     the committed research notes (round 16 did not confirm round 15; round 9
     GPT-5.4 mini 18/60 vs 27/60 stands).
-  - [`docs/deployment.md`](docs/deployment.md) drops the placeholder GHCR image,
-    documents current hardening / anchor flags, and adds checkpoint crash
-    recovery steps. CI `docker` job builds the root Dockerfile and smoke-tests
+  - [`docs/deployment.md`](docs/deployment.md) drops the placeholder GHCR image
+    and documents current hardening / anchor flags plus UID 65532 bind-mount
+    permissions. CI `docker` job builds the root Dockerfile and smoke-tests
     `--probe` (no registry push).
   - [`docs/releasing.md`](docs/releasing.md) records crates.io name collisions,
     npm unpublished status, and owner decisions before any tag or publish.
+  - BFCL Weave arm now appends a text-reply assistant message to chat history,
+    matching BFCL’s native handler. Historical Round 15/16 result files are
+    unchanged; [`docs/benchmarks.md`](docs/benchmarks.md) records the harness
+    and prompt findings.
 
 - External audit-chain head / checkpoint anchor file parity (Rust / Python /
   TypeScript):
