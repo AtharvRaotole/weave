@@ -259,8 +259,11 @@ label values or metric text.
 
 `--audit-checkpoint` appends one JSONL pin per interval and `fsync`s the file.
 If the process crashes mid-write, the last line may lack a trailing newline.
-On the next start Weave fails closed with `truncated line` — it does **not**
-silently discard the incomplete bytes (that would hide tampering).
+On the next start Weave fails closed and does **not** silently discard the
+incomplete bytes (that would hide tampering). The exact error depends on where
+the write stopped: a complete JSON object without a trailing newline is
+reported as `truncated line`; a crash that cuts the line in the middle of the
+JSON is reported as `malformed anchor JSON`.
 
 Safe operator recovery:
 

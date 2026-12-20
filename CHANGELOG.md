@@ -6,6 +6,8 @@
   - `weave audit --checkpoint` requires `--verify-chain` even when the file is empty.
   - Startup creates a missing `--audit-checkpoint` before writing the head anchor,
     and Unix builds `fsync` the parent directory after the atomic head rename.
+    If that head write then fails, a checkpoint this startup created is removed;
+    a preexisting checkpoint is left untouched.
   - 64 KiB checkpoint line cap treats LF and CRLF content equally; TypeScript
     rejects anchor `seq` above `Number.MAX_SAFE_INTEGER`; unsorted in-memory
     checkpoint lists are rejected with or without a checkpoint file.
