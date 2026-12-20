@@ -284,3 +284,8 @@ jobs:
           WEAVE_MCP_BIN: ${{ github.workspace }}/target/debug/weave-mcp
           WEAVE_TS_DIST: ${{ github.workspace }}/sdk/typescript/dist/index.js
         run: python -m pytest -q tests/e2e/test_cross_language_governance.py
+      - name: large checkpoint TypeScript verify (required)
+        env:
+          WEAVE_REQUIRE_TS_VERIFY: "1"
+        run: |
+          cargo test -p weave-mcp --test audit_chain large_checkpoint_restart_and_cross_language_verify --locked -- --exact

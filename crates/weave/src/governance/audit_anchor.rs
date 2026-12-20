@@ -169,13 +169,14 @@ pub fn parse_checkpoint_anchor_reader<R: Read>(
 
     loop {
         let next = line_no + 1;
+        // Allow one extra byte so a trailing CR in CRLF is not charged against
+        // the per-line content cap before stripping (LF / CRLF parity).
         let Some((raw, terminated)) =
-            read_checkpoint_line_buf(&mut buffered, MAX_CHECKPOINT_LINE_BYTES).map_err(
-                |err| match err {
+            read_checkpoint_line_buf(&mut buffered, MAX_CHECKPOINT_LINE_BYTES.saturating_add(1))
+                .map_err(|err| match err {
                     LineReadError::TooLarge => AuditAnchorError::LineTooLarge { line_no: next },
                     LineReadError::Io => AuditAnchorError::NotUtf8,
-                },
-            )?
+                })?
         else {
             break;
         };
@@ -576,6 +577,28 @@ mod tests {
 
     fn decode_fixture_bytes(case: &serde_json::Value) -> Vec<u8> {
         if let Some(n) = case
+            .get("synthesize_exact_line_bytes")
+            .and_then(|v| v.as_u64())
+        {
+            let ending = case
+                .get("line_ending")
+                .and_then(|v| v.as_str())
+                .unwrap_or("lf");
+            let mut out = format_audit_anchor(1, AUDIT_CHAIN_GENESIS_HASH).into_bytes();
+            while out.len() < n as usize {
+                out.push(b' ');
+            }
+            out.truncate(n as usize);
+            match ending {
+                "crlf" => {
+                    out.push(b'\r');
+                    out.push(b'\n');
+                }
+                _ => out.push(b'\n'),
+            }
+            return out;
+        }
+        if let Some(n) = case
             .get("synthesize_oversize_line")
             .and_then(|v| v.as_u64())
         {
@@ -620,7 +643,7 @@ mod tests {
             return out;
         }
         panic!(
-            "case needs text, bytes_hex, lines, synthesize_oversize, or synthesize_oversize_line"
+            "case needs text, bytes_hex, lines, synthesize_oversize, synthesize_oversize_line, or synthesize_exact_line_bytes"
         );
     }
 
@@ -636,6 +659,34 @@ mod tests {
         line.extend_from_slice(b"\"}\n");
         assert!(matches!(
             parse_checkpoint_anchor_bytes(&line),
+            Err(AuditAnchorError::LineTooLarge { line_no: 1 })
+        ));
+    }
+
+    #[test]
+    fn checkpoint_exact_max_line_accepts_lf_and_crlf() {
+        let mut content = format_audit_anchor(1, AUDIT_CHAIN_GENESIS_HASH).into_bytes();
+        while content.len() < MAX_CHECKPOINT_LINE_BYTES {
+            content.push(b' ');
+        }
+        content.truncate(MAX_CHECKPOINT_LINE_BYTES);
+        let mut lf = content.clone();
+        lf.push(b'\n');
+        let mut crlf = content;
+        crlf.extend_from_slice(b"\r\n");
+        let lf_pins = parse_checkpoint_anchor_bytes(&lf).unwrap();
+        let crlf_pins = parse_checkpoint_anchor_bytes(&crlf).unwrap();
+        assert_eq!(lf_pins.len(), 1);
+        assert_eq!(crlf_pins, lf_pins);
+
+        let mut over = format_audit_anchor(1, AUDIT_CHAIN_GENESIS_HASH).into_bytes();
+        while over.len() < MAX_CHECKPOINT_LINE_BYTES + 1 {
+            over.push(b' ');
+        }
+        over.truncate(MAX_CHECKPOINT_LINE_BYTES + 1);
+        over.extend_from_slice(b"\r\n");
+        assert!(matches!(
+            parse_checkpoint_anchor_bytes(&over),
             Err(AuditAnchorError::LineTooLarge { line_no: 1 })
         ));
     }

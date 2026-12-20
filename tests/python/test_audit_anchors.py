@@ -40,6 +40,18 @@ def chain_vectors():
 
 
 def _decode_fixture_bytes(case: dict) -> bytes:
+    if "synthesize_exact_line_bytes" in case:
+        n = int(case["synthesize_exact_line_bytes"])
+        ending = case.get("line_ending", "lf")
+        out = bytearray(format_audit_anchor(1, AUDIT_CHAIN_GENESIS_HASH).encode("utf-8"))
+        while len(out) < n:
+            out.append(ord(" "))
+        del out[n:]
+        if ending == "crlf":
+            out.extend(b"\r\n")
+        else:
+            out.append(ord("\n"))
+        return bytes(out)
     if "synthesize_oversize_line" in case:
         n = int(case["synthesize_oversize_line"])
         prefix = (
@@ -75,7 +87,8 @@ def _decode_fixture_bytes(case: dict) -> bytes:
             out += b"\n"
         return out
     raise AssertionError(
-        "case needs text, bytes_hex, lines, synthesize_oversize, or synthesize_oversize_line"
+        "case needs text, bytes_hex, lines, synthesize_oversize, "
+        "synthesize_oversize_line, or synthesize_exact_line_bytes"
     )
 
 
@@ -219,6 +232,42 @@ def test_path_parse_failure_zero_echo(tmp_path: Path):
 def test_size_constants():
     assert MAX_HEAD_ANCHOR_BYTES == 4096
     assert MAX_CHECKPOINT_LINE_BYTES == 64 * 1024
+
+
+def test_exact_max_checkpoint_line_lf_and_crlf_parity():
+    content = bytearray(format_audit_anchor(1, AUDIT_CHAIN_GENESIS_HASH).encode())
+    while len(content) < MAX_CHECKPOINT_LINE_BYTES:
+        content.append(ord(" "))
+    del content[MAX_CHECKPOINT_LINE_BYTES:]
+    lf = bytes(content) + b"\n"
+    crlf = bytes(content) + b"\r\n"
+    assert parse_checkpoint_anchor_bytes(lf) == parse_checkpoint_anchor_bytes(crlf)
+
+    over = bytearray(format_audit_anchor(1, AUDIT_CHAIN_GENESIS_HASH).encode())
+    while len(over) < MAX_CHECKPOINT_LINE_BYTES + 1:
+        over.append(ord(" "))
+    del over[MAX_CHECKPOINT_LINE_BYTES + 1 :]
+    with pytest.raises(ValueError, match="size limit"):
+        parse_checkpoint_anchor_bytes(bytes(over) + b"\r\n")
+
+
+def test_unsorted_in_memory_checkpoints_reject_with_or_without_path(tmp_path: Path):
+    h = AUDIT_CHAIN_GENESIS_HASH
+    audit = tmp_path / "empty.jsonl"
+    audit.write_text("", encoding="utf-8")
+    unsorted = [(3, h), (2, h)]
+    no_path = verify_audit_log(audit, checkpoints=unsorted)
+    assert not no_path.valid
+    assert "strictly increasing" in (no_path.failure_reason or "")
+
+    ckpt = tmp_path / "ckpt.jsonl"
+    ckpt.write_text(format_audit_anchor(1, h) + "\n", encoding="utf-8")
+    with_path = verify_audit_log(
+        audit, checkpoint_path=ckpt, checkpoints=unsorted
+    )
+    assert not with_path.valid
+    assert "strictly increasing" in (with_path.failure_reason or "")
+    assert with_path.failure_reason == no_path.failure_reason
 
 
 def test_canonical_checkpoints_share_strict_sequence_and_hash_rules():

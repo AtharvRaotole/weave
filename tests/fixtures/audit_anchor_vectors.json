@@ -272,6 +272,45 @@
       "expect": {
         "reason_substrings": ["line", "size limit"]
       }
+    },
+    {
+      "id": "checkpoint-exact-64kib-lf",
+      "kind": "checkpoint",
+      "valid": true,
+      "note": "Content exactly MAX_CHECKPOINT_LINE_BYTES (space-padded) ending in LF must parse.",
+      "synthesize_exact_line_bytes": 65536,
+      "line_ending": "lf",
+      "expected": [
+        {
+          "seq": 1,
+          "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "checkpoint-exact-64kib-crlf",
+      "kind": "checkpoint",
+      "valid": true,
+      "note": "Identical content ending in CRLF must parse the same as LF (CR not charged against the cap).",
+      "synthesize_exact_line_bytes": 65536,
+      "line_ending": "crlf",
+      "expected": [
+        {
+          "seq": 1,
+          "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "id": "checkpoint-over-64kib-crlf",
+      "kind": "checkpoint",
+      "valid": false,
+      "note": "Content one byte over the cap must still reject with CRLF endings.",
+      "synthesize_exact_line_bytes": 65537,
+      "line_ending": "crlf",
+      "expect": {
+        "reason_substrings": ["line", "size limit"]
+      }
     }
   ],
   "verify_cases": [

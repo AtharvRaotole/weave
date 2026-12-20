@@ -929,7 +929,14 @@ assert r.expected_head_verified is True
     );
 
     let ts_dist = repo.join("sdk/typescript/dist/index.js");
-    if ts_dist.is_file() {
+    let require_ts = std::env::var_os("WEAVE_REQUIRE_TS_VERIFY").is_some();
+    if !ts_dist.is_file() {
+        assert!(
+            !require_ts,
+            "WEAVE_REQUIRE_TS_VERIFY is set but {} is missing; build sdk/typescript first",
+            ts_dist.display()
+        );
+    } else {
         let script = format!(
             r#"
 import {{ pathToFileURL }} from "node:url";
