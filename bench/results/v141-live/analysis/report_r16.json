@@ -1,0 +1,302 @@
+{
+ "primary_all_fresh": {
+  "tasks_with_pairs": 163,
+  "trial_pairs": 326,
+  "pass": {
+   "weave_mean": 0.34662576687116564,
+   "native_mean": 0.27300613496932513,
+   "diff": 0.0736196319018405,
+   "diff_ci95": [
+    0.015337423312883436,
+    0.13190184049079753
+   ],
+   "weave_total": 113.0,
+   "native_total": 89.0
+  },
+  "calls": {
+   "weave_mean": 9.960122699386503,
+   "native_mean": 10.524539877300613,
+   "diff": -0.5644171779141104,
+   "diff_ci95": [
+    -0.843558282208589,
+    -0.29141104294478526
+   ],
+   "weave_total": 3247,
+   "native_total": 3431
+  },
+  "tokens": {
+   "weave_mean": 34245.101226993866,
+   "native_mean": 40380.68711656442,
+   "diff": -6135.585889570552,
+   "diff_ci95": [
+    -8602.561349693251,
+    -3847.2914110429447
+   ],
+   "weave_total": 11163903,
+   "native_total": 13164104
+  },
+  "usd": {
+   "weave_mean": 0.00861456717791411,
+   "native_mean": 0.008560386349693251,
+   "diff": 5.418082822085902e-05,
+   "diff_ci95": [
+    -0.00034261610429447845,
+    0.000409508282208589
+   ],
+   "weave_total": 2.8083489,
+   "native_total": 2.79068595
+  },
+  "wall": {
+   "weave_mean": 12.267916121365834,
+   "native_mean": 13.598824552231772,
+   "diff": -1.3309084308659371,
+   "diff_ci95": [
+    -2.156975326362563,
+    -0.4666325790019123
+   ],
+   "weave_total": 3999.340655565262,
+   "native_total": 4433.216804027557
+  },
+  "repeat0": {
+   "pairs": 163,
+   "weave_pass": 60,
+   "native_pass": 47,
+   "weave_only": 26,
+   "native_only": 13,
+   "mcnemar_p": 0.05325191409792751
+  },
+  "repeat1": {
+   "pairs": 163,
+   "weave_pass": 53,
+   "native_pass": 42,
+   "weave_only": 24,
+   "native_only": 13,
+   "mcnemar_p": 0.09887174959294498
+  }
+ },
+ "multi_turn_long_context": {
+  "tasks_with_pairs": 39,
+  "trial_pairs": 78,
+  "pass": {
+   "weave_mean": 0.3974358974358974,
+   "native_mean": 0.21794871794871795,
+   "diff": 0.1794871794871795,
+   "diff_ci95": [
+    0.07692307692307693,
+    0.2948717948717949
+   ],
+   "weave_total": 31.0,
+   "native_total": 17.0
+  },
+  "calls": {
+   "weave_mean": 8.833333333333334,
+   "native_mean": 9.217948717948717,
+   "diff": -0.38461538461538464,
+   "diff_ci95": [
+    -0.8461538461538461,
+    0.07692307692307693
+   ],
+   "weave_total": 689,
+   "native_total": 719
+  },
+  "tokens": {
+   "weave_mean": 50844.0,
+   "native_mean": 64597.03846153846,
+   "diff": -13753.038461538461,
+   "diff_ci95": [
+    -22954.346153846152,
+    -5752.5641025641025
+   ],
+   "weave_total": 3965832,
+   "native_total": 5038569
+  },
+  "usd": {
+   "weave_mean": 0.011199357692307692,
+   "native_mean": 0.012237192307692308,
+   "diff": -0.001037834615384615,
+   "diff_ci95": [
+    -0.002394065384615384,
+    0.0001102538461538465
+   ],
+   "weave_total": 0.8735499,
+   "native_total": 0.954501
+  },
+  "wall": {
+   "weave_mean": 18.103241837941685,
+   "native_mean": 20.483385113569405,
+   "diff": -2.380143275627723,
+   "diff_ci95": [
+    -4.836714020142188,
+    0.19482179788442758
+   ],
+   "weave_total": 1412.0528633594513,
+   "native_total": 1597.7040388584137
+  },
+  "repeat0": {
+   "pairs": 39,
+   "weave_pass": 15,
+   "native_pass": 9,
+   "weave_only": 8,
+   "native_only": 2,
+   "mcnemar_p": 0.109375
+  },
+  "repeat1": {
+   "pairs": 39,
+   "weave_pass": 16,
+   "native_pass": 8,
+   "weave_only": 9,
+   "native_only": 1,
+   "mcnemar_p": 0.021484375
+  }
+ },
+ "multi_turn_miss_func": {
+  "tasks_with_pairs": 67,
+  "trial_pairs": 134,
+  "pass": {
+   "weave_mean": 0.26119402985074625,
+   "native_mean": 0.1791044776119403,
+   "diff": 0.08208955223880597,
+   "diff_ci95": [
+    -0.007462686567164179,
+    0.1791044776119403
+   ],
+   "weave_total": 35.0,
+   "native_total": 24.0
+  },
+  "calls": {
+   "weave_mean": 10.417910447761194,
+   "native_mean": 11.007462686567164,
+   "diff": -0.5895522388059702,
+   "diff_ci95": [
+    -1.0746268656716418,
+    -0.12686567164179105
+   ],
+   "weave_total": 1396,
+   "native_total": 1475
+  },
+  "tokens": {
+   "weave_mean": 29518.15671641791,
+   "native_mean": 33272.47014925373,
+   "diff": -3754.313432835821,
+   "diff_ci95": [
+    -5835.753731343284,
+    -1817.0149253731342
+   ],
+   "weave_total": 3955433,
+   "native_total": 4458511
+  },
+  "usd": {
+   "weave_mean": 0.008432370895522387,
+   "native_mean": 0.008001474626865672,
+   "diff": 0.0004308962686567166,
+   "diff_ci95": [
+    2.9321641791044838e-05,
+    0.0008117406716417912
+   ],
+   "weave_total": 1.1299377,
+   "native_total": 1.0721976
+  },
+  "wall": {
+   "weave_mean": 11.01400437995569,
+   "native_mean": 12.031662832445173,
+   "diff": -1.0176584524894827,
+   "diff_ci95": [
+    -2.2329146150332777,
+    0.12464487018869884
+   ],
+   "weave_total": 1475.8765869140625,
+   "native_total": 1612.2428195476532
+  },
+  "repeat0": {
+   "pairs": 67,
+   "weave_pass": 19,
+   "native_pass": 14,
+   "weave_only": 12,
+   "native_only": 7,
+   "mcnemar_p": 0.359283447265625
+  },
+  "repeat1": {
+   "pairs": 67,
+   "weave_pass": 16,
+   "native_pass": 10,
+   "weave_only": 11,
+   "native_only": 5,
+   "mcnemar_p": 0.210113525390625
+  }
+ },
+ "multi_turn_miss_param": {
+  "tasks_with_pairs": 57,
+  "trial_pairs": 114,
+  "pass": {
+   "weave_mean": 0.41228070175438597,
+   "native_mean": 0.42105263157894735,
+   "diff": -0.008771929824561403,
+   "diff_ci95": [
+    -0.09649122807017543,
+    0.07894736842105263
+   ],
+   "weave_total": 47.0,
+   "native_total": 48.0
+  },
+  "calls": {
+   "weave_mean": 10.192982456140351,
+   "native_mean": 10.850877192982455,
+   "diff": -0.6578947368421053,
+   "diff_ci95": [
+    -1.1228070175438596,
+    -0.20175438596491227
+   ],
+   "weave_total": 1162,
+   "native_total": 1237
+  },
+  "tokens": {
+   "weave_mean": 28444.19298245614,
+   "native_mean": 32166.877192982458,
+   "diff": -3722.684210526316,
+   "diff_ci95": [
+    -5603.324561403509,
+    -1871.298245614035
+   ],
+   "weave_total": 3242638,
+   "native_total": 3667024
+  },
+  "usd": {
+   "weave_mean": 0.0070601868421052635,
+   "native_mean": 0.006701643421052631,
+   "diff": 0.00035854342105263163,
+   "diff_ci95": [
+    -9.268421052631498e-06,
+    0.0007499763157894736
+   ],
+   "weave_total": 0.8048613,
+   "native_total": 0.76398735
+  },
+  "wall": {
+   "weave_mean": 9.749221099050422,
+   "native_mean": 10.730438119486758,
+   "diff": -0.9812170204363371,
+   "diff_ci95": [
+    -1.9060851565578527,
+    -0.07977355781354402
+   ],
+   "weave_total": 1111.411205291748,
+   "native_total": 1223.2699456214905
+  },
+  "repeat0": {
+   "pairs": 57,
+   "weave_pass": 26,
+   "native_pass": 24,
+   "weave_only": 6,
+   "native_only": 4,
+   "mcnemar_p": 0.75390625
+  },
+  "repeat1": {
+   "pairs": 57,
+   "weave_pass": 21,
+   "native_pass": 24,
+   "weave_only": 4,
+   "native_only": 7,
+   "mcnemar_p": 0.548828125
+  }
+ }
+}

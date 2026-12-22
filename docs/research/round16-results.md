@@ -1,5 +1,10 @@
 # Round 16 results
 
+> **Later rerun on weave-lang 1.4.1 (`recover_v2`, Azure):** the same round 16 task set scored Weave 113/326 vs
+> native 89/326 (+7.4 pp, task-resampled 95% CI +1.5 to +13.2 pp, McNemar p = 0.008), which is significant but still
+> below the preregistered +10.0 pp bar. The round 9 GPT-5.4 mini set scored 25/60 vs 25/60. See
+> [`round16-v141-results.md`](round16-v141-results.md). The November results below are unchanged.
+
 Plan: [`round16-preregistration.md`](round16-preregistration.md), committed and pushed before the first round 16
 model call (branch `research/round16-prereg`, registration commit `c30cd3e`). Analysis code:
 `bench/bfcl/report_r16.py` (pre-registered). Raw rows and traces: `bench/results/v16/`. Merged miss_func repeat 1

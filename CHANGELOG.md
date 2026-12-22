@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- README results now show the live Azure GPT-5.4 mini reruns on `weave-lang` 1.4.1
+  (`recover_v2`): round 9 BFCL base 25/60 vs 25/60, and round 16 confirmation
+  113/326 vs 89/326 (+7.4 pp, still below the preregistered +10.0 pp bar). The
+  rerun rows are in `bench/results/v141-live/` and documented in
+  `docs/research/round16-v141-results.md`; the November result files are unchanged.
+
 ## [1.4.1] - 2026-12-20
 
 - README images and repository links now use absolute GitHub URLs, so the logo,

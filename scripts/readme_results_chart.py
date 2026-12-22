@@ -90,15 +90,22 @@ def collect():
         "note": "; ".join(f"{m}: {w[0]}/{w[1]} vs {n[0]}/{n[1]}" for m, w, n in per_model),
     })
 
-    # Round 9 BFCL v4 multi_turn_base, per model.
-    for model_key, model in (("gpt-4.1", "GPT-4.1"), ("gpt-5.4-mini", "GPT-5.4 mini")):
-        rs = rows(one(f"bench/results/v12/*-evidence-{model_key}-*-W3/rows.jsonl"))
-        expect = {"GPT-4.1": ((38, 60), (35, 60)), "GPT-5.4 mini": ((18, 60), (27, 60))}[model]
-        groups.append({
-            "label": f"BFCL, {model}",
-            "weave": passed(rs, "arm", "weave"), "native": passed(rs, "arm", "native"),
-            "expect": expect,
-        })
+    # Round 9 BFCL v4 multi_turn_base, GPT-4.1 (November run, OpenAI API).
+    rs = rows(one("bench/results/v12/*-evidence-gpt-4.1-*-W3/rows.jsonl"))
+    groups.append({
+        "label": "BFCL, GPT-4.1",
+        "weave": passed(rs, "arm", "weave"), "native": passed(rs, "arm", "native"),
+        "expect": ((38, 60), (35, 60)),
+    })
+
+    # Round 9 BFCL v4 multi_turn_base, GPT-5.4 mini: rerun on weave-lang 1.4.1
+    # (recover_v2) through Azure. The earlier November run was 18/60 vs 27/60.
+    rs = rows(one("bench/results/v141-live/r9/*-live-r9-mtb60/rows.jsonl"))
+    groups.append({
+        "label": "BFCL, GPT-5.4 mini",
+        "weave": passed(rs, "arm", "weave"), "native": passed(rs, "arm", "native"),
+        "expect": ((25, 60), (25, 60)),
+    })
 
     # Round 15 primary lc100r15: committed analysis report (repeat 0 = A + A2, repeat 1 = C).
     with open(os.path.join(ROOT, "bench/results/v15/analysis/report.json")) as f:
@@ -119,25 +126,19 @@ def collect():
         "expect": ((103, 200), (83, 200)),
     })
 
-    # Round 16 primary: all fresh pairs, excluding the aborted invocation.
-    # The repeat index is taken from the directory name. miss_func repeat 1 was
-    # split into a run and a resume; id 131 weave was run twice and the analysis
-    # keeps the resume row (docs/research/round16-results.md).
+    # Round 16 confirmation, rerun on weave-lang 1.4.1 (recover_v2) through
+    # Azure: all 163 fresh tasks, 2 repeats, 326 trial pairs per arm. The
+    # earlier November run was 104/326 vs 92/326 (bench/results/v16/).
     merged = {}
-    for d in sorted(glob.glob(os.path.join(ROOT, "bench/results/v16/2026*"))):
-        if "ABORTED" in d:
-            continue
-        rep = 1 if "rep1" in os.path.basename(d) else 0
-        for r in rows(os.path.relpath(os.path.join(d, "rows.jsonl"), ROOT)):
-            key = (r["id"], r["arm"], rep)
-            if key in merged and "resume" not in d:
-                continue
-            merged[key] = bool(r["passed"])
+    for rep in (0, 1):
+        for ab in ("lc", "mp", "mf"):
+            for r in rows(one(f"bench/results/v141-live/r16/*-live-r16-{ab}-rep{rep}/rows.jsonl")):
+                merged[(r["id"], r["arm"], rep)] = bool(r["passed"])
     w = sum(v for (i, arm, rep), v in merged.items() if arm == "weave")
     tw = sum(1 for key in merged if key[1] == "weave")
     n = sum(v for (i, arm, rep), v in merged.items() if arm == "native")
     tn = sum(1 for key in merged if key[1] == "native")
-    with open(os.path.join(ROOT, "bench/results/v16/analysis/report.json")) as f:
+    with open(os.path.join(ROOT, "bench/results/v141-live/analysis/report_r16.json")) as f:
         r16 = json.load(f)["primary_all_fresh"]
     reported16 = ((int(r16["pass"]["weave_total"]), r16["trial_pairs"]),
                   (int(r16["pass"]["native_total"]), r16["trial_pairs"]))
@@ -146,7 +147,7 @@ def collect():
     groups.append({
         "label": "BFCL confirmation, round 16",
         "weave": (w, tw), "native": (n, tn),
-        "expect": ((104, 326), (92, 326)),
+        "expect": ((113, 326), (89, 326)),
     })
 
     for g in groups:

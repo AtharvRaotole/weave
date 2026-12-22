@@ -27,7 +27,7 @@ Silent preview. [Watch the narrated video](https://github.com/user-attachments/a
 
 ## Quickstart
 
-Use the published Python package in a fresh environment with CPython 3.9–3.13. This example calls only a local mock. No model, credentials or Slack connection is needed.
+Use the published Python package in a fresh environment with CPython 3.9-3.13. This example calls only a local mock. No model, credentials or Slack connection is needed.
 
 ```sh
 python -m pip install weave-lang
@@ -55,7 +55,7 @@ The preview identifies `send_report` and the proposed recipient. Rejecting the p
 
 ### Install
 
-The package is called `weave-lang` and imports as `weave`. It shares that import name with the unrelated W&B package; keep them in separate environments. Prebuilt wheels cover CPython 3.9–3.14 on Linux (x86_64/aarch64), macOS (Apple Silicon/Intel), and Windows (x64); see [install options](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md#install).
+The package is called `weave-lang` and imports as `weave`. It shares that import name with the unrelated W&B package; keep them in separate environments. Prebuilt wheels cover CPython 3.9-3.14 on Linux (x86_64/aarch64), macOS (Apple Silicon/Intel), and Windows (x64); see [install options](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md#install).
 
 ## Turn a bad tool call into a test
 
@@ -126,15 +126,17 @@ Python **v1.4.0** ships plan preview, the `WeaveTool(approve=...)` hook, [plan-l
 
 ## Results
 
-Prior preregistered comparisons used the same models, tools and settings for Weave and native function calling. They are not measurements of the current checkout.
+The BFCL GPT-5.4 mini results below are from live Azure runs of `weave-lang` 1.4.1 (commit `4cc0137`, Weave config `recover_v2`), with zero skipped trials. Every comparison used the same model, tools and settings for Weave and native function calling.
 
 ![Tasks passed: Weave vs. native function calling](https://raw.githubusercontent.com/AtharvRaotole/weave/main/assets/readme-results.png)
 
 | Workload | Weave vs. native calls |
 | --- | --- |
-| Fan-out over real services (40 trials, two models) | **40/40 vs. 27/40** passed; **2.1–2.7 s vs. 4.3 s** per task; **0.45–0.50×** the cost |
-| BFCL v4 multi-turn, round 9 | GPT-4.1: **38/60 vs. 35/60**. GPT-5.4 mini: **18/60 vs. 27/60**, a significant decline. |
-| BFCL held-out long context, then fresh confirmation | Round 15 improved by **10 percentage points**; round 16 **did not confirm** the improvement. Committed traces also show Weave harness and prompt issues; their effect on those scores has not been remeasured. |
+| Fan-out over real services (40 trials, two models) | **40/40 vs. 27/40** passed; **2.1-2.7 s vs. 4.3 s** per task; **0.45-0.50×** the cost |
+| BFCL v4 multi-turn, round 9 (60 trials) | GPT-4.1: **38/60 vs. 35/60**. GPT-5.4 mini: **25/60 (41.7%) vs. 25/60 (41.7%)**, a tie (0.0 pp, 95% CI [-13.3, +13.3]) with **15.4% fewer tokens**. The earlier November run was 18/60 vs. 27/60. |
+| BFCL round 16 confirmation (326 trials per arm) | **113/326 (34.7%) vs. 89/326 (27.3%)**, **+7.4 pp** (task-resampled 95% CI [+1.5, +13.2] pp, McNemar p = 0.008); empty turns **64 vs. 76**; **15.2% fewer tokens**. By category: `long_context` 31/78 vs. 17/78, `miss_func` 35/134 vs. 24/134, `miss_param` 47/114 vs. 48/114. The gain is significant but still below the preregistered +10.0 pp bar. The earlier November run was 104/326 vs. 92/326. |
+
+Round 15, the held-out long-context round, improved by **10 percentage points** (103/200 vs. 83/200). See the [round 16 rerun results](https://github.com/AtharvRaotole/weave/blob/main/docs/research/round16-v141-results.md) for the full breakdown.
 
 [Run the benchmarks offline](https://github.com/AtharvRaotole/weave/blob/main/docs/benchmarks.md#run-the-local-benchmarks) with scripted planners. The local suite uses temporary databases, Git repositories and a loopback server. Public PyPI lookups and live models have separate opt-ins.
 

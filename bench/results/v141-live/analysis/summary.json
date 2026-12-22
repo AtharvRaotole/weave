@@ -1,0 +1,1626 @@
+{
+ "generated_local": "2026-12-20 America/New_York",
+ "results_root": "/tmp/weave-bfcl-live/results",
+ "dev6": {
+  "label": "@dev6 multi_turn_base dev",
+  "runs": [
+   {
+    "rep": 0,
+    "dir": "/tmp/weave-bfcl-live/results/dev6/20261220T225651Z-bfcl-multi_turn_base-dev-gpt-5.4-mini-2026-03-17-live-dev6",
+    "planned": 12,
+    "seed": 2026,
+    "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+    "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+    "manifest_hash": "1eb9cc3d429c8b6a"
+   }
+  ],
+  "duplicate_rows": 0,
+  "rows_total": 12,
+  "complete_pairs": 6,
+  "incomplete": [],
+  "arms": {
+   "weave": {
+    "trials": 6,
+    "passed": 2,
+    "tokens": {
+     "input": 93159,
+     "cached": 67712,
+     "output": 1716,
+     "reasoning": 0,
+     "total": 94875
+    },
+    "usd": 0.031886,
+    "empty_turns": 0,
+    "error_types": {
+     "pass": 2,
+     "multi_turn:execution_response_mismatch": 2,
+     "multi_turn:instance_state_mismatch": 2
+    },
+    "row_errors": 0,
+    "force_quit": 0,
+    "served_models": {
+     "gpt-5.4-mini-2026-03-17": 6
+    },
+    "agent_calls": 39,
+    "max_wall_s": 15.5,
+    "pass_rate": 0.3333333333333333
+   },
+   "native": {
+    "trials": 6,
+    "passed": 3,
+    "tokens": {
+     "input": 148618,
+     "cached": 117504,
+     "output": 1664,
+     "reasoning": 0,
+     "total": 150282
+    },
+    "usd": 0.039636,
+    "empty_turns": 0,
+    "error_types": {
+     "pass": 3,
+     "multi_turn:instance_state_mismatch": 2,
+     "multi_turn:execution_response_mismatch": 1
+    },
+    "row_errors": 0,
+    "force_quit": 0,
+    "served_models": {
+     "gpt-5.4-mini-2026-03-17": 6
+    },
+    "agent_calls": 52,
+    "max_wall_s": 18.4,
+    "pass_rate": 0.5
+   }
+  },
+  "pass": {
+   "pairs": 6,
+   "weave": 2,
+   "native": 3,
+   "delta": -0.16666666666666666,
+   "delta_pp": -16.666666666666668,
+   "trial_ci95_seed0": [
+    -0.5,
+    0.0
+   ],
+   "task_cluster_ci95_r16_seed2026": [
+    -0.5,
+    0.0
+   ],
+   "tasks": 6,
+   "weave_only": 0,
+   "native_only": 1,
+   "mcnemar_p_all_pairs": 1.0
+  },
+  "tokens_total_pct_diff": -36.86868686868687,
+  "tokens_input_plus_output": {
+   "weave": 94875,
+   "native": 150282,
+   "pct_diff": -36.86868686868687
+  },
+  "usd_total": 0.071522
+ },
+ "round9": {
+  "label": "Round 9 mtb60r9 multi_turn_base evidence",
+  "runs": [
+   {
+    "rep": 0,
+    "dir": "/tmp/weave-bfcl-live/results/r9/20261220T225810Z-bfcl-multi_turn_base-evidence-gpt-5.4-mini-2026-03-17-live-r9-mtb60",
+    "planned": 120,
+    "seed": 2026,
+    "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+    "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+    "manifest_hash": "dd3384a5132d2183"
+   }
+  ],
+  "duplicate_rows": 0,
+  "rows_total": 120,
+  "complete_pairs": 60,
+  "incomplete": [],
+  "arms": {
+   "weave": {
+    "trials": 60,
+    "passed": 25,
+    "tokens": {
+     "input": 1505546,
+     "cached": 1232384,
+     "output": 26006,
+     "reasoning": 0,
+     "total": 1531552
+    },
+    "usd": 0.414327,
+    "empty_turns": 6,
+    "error_types": {
+     "multi_turn:instance_state_mismatch": 23,
+     "pass": 25,
+     "multi_turn:empty_turn_model_response": 6,
+     "multi_turn:execution_response_mismatch": 6
+    },
+    "row_errors": 0,
+    "force_quit": 0,
+    "served_models": {
+     "gpt-5.4-mini-2026-03-17": 60
+    },
+    "agent_calls": 517,
+    "max_wall_s": 17.8,
+    "pass_rate": 0.4166666666666667
+   },
+   "native": {
+    "trials": 60,
+    "passed": 25,
+    "tokens": {
+     "input": 1787091,
+     "cached": 1498880,
+     "output": 22241,
+     "reasoning": 0,
+     "total": 1809332
+    },
+    "usd": 0.428659,
+    "empty_turns": 6,
+    "error_types": {
+     "multi_turn:empty_turn_model_response": 6,
+     "pass": 25,
+     "multi_turn:instance_state_mismatch": 28,
+     "multi_turn:execution_response_mismatch": 1
+    },
+    "row_errors": 0,
+    "force_quit": 0,
+    "served_models": {
+     "gpt-5.4-mini-2026-03-17": 60
+    },
+    "agent_calls": 583,
+    "max_wall_s": 22.0,
+    "pass_rate": 0.4166666666666667
+   }
+  },
+  "pass": {
+   "pairs": 60,
+   "weave": 25,
+   "native": 25,
+   "delta": 0.0,
+   "delta_pp": 0.0,
+   "trial_ci95_seed0": [
+    -0.13333333333333333,
+    0.13333333333333333
+   ],
+   "task_cluster_ci95_r16_seed2026": [
+    -0.13333333333333333,
+    0.13333333333333333
+   ],
+   "tasks": 60,
+   "weave_only": 9,
+   "native_only": 9,
+   "mcnemar_p_all_pairs": 1.0
+  },
+  "tokens_total_pct_diff": -15.352627378502122,
+  "tokens_input_plus_output": {
+   "weave": 1531552,
+   "native": 1809332,
+   "pct_diff": -15.352627378502122
+  },
+  "usd_total": 0.842986
+ },
+ "round16": {
+  "per_category": {
+   "long_context": {
+    "rep0": {
+     "label": "long_context rep0",
+     "runs": [
+      {
+       "rep": 0,
+       "dir": "/tmp/weave-bfcl-live/results/r16/20261220T230417Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-live-r16-lc-rep0",
+       "planned": 78,
+       "seed": 2026,
+       "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+       "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+       "manifest_hash": "7d46d0df070170a4"
+      }
+     ],
+     "duplicate_rows": 0,
+     "rows_total": 78,
+     "complete_pairs": 39,
+     "incomplete": [],
+     "arms": {
+      "weave": {
+       "trials": 39,
+       "passed": 15,
+       "tokens": {
+        "input": 1853074,
+        "cached": 1557120,
+        "output": 19720,
+        "reasoning": 0,
+        "total": 1872794
+       },
+       "usd": 0.42749,
+       "empty_turns": 3,
+       "error_types": {
+        "pass": 15,
+        "multi_turn:empty_turn_model_response": 3,
+        "multi_turn:execution_response_mismatch": 8,
+        "multi_turn:instance_state_mismatch": 13
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 39
+       },
+       "agent_calls": 337,
+       "max_wall_s": 68.5,
+       "pass_rate": 0.38461538461538464
+      },
+      "native": {
+       "trials": 39,
+       "passed": 9,
+       "tokens": {
+        "input": 2692822,
+        "cached": 2314624,
+        "output": 18843,
+        "reasoning": 0,
+        "total": 2711665
+       },
+       "usd": 0.542039,
+       "empty_turns": 3,
+       "error_types": {
+        "multi_turn:instance_state_mismatch": 16,
+        "multi_turn:empty_turn_model_response": 3,
+        "pass": 9,
+        "multi_turn:execution_response_mismatch": 11
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 39
+       },
+       "agent_calls": 366,
+       "max_wall_s": 71.1,
+       "pass_rate": 0.23076923076923078
+      }
+     },
+     "pass": {
+      "pairs": 39,
+      "weave": 15,
+      "native": 9,
+      "delta": 0.15384615384615385,
+      "delta_pp": 15.384615384615385,
+      "trial_ci95_seed0": [
+       0.0,
+       0.3076923076923077
+      ],
+      "task_cluster_ci95_r16_seed2026": [
+       0.0,
+       0.3076923076923077
+      ],
+      "tasks": 39,
+      "weave_only": 8,
+      "native_only": 2,
+      "mcnemar_p_all_pairs": 0.109375
+     },
+     "tokens_total_pct_diff": -30.93564286148916,
+     "tokens_input_plus_output": {
+      "weave": 1872794,
+      "native": 2711665,
+      "pct_diff": -30.93564286148916
+     },
+     "usd_total": 0.969529
+    },
+    "rep1": {
+     "label": "long_context rep1",
+     "runs": [
+      {
+       "rep": 1,
+       "dir": "/tmp/weave-bfcl-live/results/r16/20261220T232835Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-live-r16-lc-rep1",
+       "planned": 78,
+       "seed": 2027,
+       "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+       "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+       "manifest_hash": "7d46d0df070170a4"
+      }
+     ],
+     "duplicate_rows": 0,
+     "rows_total": 78,
+     "complete_pairs": 39,
+     "incomplete": [],
+     "arms": {
+      "weave": {
+       "trials": 39,
+       "passed": 16,
+       "tokens": {
+        "input": 2071772,
+        "cached": 1782912,
+        "output": 21266,
+        "reasoning": 0,
+        "total": 2093038
+       },
+       "usd": 0.44606,
+       "empty_turns": 3,
+       "error_types": {
+        "pass": 16,
+        "multi_turn:empty_turn_model_response": 3,
+        "multi_turn:instance_state_mismatch": 13,
+        "multi_turn:execution_response_mismatch": 7
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 39
+       },
+       "agent_calls": 352,
+       "max_wall_s": 65.5,
+       "pass_rate": 0.41025641025641024
+      },
+      "native": {
+       "trials": 39,
+       "passed": 8,
+       "tokens": {
+        "input": 2304508,
+        "cached": 2098816,
+        "output": 22396,
+        "reasoning": 0,
+        "total": 2326904
+       },
+       "usd": 0.412462,
+       "empty_turns": 3,
+       "error_types": {
+        "pass": 8,
+        "multi_turn:execution_response_mismatch": 12,
+        "multi_turn:instance_state_mismatch": 16,
+        "multi_turn:empty_turn_model_response": 3
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 39
+       },
+       "agent_calls": 353,
+       "max_wall_s": 53.1,
+       "pass_rate": 0.20512820512820512
+      }
+     },
+     "pass": {
+      "pairs": 39,
+      "weave": 16,
+      "native": 8,
+      "delta": 0.20512820512820512,
+      "delta_pp": 20.512820512820515,
+      "trial_ci95_seed0": [
+       0.07692307692307693,
+       0.358974358974359
+      ],
+      "task_cluster_ci95_r16_seed2026": [
+       0.07692307692307693,
+       0.358974358974359
+      ],
+      "tasks": 39,
+      "weave_only": 9,
+      "native_only": 1,
+      "mcnemar_p_all_pairs": 0.021484375
+     },
+     "tokens_total_pct_diff": -10.050522067090004,
+     "tokens_input_plus_output": {
+      "weave": 2093038,
+      "native": 2326904,
+      "pct_diff": -10.050522067090004
+     },
+     "usd_total": 0.858522
+    },
+    "combined": {
+     "label": "long_context combined",
+     "runs": [
+      {
+       "rep": 0,
+       "dir": "/tmp/weave-bfcl-live/results/r16/20261220T230417Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-live-r16-lc-rep0",
+       "planned": 78,
+       "seed": 2026,
+       "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+       "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+       "manifest_hash": "7d46d0df070170a4"
+      },
+      {
+       "rep": 1,
+       "dir": "/tmp/weave-bfcl-live/results/r16/20261220T232835Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-live-r16-lc-rep1",
+       "planned": 78,
+       "seed": 2027,
+       "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+       "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+       "manifest_hash": "7d46d0df070170a4"
+      }
+     ],
+     "duplicate_rows": 0,
+     "rows_total": 156,
+     "complete_pairs": 78,
+     "incomplete": [],
+     "arms": {
+      "weave": {
+       "trials": 78,
+       "passed": 31,
+       "tokens": {
+        "input": 3924846,
+        "cached": 3340032,
+        "output": 40986,
+        "reasoning": 0,
+        "total": 3965832
+       },
+       "usd": 0.87355,
+       "empty_turns": 6,
+       "error_types": {
+        "pass": 31,
+        "multi_turn:empty_turn_model_response": 6,
+        "multi_turn:execution_response_mismatch": 15,
+        "multi_turn:instance_state_mismatch": 26
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 78
+       },
+       "agent_calls": 689,
+       "max_wall_s": 68.5,
+       "pass_rate": 0.3974358974358974
+      },
+      "native": {
+       "trials": 78,
+       "passed": 17,
+       "tokens": {
+        "input": 4997330,
+        "cached": 4413440,
+        "output": 41239,
+        "reasoning": 0,
+        "total": 5038569
+       },
+       "usd": 0.954501,
+       "empty_turns": 6,
+       "error_types": {
+        "multi_turn:instance_state_mismatch": 32,
+        "multi_turn:empty_turn_model_response": 6,
+        "pass": 17,
+        "multi_turn:execution_response_mismatch": 23
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 78
+       },
+       "agent_calls": 719,
+       "max_wall_s": 71.1,
+       "pass_rate": 0.21794871794871795
+      }
+     },
+     "pass": {
+      "pairs": 78,
+      "weave": 31,
+      "native": 17,
+      "delta": 0.1794871794871795,
+      "delta_pp": 17.94871794871795,
+      "trial_ci95_seed0": [
+       0.07692307692307693,
+       0.28205128205128205
+      ],
+      "task_cluster_ci95_r16_seed2026": [
+       0.07692307692307693,
+       0.2948717948717949
+      ],
+      "tasks": 39,
+      "weave_only": 17,
+      "native_only": 3,
+      "mcnemar_p_all_pairs": 0.0025768280029296875
+     },
+     "tokens_total_pct_diff": -21.29050926959619,
+     "tokens_input_plus_output": {
+      "weave": 3965832,
+      "native": 5038569,
+      "pct_diff": -21.29050926959619
+     },
+     "usd_total": 1.828051
+    }
+   },
+   "miss_param": {
+    "rep0": {
+     "label": "miss_param rep0",
+     "runs": [
+      {
+       "rep": 0,
+       "dir": "/tmp/weave-bfcl-live/results/r16/20261220T231303Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-live-r16-mp-rep0",
+       "planned": 114,
+       "seed": 2026,
+       "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+       "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+       "manifest_hash": "f03bda7d42ad255e"
+      }
+     ],
+     "duplicate_rows": 0,
+     "rows_total": 114,
+     "complete_pairs": 57,
+     "incomplete": [],
+     "arms": {
+      "weave": {
+       "trials": 57,
+       "passed": 26,
+       "tokens": {
+        "input": 1605135,
+        "cached": 1356416,
+        "output": 27102,
+        "reasoning": 0,
+        "total": 1632237
+       },
+       "usd": 0.410229,
+       "empty_turns": 5,
+       "error_types": {
+        "multi_turn:instance_state_mismatch": 19,
+        "pass": 26,
+        "multi_turn:execution_response_mismatch": 7,
+        "multi_turn:empty_turn_model_response": 5
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 57
+       },
+       "agent_calls": 583,
+       "max_wall_s": 20.0,
+       "pass_rate": 0.45614035087719296
+      },
+      "native": {
+       "trials": 57,
+       "passed": 24,
+       "tokens": {
+        "input": 1813291,
+        "cached": 1582080,
+        "output": 22698,
+        "reasoning": 0,
+        "total": 1835989
+       },
+       "usd": 0.394205,
+       "empty_turns": 9,
+       "error_types": {
+        "multi_turn:empty_turn_model_response": 9,
+        "multi_turn:instance_state_mismatch": 20,
+        "pass": 24,
+        "multi_turn:execution_response_mismatch": 4
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 57
+       },
+       "agent_calls": 620,
+       "max_wall_s": 23.8,
+       "pass_rate": 0.42105263157894735
+      }
+     },
+     "pass": {
+      "pairs": 57,
+      "weave": 26,
+      "native": 24,
+      "delta": 0.03508771929824561,
+      "delta_pp": 3.508771929824561,
+      "trial_ci95_seed0": [
+       -0.07017543859649122,
+       0.14035087719298245
+      ],
+      "task_cluster_ci95_r16_seed2026": [
+       -0.07017543859649122,
+       0.14035087719298245
+      ],
+      "tasks": 57,
+      "weave_only": 6,
+      "native_only": 4,
+      "mcnemar_p_all_pairs": 0.75390625
+     },
+     "tokens_total_pct_diff": -11.09766997514691,
+     "tokens_input_plus_output": {
+      "weave": 1632237,
+      "native": 1835989,
+      "pct_diff": -11.09766997514691
+     },
+     "usd_total": 0.804434
+    },
+    "rep1": {
+     "label": "miss_param rep1",
+     "runs": [
+      {
+       "rep": 1,
+       "dir": "/tmp/weave-bfcl-live/results/r16/20261220T233702Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-live-r16-mp-rep1",
+       "planned": 114,
+       "seed": 2027,
+       "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+       "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+       "manifest_hash": "f03bda7d42ad255e"
+      }
+     ],
+     "duplicate_rows": 0,
+     "rows_total": 114,
+     "complete_pairs": 57,
+     "incomplete": [],
+     "arms": {
+      "weave": {
+       "trials": 57,
+       "passed": 21,
+       "tokens": {
+        "input": 1581847,
+        "cached": 1363328,
+        "output": 28554,
+        "reasoning": 0,
+        "total": 1610401
+       },
+       "usd": 0.394632,
+       "empty_turns": 9,
+       "error_types": {
+        "pass": 21,
+        "multi_turn:execution_response_mismatch": 7,
+        "multi_turn:empty_turn_model_response": 9,
+        "multi_turn:instance_state_mismatch": 20
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 57
+       },
+       "agent_calls": 579,
+       "max_wall_s": 22.6,
+       "pass_rate": 0.3684210526315789
+      },
+      "native": {
+       "trials": 57,
+       "passed": 24,
+       "tokens": {
+        "input": 1808076,
+        "cached": 1614208,
+        "output": 22959,
+        "reasoning": 0,
+        "total": 1831035
+       },
+       "usd": 0.369782,
+       "empty_turns": 7,
+       "error_types": {
+        "pass": 24,
+        "multi_turn:empty_turn_model_response": 7,
+        "multi_turn:execution_response_mismatch": 8,
+        "multi_turn:instance_state_mismatch": 18
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 57
+       },
+       "agent_calls": 617,
+       "max_wall_s": 23.1,
+       "pass_rate": 0.42105263157894735
+      }
+     },
+     "pass": {
+      "pairs": 57,
+      "weave": 21,
+      "native": 24,
+      "delta": -0.05263157894736842,
+      "delta_pp": -5.2631578947368425,
+      "trial_ci95_seed0": [
+       -0.15789473684210525,
+       0.05263157894736842
+      ],
+      "task_cluster_ci95_r16_seed2026": [
+       -0.17543859649122806,
+       0.05263157894736842
+      ],
+      "tasks": 57,
+      "weave_only": 4,
+      "native_only": 7,
+      "mcnemar_p_all_pairs": 0.548828125
+     },
+     "tokens_total_pct_diff": -12.0496877449093,
+     "tokens_input_plus_output": {
+      "weave": 1610401,
+      "native": 1831035,
+      "pct_diff": -12.0496877449093
+     },
+     "usd_total": 0.764414
+    },
+    "combined": {
+     "label": "miss_param combined",
+     "runs": [
+      {
+       "rep": 0,
+       "dir": "/tmp/weave-bfcl-live/results/r16/20261220T231303Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-live-r16-mp-rep0",
+       "planned": 114,
+       "seed": 2026,
+       "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+       "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+       "manifest_hash": "f03bda7d42ad255e"
+      },
+      {
+       "rep": 1,
+       "dir": "/tmp/weave-bfcl-live/results/r16/20261220T233702Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-live-r16-mp-rep1",
+       "planned": 114,
+       "seed": 2027,
+       "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+       "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+       "manifest_hash": "f03bda7d42ad255e"
+      }
+     ],
+     "duplicate_rows": 0,
+     "rows_total": 228,
+     "complete_pairs": 114,
+     "incomplete": [],
+     "arms": {
+      "weave": {
+       "trials": 114,
+       "passed": 47,
+       "tokens": {
+        "input": 3186982,
+        "cached": 2719744,
+        "output": 55656,
+        "reasoning": 0,
+        "total": 3242638
+       },
+       "usd": 0.804861,
+       "empty_turns": 14,
+       "error_types": {
+        "multi_turn:instance_state_mismatch": 39,
+        "pass": 47,
+        "multi_turn:execution_response_mismatch": 14,
+        "multi_turn:empty_turn_model_response": 14
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 114
+       },
+       "agent_calls": 1162,
+       "max_wall_s": 22.6,
+       "pass_rate": 0.41228070175438597
+      },
+      "native": {
+       "trials": 114,
+       "passed": 48,
+       "tokens": {
+        "input": 3621367,
+        "cached": 3196288,
+        "output": 45657,
+        "reasoning": 0,
+        "total": 3667024
+       },
+       "usd": 0.763987,
+       "empty_turns": 16,
+       "error_types": {
+        "multi_turn:empty_turn_model_response": 16,
+        "multi_turn:instance_state_mismatch": 38,
+        "pass": 48,
+        "multi_turn:execution_response_mismatch": 12
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 114
+       },
+       "agent_calls": 1237,
+       "max_wall_s": 23.8,
+       "pass_rate": 0.42105263157894735
+      }
+     },
+     "pass": {
+      "pairs": 114,
+      "weave": 47,
+      "native": 48,
+      "delta": -0.008771929824561403,
+      "delta_pp": -0.8771929824561403,
+      "trial_ci95_seed0": [
+       -0.08771929824561403,
+       0.07017543859649122
+      ],
+      "task_cluster_ci95_r16_seed2026": [
+       -0.09649122807017543,
+       0.07894736842105263
+      ],
+      "tasks": 57,
+      "weave_only": 10,
+      "native_only": 11,
+      "mcnemar_p_all_pairs": 1.0
+     },
+     "tokens_total_pct_diff": -11.573035791421054,
+     "tokens_input_plus_output": {
+      "weave": 3242638,
+      "native": 3667024,
+      "pct_diff": -11.573035791421054
+     },
+     "usd_total": 1.568848
+    }
+   },
+   "miss_func": {
+    "rep0": {
+     "label": "miss_func rep0",
+     "runs": [
+      {
+       "rep": 0,
+       "dir": "/tmp/weave-bfcl-live/results/r16/20261220T231947Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-live-r16-mf-rep0",
+       "planned": 134,
+       "seed": 2026,
+       "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+       "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+       "manifest_hash": "8aff726f5bb3e2b2"
+      }
+     ],
+     "duplicate_rows": 0,
+     "rows_total": 134,
+     "complete_pairs": 67,
+     "incomplete": [],
+     "arms": {
+      "weave": {
+       "trials": 67,
+       "passed": 19,
+       "tokens": {
+        "input": 1922986,
+        "cached": 1500160,
+        "output": 37383,
+        "reasoning": 0,
+        "total": 1960369
+       },
+       "usd": 0.597855,
+       "empty_turns": 19,
+       "error_types": {
+        "pass": 19,
+        "multi_turn:instance_state_mismatch": 22,
+        "multi_turn:empty_turn_model_response": 19,
+        "multi_turn:execution_response_mismatch": 7
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 67
+       },
+       "agent_calls": 693,
+       "max_wall_s": 22.7,
+       "pass_rate": 0.2835820895522388
+      },
+      "native": {
+       "trials": 67,
+       "passed": 14,
+       "tokens": {
+        "input": 2152488,
+        "cached": 1735296,
+        "output": 31305,
+        "reasoning": 0,
+        "total": 2183793
+       },
+       "usd": 0.583914,
+       "empty_turns": 26,
+       "error_types": {
+        "pass": 14,
+        "multi_turn:instance_state_mismatch": 20,
+        "multi_turn:empty_turn_model_response": 26,
+        "multi_turn:execution_response_mismatch": 7
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 67
+       },
+       "agent_calls": 724,
+       "max_wall_s": 36.3,
+       "pass_rate": 0.208955223880597
+      }
+     },
+     "pass": {
+      "pairs": 67,
+      "weave": 19,
+      "native": 14,
+      "delta": 0.07462686567164178,
+      "delta_pp": 7.462686567164179,
+      "trial_ci95_seed0": [
+       -0.04477611940298507,
+       0.19402985074626866
+      ],
+      "task_cluster_ci95_r16_seed2026": [
+       -0.05970149253731343,
+       0.19402985074626866
+      ],
+      "tasks": 67,
+      "weave_only": 12,
+      "native_only": 7,
+      "mcnemar_p_all_pairs": 0.359283447265625
+     },
+     "tokens_total_pct_diff": -10.231006327064883,
+     "tokens_input_plus_output": {
+      "weave": 1960369,
+      "native": 2183793,
+      "pct_diff": -10.231006327064883
+     },
+     "usd_total": 1.181769
+    },
+    "rep1": {
+     "label": "miss_func rep1",
+     "runs": [
+      {
+       "rep": 1,
+       "dir": "/tmp/weave-bfcl-live/results/r16/20261220T234330Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-live-r16-mf-rep1",
+       "planned": 134,
+       "seed": 2027,
+       "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+       "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+       "manifest_hash": "8aff726f5bb3e2b2"
+      }
+     ],
+     "duplicate_rows": 0,
+     "rows_total": 134,
+     "complete_pairs": 67,
+     "incomplete": [],
+     "arms": {
+      "weave": {
+       "trials": 67,
+       "passed": 16,
+       "tokens": {
+        "input": 1957230,
+        "cached": 1638656,
+        "output": 37834,
+        "reasoning": 0,
+        "total": 1995064
+       },
+       "usd": 0.532083,
+       "empty_turns": 25,
+       "error_types": {
+        "multi_turn:empty_turn_model_response": 25,
+        "multi_turn:instance_state_mismatch": 21,
+        "pass": 16,
+        "multi_turn:execution_response_mismatch": 5
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 67
+       },
+       "agent_calls": 703,
+       "max_wall_s": 27.2,
+       "pass_rate": 0.23880597014925373
+      },
+      "native": {
+       "trials": 67,
+       "passed": 10,
+       "tokens": {
+        "input": 2244314,
+        "cached": 1972992,
+        "output": 30404,
+        "reasoning": 0,
+        "total": 2274718
+       },
+       "usd": 0.488284,
+       "empty_turns": 28,
+       "error_types": {
+        "multi_turn:empty_turn_model_response": 28,
+        "pass": 10,
+        "multi_turn:execution_response_mismatch": 10,
+        "multi_turn:instance_state_mismatch": 19
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 67
+       },
+       "agent_calls": 751,
+       "max_wall_s": 38.5,
+       "pass_rate": 0.14925373134328357
+      }
+     },
+     "pass": {
+      "pairs": 67,
+      "weave": 16,
+      "native": 10,
+      "delta": 0.08955223880597014,
+      "delta_pp": 8.955223880597014,
+      "trial_ci95_seed0": [
+       -0.029850746268656716,
+       0.208955223880597
+      ],
+      "task_cluster_ci95_r16_seed2026": [
+       -0.029850746268656716,
+       0.208955223880597
+      ],
+      "tasks": 67,
+      "weave_only": 11,
+      "native_only": 5,
+      "mcnemar_p_all_pairs": 0.210113525390625
+     },
+     "tokens_total_pct_diff": -12.294007433009279,
+     "tokens_input_plus_output": {
+      "weave": 1995064,
+      "native": 2274718,
+      "pct_diff": -12.294007433009279
+     },
+     "usd_total": 1.020367
+    },
+    "combined": {
+     "label": "miss_func combined",
+     "runs": [
+      {
+       "rep": 0,
+       "dir": "/tmp/weave-bfcl-live/results/r16/20261220T231947Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-live-r16-mf-rep0",
+       "planned": 134,
+       "seed": 2026,
+       "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+       "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+       "manifest_hash": "8aff726f5bb3e2b2"
+      },
+      {
+       "rep": 1,
+       "dir": "/tmp/weave-bfcl-live/results/r16/20261220T234330Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-live-r16-mf-rep1",
+       "planned": 134,
+       "seed": 2027,
+       "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+       "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+       "manifest_hash": "8aff726f5bb3e2b2"
+      }
+     ],
+     "duplicate_rows": 0,
+     "rows_total": 268,
+     "complete_pairs": 134,
+     "incomplete": [],
+     "arms": {
+      "weave": {
+       "trials": 134,
+       "passed": 35,
+       "tokens": {
+        "input": 3880216,
+        "cached": 3138816,
+        "output": 75217,
+        "reasoning": 0,
+        "total": 3955433
+       },
+       "usd": 1.129938,
+       "empty_turns": 44,
+       "error_types": {
+        "pass": 35,
+        "multi_turn:instance_state_mismatch": 43,
+        "multi_turn:empty_turn_model_response": 44,
+        "multi_turn:execution_response_mismatch": 12
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 134
+       },
+       "agent_calls": 1396,
+       "max_wall_s": 27.2,
+       "pass_rate": 0.26119402985074625
+      },
+      "native": {
+       "trials": 134,
+       "passed": 24,
+       "tokens": {
+        "input": 4396802,
+        "cached": 3708288,
+        "output": 61709,
+        "reasoning": 0,
+        "total": 4458511
+       },
+       "usd": 1.072198,
+       "empty_turns": 54,
+       "error_types": {
+        "pass": 24,
+        "multi_turn:instance_state_mismatch": 39,
+        "multi_turn:empty_turn_model_response": 54,
+        "multi_turn:execution_response_mismatch": 17
+       },
+       "row_errors": 0,
+       "force_quit": 0,
+       "served_models": {
+        "gpt-5.4-mini-2026-03-17": 134
+       },
+       "agent_calls": 1475,
+       "max_wall_s": 38.5,
+       "pass_rate": 0.1791044776119403
+      }
+     },
+     "pass": {
+      "pairs": 134,
+      "weave": 35,
+      "native": 24,
+      "delta": 0.08208955223880597,
+      "delta_pp": 8.208955223880597,
+      "trial_ci95_seed0": [
+       0.0,
+       0.17164179104477612
+      ],
+      "task_cluster_ci95_r16_seed2026": [
+       -0.014925373134328358,
+       0.1791044776119403
+      ],
+      "tasks": 67,
+      "weave_only": 23,
+      "native_only": 12,
+      "mcnemar_p_all_pairs": 0.0895310789346695
+     },
+     "tokens_total_pct_diff": -11.283542868908476,
+     "tokens_input_plus_output": {
+      "weave": 3955433,
+      "native": 4458511,
+      "pct_diff": -11.283542868908476
+     },
+     "usd_total": 2.202136
+    }
+   }
+  },
+  "pooled": {
+   "label": "Round 16 pooled 326/arm",
+   "runs": [
+    {
+     "rep": 0,
+     "dir": "/tmp/weave-bfcl-live/results/r16/20261220T230417Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-live-r16-lc-rep0",
+     "planned": 78,
+     "seed": 2026,
+     "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+     "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+     "manifest_hash": "7d46d0df070170a4"
+    },
+    {
+     "rep": 1,
+     "dir": "/tmp/weave-bfcl-live/results/r16/20261220T232835Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-live-r16-lc-rep1",
+     "planned": 78,
+     "seed": 2027,
+     "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+     "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+     "manifest_hash": "7d46d0df070170a4"
+    },
+    {
+     "rep": 0,
+     "dir": "/tmp/weave-bfcl-live/results/r16/20261220T231303Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-live-r16-mp-rep0",
+     "planned": 114,
+     "seed": 2026,
+     "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+     "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+     "manifest_hash": "f03bda7d42ad255e"
+    },
+    {
+     "rep": 1,
+     "dir": "/tmp/weave-bfcl-live/results/r16/20261220T233702Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-live-r16-mp-rep1",
+     "planned": 114,
+     "seed": 2027,
+     "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+     "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+     "manifest_hash": "f03bda7d42ad255e"
+    },
+    {
+     "rep": 0,
+     "dir": "/tmp/weave-bfcl-live/results/r16/20261220T231947Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-live-r16-mf-rep0",
+     "planned": 134,
+     "seed": 2026,
+     "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+     "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+     "manifest_hash": "8aff726f5bb3e2b2"
+    },
+    {
+     "rep": 1,
+     "dir": "/tmp/weave-bfcl-live/results/r16/20261220T234330Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-live-r16-mf-rep1",
+     "planned": 134,
+     "seed": 2027,
+     "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+     "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+     "manifest_hash": "8aff726f5bb3e2b2"
+    }
+   ],
+   "duplicate_rows": 0,
+   "rows_total": 652,
+   "complete_pairs": 326,
+   "incomplete": [],
+   "arms": {
+    "weave": {
+     "trials": 326,
+     "passed": 113,
+     "tokens": {
+      "input": 10992044,
+      "cached": 9198592,
+      "output": 171859,
+      "reasoning": 0,
+      "total": 11163903
+     },
+     "usd": 2.808349,
+     "empty_turns": 64,
+     "error_types": {
+      "pass": 113,
+      "multi_turn:empty_turn_model_response": 64,
+      "multi_turn:execution_response_mismatch": 41,
+      "multi_turn:instance_state_mismatch": 108
+     },
+     "row_errors": 0,
+     "force_quit": 0,
+     "served_models": {
+      "gpt-5.4-mini-2026-03-17": 326
+     },
+     "agent_calls": 3247,
+     "max_wall_s": 68.5,
+     "pass_rate": 0.34662576687116564
+    },
+    "native": {
+     "trials": 326,
+     "passed": 89,
+     "tokens": {
+      "input": 13015499,
+      "cached": 11318016,
+      "output": 148605,
+      "reasoning": 0,
+      "total": 13164104
+     },
+     "usd": 2.790686,
+     "empty_turns": 76,
+     "error_types": {
+      "multi_turn:instance_state_mismatch": 109,
+      "multi_turn:empty_turn_model_response": 76,
+      "pass": 89,
+      "multi_turn:execution_response_mismatch": 52
+     },
+     "row_errors": 0,
+     "force_quit": 0,
+     "served_models": {
+      "gpt-5.4-mini-2026-03-17": 326
+     },
+     "agent_calls": 3431,
+     "max_wall_s": 71.1,
+     "pass_rate": 0.27300613496932513
+    }
+   },
+   "pass": {
+    "pairs": 326,
+    "weave": 113,
+    "native": 89,
+    "delta": 0.0736196319018405,
+    "delta_pp": 7.361963190184049,
+    "trial_ci95_seed0": [
+     0.024539877300613498,
+     0.12576687116564417
+    ],
+    "task_cluster_ci95_r16_seed2026": [
+     0.015337423312883436,
+     0.13190184049079753
+    ],
+    "tasks": 163,
+    "weave_only": 50,
+    "native_only": 26,
+    "mcnemar_p_all_pairs": 0.007905180027859778
+   },
+   "tokens_total_pct_diff": -15.194357322002318,
+   "tokens_input_plus_output": {
+    "weave": 11163903,
+    "native": 13164104,
+    "pct_diff": -15.194357322002318
+   },
+   "usd_total": 5.599035
+  },
+  "pooled_rep0": {
+   "label": "Round 16 pooled rep0",
+   "runs": [
+    {
+     "rep": 0,
+     "dir": "/tmp/weave-bfcl-live/results/r16/20261220T230417Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-live-r16-lc-rep0",
+     "planned": 78,
+     "seed": 2026,
+     "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+     "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+     "manifest_hash": "7d46d0df070170a4"
+    },
+    {
+     "rep": 0,
+     "dir": "/tmp/weave-bfcl-live/results/r16/20261220T231303Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-live-r16-mp-rep0",
+     "planned": 114,
+     "seed": 2026,
+     "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+     "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+     "manifest_hash": "f03bda7d42ad255e"
+    },
+    {
+     "rep": 0,
+     "dir": "/tmp/weave-bfcl-live/results/r16/20261220T231947Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-live-r16-mf-rep0",
+     "planned": 134,
+     "seed": 2026,
+     "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+     "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+     "manifest_hash": "8aff726f5bb3e2b2"
+    }
+   ],
+   "duplicate_rows": 0,
+   "rows_total": 326,
+   "complete_pairs": 163,
+   "incomplete": [],
+   "arms": {
+    "weave": {
+     "trials": 163,
+     "passed": 60,
+     "tokens": {
+      "input": 5381195,
+      "cached": 4413696,
+      "output": 84205,
+      "reasoning": 0,
+      "total": 5465400
+     },
+     "usd": 1.435574,
+     "empty_turns": 27,
+     "error_types": {
+      "pass": 60,
+      "multi_turn:empty_turn_model_response": 27,
+      "multi_turn:execution_response_mismatch": 22,
+      "multi_turn:instance_state_mismatch": 54
+     },
+     "row_errors": 0,
+     "force_quit": 0,
+     "served_models": {
+      "gpt-5.4-mini-2026-03-17": 163
+     },
+     "agent_calls": 1613,
+     "max_wall_s": 68.5,
+     "pass_rate": 0.36809815950920244
+    },
+    "native": {
+     "trials": 163,
+     "passed": 47,
+     "tokens": {
+      "input": 6658601,
+      "cached": 5632000,
+      "output": 72846,
+      "reasoning": 0,
+      "total": 6731447
+     },
+     "usd": 1.520158,
+     "empty_turns": 38,
+     "error_types": {
+      "multi_turn:instance_state_mismatch": 56,
+      "multi_turn:empty_turn_model_response": 38,
+      "pass": 47,
+      "multi_turn:execution_response_mismatch": 22
+     },
+     "row_errors": 0,
+     "force_quit": 0,
+     "served_models": {
+      "gpt-5.4-mini-2026-03-17": 163
+     },
+     "agent_calls": 1710,
+     "max_wall_s": 71.1,
+     "pass_rate": 0.2883435582822086
+    }
+   },
+   "pass": {
+    "pairs": 163,
+    "weave": 60,
+    "native": 47,
+    "delta": 0.07975460122699386,
+    "delta_pp": 7.975460122699387,
+    "trial_ci95_seed0": [
+     0.006134969325153374,
+     0.15337423312883436
+    ],
+    "task_cluster_ci95_r16_seed2026": [
+     0.006134969325153374,
+     0.15337423312883436
+    ],
+    "tasks": 163,
+    "weave_only": 26,
+    "native_only": 13,
+    "mcnemar_p_all_pairs": 0.05325191409792751
+   },
+   "tokens_total_pct_diff": -18.807947236307438,
+   "tokens_input_plus_output": {
+    "weave": 5465400,
+    "native": 6731447,
+    "pct_diff": -18.807947236307438
+   },
+   "usd_total": 2.955732
+  },
+  "pooled_rep1": {
+   "label": "Round 16 pooled rep1",
+   "runs": [
+    {
+     "rep": 1,
+     "dir": "/tmp/weave-bfcl-live/results/r16/20261220T232835Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-live-r16-lc-rep1",
+     "planned": 78,
+     "seed": 2027,
+     "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+     "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+     "manifest_hash": "7d46d0df070170a4"
+    },
+    {
+     "rep": 1,
+     "dir": "/tmp/weave-bfcl-live/results/r16/20261220T233702Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-live-r16-mp-rep1",
+     "planned": 114,
+     "seed": 2027,
+     "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+     "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+     "manifest_hash": "f03bda7d42ad255e"
+    },
+    {
+     "rep": 1,
+     "dir": "/tmp/weave-bfcl-live/results/r16/20261220T234330Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-live-r16-mf-rep1",
+     "planned": 134,
+     "seed": 2027,
+     "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2",
+     "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622",
+     "manifest_hash": "8aff726f5bb3e2b2"
+    }
+   ],
+   "duplicate_rows": 0,
+   "rows_total": 326,
+   "complete_pairs": 163,
+   "incomplete": [],
+   "arms": {
+    "weave": {
+     "trials": 163,
+     "passed": 53,
+     "tokens": {
+      "input": 5610849,
+      "cached": 4784896,
+      "output": 87654,
+      "reasoning": 0,
+      "total": 5698503
+     },
+     "usd": 1.372775,
+     "empty_turns": 37,
+     "error_types": {
+      "pass": 53,
+      "multi_turn:empty_turn_model_response": 37,
+      "multi_turn:instance_state_mismatch": 54,
+      "multi_turn:execution_response_mismatch": 19
+     },
+     "row_errors": 0,
+     "force_quit": 0,
+     "served_models": {
+      "gpt-5.4-mini-2026-03-17": 163
+     },
+     "agent_calls": 1634,
+     "max_wall_s": 65.5,
+     "pass_rate": 0.32515337423312884
+    },
+    "native": {
+     "trials": 163,
+     "passed": 42,
+     "tokens": {
+      "input": 6356898,
+      "cached": 5686016,
+      "output": 75759,
+      "reasoning": 0,
+      "total": 6432657
+     },
+     "usd": 1.270528,
+     "empty_turns": 38,
+     "error_types": {
+      "pass": 42,
+      "multi_turn:execution_response_mismatch": 30,
+      "multi_turn:instance_state_mismatch": 53,
+      "multi_turn:empty_turn_model_response": 38
+     },
+     "row_errors": 0,
+     "force_quit": 0,
+     "served_models": {
+      "gpt-5.4-mini-2026-03-17": 163
+     },
+     "agent_calls": 1721,
+     "max_wall_s": 53.1,
+     "pass_rate": 0.25766871165644173
+    }
+   },
+   "pass": {
+    "pairs": 163,
+    "weave": 53,
+    "native": 42,
+    "delta": 0.06748466257668712,
+    "delta_pp": 6.748466257668712,
+    "trial_ci95_seed0": [
+     -0.006134969325153374,
+     0.1411042944785276
+    ],
+    "task_cluster_ci95_r16_seed2026": [
+     -0.006134969325153374,
+     0.1411042944785276
+    ],
+    "tasks": 163,
+    "weave_only": 24,
+    "native_only": 13,
+    "mcnemar_p_all_pairs": 0.09887174959294498
+   },
+   "tokens_total_pct_diff": -11.412920042215838,
+   "tokens_input_plus_output": {
+    "weave": 5698503,
+    "native": 6432657,
+    "pct_diff": -11.412920042215838
+   },
+   "usd_total": 2.643303
+  },
+  "official_report_r16_stdout": "primary_all_fresh: 163 tasks, 326 pairs; weave 0.347 native 0.273 diff +0.074 CI +0.015..+0.132; rep0 {'pairs': 163, 'weave_pass': 60, 'native_pass': 47, 'weave_only': 26, 'native_only': 13, 'mcnemar_p': 0.05325191409792751}\nmulti_turn_long_context: 39 tasks, 78 pairs; weave 0.397 native 0.218 diff +0.179 CI +0.077..+0.295; rep0 {'pairs': 39, 'weave_pass': 15, 'native_pass': 9, 'weave_only': 8, 'native_only': 2, 'mcnemar_p': 0.109375}\nmulti_turn_miss_func: 67 tasks, 134 pairs; weave 0.261 native 0.179 diff +0.082 CI -0.007..+0.179; rep0 {'pairs': 67, 'weave_pass': 19, 'native_pass': 14, 'weave_only': 12, 'native_only': 7, 'mcnemar_p': 0.359283447265625}\nmulti_turn_miss_param: 57 tasks, 114 pairs; weave 0.412 native 0.421 diff -0.009 CI -0.096..+0.079; rep0 {'pairs': 57, 'weave_pass': 26, 'native_pass': 24, 'weave_only': 6, 'native_only': 4, 'mcnemar_p': 0.75390625}\n"
+ },
+ "spend_all_runs_usd": 6.513543,
+ "provenance": {
+  "source_commit": "4cc0137035c857fdf671cc5092b43bf02429d622 (tag v1.4.1, clean tree)",
+  "weave_lang": "1.4.1 (loaded by the runner via PYTHONPATH=/tmp/weave-bfcl-run/pylibs:.; the bfcl-venv itself has 1.3.0 installed but it is shadowed)",
+  "weave_config_recorded": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v2 (in every run.json and every weave row)",
+  "november_round16_weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover",
+  "november_round9_weave_config": "compact,learned,trace,typecheck (OpenAI API)",
+  "model": "gpt-5.4-mini-2026-03-17, effort none, Azure AI Foundry atharvraotole-4504-resource.services.ai.azure.com, deployment gpt-5.4-mini, prompt_cache_key on",
+  "seeds": "rep0/dev6/r9 seed 2026; rep1 seed 2027",
+  "ci_methods": {
+   "trial_level": "paired bootstrap over trial pairs, 10,000 resamples, seed 0, percentile (2.5%/97.5% indices as in report_r16.boot)",
+   "task_cluster": "pre-registered Round 16 method (bench/bfcl/report_r16.py): per-task mean over repeats, bootstrap over tasks, 10,000 resamples, seed 2026"
+  }
+ },
+ "completion": {
+  "step6_pid": 1022516,
+  "step6_finished": "2026-12-20 ~18:52 ET, results line: spent $1.0204; 0 trials not run for budget",
+  "all_runs_complete": true
+ },
+ "anomalies": {
+  "row_errors": 0,
+  "force_quit": 0,
+  "skipped_for_budget": 0,
+  "http_429_retries_in_logs": {
+   "r16 lc rep0": 4,
+   "r16 lc rep1": 5,
+   "all other logs": 0
+  },
+  "max_wall_s_any_trial": 71.1,
+  "note": "\"Failed to decode the model response. Proceed to next turn.\" lines are BFCL handler messages for text-only model replies (empty turns), not runner errors."
+ },
+ "november_recorded": {
+  "round9": {
+   "weave": "18/60",
+   "native": "27/60",
+   "config": "compact,learned,trace,typecheck",
+   "provider": "OpenAI API",
+   "empty_turns": {
+    "weave": 7,
+    "native": 6
+   },
+   "tokens_total": {
+    "weave": 1339354,
+    "native": 1792450
+   },
+   "usd": {
+    "weave": 0.3647,
+    "native": 0.4075
+   }
+  },
+  "round16": {
+   "pooled": {
+    "weave": "104/326",
+    "native": "92/326",
+    "diff": 0.037,
+    "ci95_task": [
+     -0.025,
+     0.098
+    ],
+    "rep0": "49/163 vs 45/163",
+    "rep1": "55/163 vs 47/163"
+   },
+   "long_context": {
+    "weave": "26/78",
+    "native": "21/78",
+    "diff": 0.064,
+    "ci95_task": [
+     -0.038,
+     0.167
+    ]
+   },
+   "miss_func": {
+    "weave": "41/134",
+    "native": "28/134",
+    "diff": 0.097,
+    "ci95_task": [
+     0.022,
+     0.179
+    ]
+   },
+   "miss_param": {
+    "weave": "37/114",
+    "native": "43/114",
+    "diff": -0.053,
+    "ci95_task": [
+     -0.184,
+     0.07
+    ]
+   },
+   "empty_turns": {
+    "weave": 98,
+    "native": 84,
+    "miss_param": {
+     "weave": 29,
+     "native": 15
+    }
+   },
+   "tokens_total": {
+    "weave": 10267451,
+    "native": 13081780,
+    "pct_diff": -21.5
+   },
+   "config": "compact,learned,trace,typecheck,gatechoice,errkey,recover"
+  }
+ }
+}

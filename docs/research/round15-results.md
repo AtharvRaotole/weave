@@ -1,5 +1,9 @@
 # Round 15 results
 
+> **Later rerun on weave-lang 1.4.1 (`recover_v2`, Azure):** the round 9 GPT-5.4 mini set scored Weave 25/60 vs
+> native 25/60 (a tie), and the round 16 confirmation set scored 113/326 vs 89/326 (+7.4 pp). See
+> [`round16-v141-results.md`](round16-v141-results.md). The November results below are unchanged.
+
 Plan: [`round15-preregistration.md`](round15-preregistration.md), committed and pushed before the first evidence
 trial (branch `research/round15-prereg`, final registration commit `e6baea7`). Analysis code: `bench/bfcl/report_r15.py`
 (pre-registered) and `bench/bfcl/r15_extras.py` (descriptive extras, written after the results, not endpoints).
