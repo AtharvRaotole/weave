@@ -94,7 +94,9 @@ Declarative first-match rules over the static plan:
 - `tools={"charge", "refund"}` — plan mentions at least one of these tools
 - `effects={"irreversible"}` — plan mentions at least one of these effect classes
 - `max_writes=N` / `max_calls=N` — match when the plan's write/call **upper bound**
-  exceeds `N`
+  exceeds `N`. If that bound is unknown (`max_count` or `max_calls` is `None`
+  because a loop length is known only at run time), the rule matches. The
+  budget fails closed instead of treating the unknown count as 0.
 - `arg_predicate=fn` — `fn(call_dict) -> bool`; rule matches if any call is true
 - `default="allow" | "deny"` when no rule matches
 
