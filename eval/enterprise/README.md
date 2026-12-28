@@ -43,10 +43,18 @@ Use the same command with a different `--label` and `--out-dir` after a code
 change. Do not mix labels. `released-1.4.1` is the published 1.4.1 behavior
 from this repository's 1.4.1 sources. A later label is unreleased.
 
+To record the unreleased Python budget fix, check out that branch, reinstall
+the package, then run:
+
+```bash
+WEAVE_BIN="$PWD/target/release/weave" python eval/enterprise/run.py --label fixed-unreleased --out-dir eval/enterprise/results/fixed-unreleased
+```
+
 Outputs:
 
 - `eval/enterprise/results/<label>/results-<label>.json`
 - `eval/enterprise/results/<label>/results-<label>.md`
+- `eval/enterprise/results/COMPARISON.md` for the two labeled runs in this tree
 
 The Rust CLI is required for the `weave gate` cases. If `WEAVE_BIN` is unset,
 the harness looks for `target/release/weave`.
