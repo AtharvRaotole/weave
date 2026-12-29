@@ -247,7 +247,9 @@ def test_weave_tool_worker_pool(tmp_path):
     out = tool.run(f"sleeper({path!r})\n")
     assert out.startswith("error:") and "timed out" in out, out
     assert time.monotonic() - start < BOUND
-    assert wait_dead(int(Path(path).read_text()))
+    pid_text = Path(path).read_text().strip()
+    assert pid_text.isdigit(), f"worker pid was not recorded: {pid_text!r}"
+    assert wait_dead(int(pid_text))
     assert tool.run('print(echo("ok"))\n') == "ok\n"
 
 

@@ -7,7 +7,11 @@ import time
 
 
 def record_pid(path):
-    Path(path).write_text(str(os.getpid()))
+    # Write beside the target and replace, so a kill cannot leave an empty pid file.
+    target = Path(path)
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(str(os.getpid()))
+    tmp.replace(target)
 
 
 def sleeper(path):
