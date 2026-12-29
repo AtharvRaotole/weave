@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-29
+
 - Safe defaults for `WeaveTool`: write ledger on, deny-overrides policy
   combining, runtime-derived write targets denied unless approval, a write
   gate, or `allow_runtime_write_targets=True` is set. Pass
