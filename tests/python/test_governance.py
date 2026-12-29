@@ -133,6 +133,59 @@ def test_rule_policy_max_writes_calls_and_arg_predicate():
     assert pred.evaluate(_plan_for('send_email("user@example.com", "x")\n')).effect == "allow"
 
 
+def test_rule_policy_unbounded_budgets_fail_closed():
+    """A runtime-length write loop must not count as 0 writes or 0 extra calls."""
+
+    @weave.declare(effect="read")
+    def list_ids() -> list:
+        CALLS.append(("list_ids",))
+        return ["T-1", "T-2"]
+
+    tool = weave.WeaveTool([get_ticket, close_ticket, send_email, refund, list_ids])
+    unbounded = tool.plan(
+        "ids = list_ids()\n"
+        "for ticket_id in ids:\n"
+        "    close_ticket(ticket_id)\n"
+    )
+    assert unbounded["max_calls"] is None
+    write_calls = [c for c in unbounded["calls"] if c["tool"] == "close_ticket"]
+    assert write_calls and write_calls[0]["max_count"] is None
+
+    deny_writes = RulePolicy(
+        [PolicyRule(effect="deny", max_writes=0, reason="too many writes")],
+        default="allow",
+    )
+    assert deny_writes.evaluate(unbounded).effect == "deny"
+
+    deny_calls = RulePolicy(
+        [PolicyRule(effect="deny", max_calls=1, reason="too many calls")],
+        default="allow",
+    )
+    assert deny_calls.evaluate(unbounded).effect == "deny"
+
+    # A bounded plan still uses the numeric upper bound.
+    bounded = _plan_for('close_ticket("T-1")\n')
+    assert deny_writes.evaluate(bounded).effect == "deny"
+    allow_one = RulePolicy(
+        [PolicyRule(effect="deny", max_writes=1, reason="too many writes")],
+        default="allow",
+    )
+    assert allow_one.evaluate(bounded).effect == "allow"
+
+    CALLS.clear()
+    governed = weave.WeaveTool(
+        [close_ticket, list_ids],
+        policy=deny_writes,
+    )
+    out = governed.run(
+        "ids = list_ids()\n"
+        "for ticket_id in ids:\n"
+        "    close_ticket(ticket_id)\n"
+    )
+    assert out.startswith("[policy denied]")
+    assert CALLS == []
+
+
 def test_rule_policy_default_deny_and_mapping_rules():
     plan = _plan_for('print(get_ticket("T-1")["owner"])\n')
     assert RulePolicy([], default="deny").evaluate(plan).effect == "deny"

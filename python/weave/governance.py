@@ -227,6 +227,7 @@ class PolicyRule:
     A rule matches when every configured constraint holds. Empty / ``None``
     constraints are ignored. ``max_writes`` / ``max_calls`` match when the plan
     would exceed that count (``plan['max_calls']`` or sum of write ``max_count``).
+    An unbounded count (``None``) is treated as exceeding every finite limit.
     """
 
     effect: PolicyEffect
@@ -271,24 +272,48 @@ def _coerce_rule(rule: PolicyRule | Mapping[str, Any]) -> PolicyRule:
     return PolicyRule(**data)
 
 
-def _write_budget(plan: Mapping[str, Any]) -> int:
+def _finite_count(value: Any) -> int | None:
+    """Return a non-negative int bound, or None when the count is unknown."""
+    if type(value) is bool or type(value) is not int:
+        return None
+    if value < 0:
+        return None
+    return value
+
+
+def _write_budget(plan: Mapping[str, Any]) -> int | None:
+    """Upper bound on writes, or None when any write site is unbounded."""
     total = 0
     for call in plan.get("calls") or ():
         if not isinstance(call, Mapping):
             continue
         if call.get("effect") in _WRITE_EFFECTS:
-            total += int(call.get("max_count") or 0)
+            count = _finite_count(call.get("max_count"))
+            if count is None:
+                return None
+            total += count
     return total
 
 
-def _call_budget(plan: Mapping[str, Any]) -> int:
-    if "max_calls" in plan and plan["max_calls"] is not None:
-        return int(plan["max_calls"])
+def _call_budget(plan: Mapping[str, Any]) -> int | None:
+    """Upper bound on calls, or None when the plan call count is unbounded."""
+    if "max_calls" in plan:
+        if plan["max_calls"] is None:
+            return None
+        return _finite_count(plan["max_calls"])
     total = 0
     for call in plan.get("calls") or ():
         if isinstance(call, Mapping):
-            total += int(call.get("max_count") or 0)
+            count = _finite_count(call.get("max_count"))
+            if count is None:
+                return None
+            total += count
     return total
+
+
+def _exceeds_budget(budget: int | None, limit: int) -> bool:
+    """True when the plan may exceed ``limit``. Unknown bounds fail closed."""
+    return budget is None or budget > limit
 
 
 class RulePolicy:
@@ -336,9 +361,13 @@ class RulePolicy:
             present = {c.get("effect") for c in calls}
             if present.isdisjoint(rule.effects):
                 return False
-        if rule.max_writes is not None and _write_budget(plan) <= rule.max_writes:
+        if rule.max_writes is not None and not _exceeds_budget(
+            _write_budget(plan), rule.max_writes
+        ):
             return False
-        if rule.max_calls is not None and _call_budget(plan) <= rule.max_calls:
+        if rule.max_calls is not None and not _exceeds_budget(
+            _call_budget(plan), rule.max_calls
+        ):
             return False
         if rule.arg_predicate is not None:
             try:
