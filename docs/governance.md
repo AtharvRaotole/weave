@@ -17,7 +17,7 @@ Related: [production](production.md), [privacy](privacy.md),
 | Human / host approval | `approve=` (existing) | Writing plans, or whenever policy returns `require_approval` | `[not approved]`; approval exceptions redact like tools |
 | Approval receipt | automatic when a writing plan is allowed; HMAC when `receipt_secret=` is set | Issued after policy/approve; re-hashed and verified immediately before execution | Fail closed on plan-hash / HMAC mismatch |
 | Write ledger | on by default; `write_ledger=` to replace it | Around each `reversible` / `irreversible` call | `committed` returns the stored result only when tool/args match; `pending` / `indeterminate` / `failed` / identity mismatch refuse to double-fire |
-| Runtime write targets | on by default | Before any call, unless `approve=`, `write_gate=`, or `allow_runtime_write_targets=True` | `[policy denied]` |
+| Runtime write targets | on by default | Before any call, unless `approve=`, `write_gate=`, or `allow_runtime_write_targets=True`. A computed payload on a literal target is allowed. If `writes=` is omitted, any non-literal argument is treated as a possible target. | `[policy denied]` |
 | Effect capability | on by default | Around each in-process tool call | A read-labeled tool that calls `weave.note_write` is halted |
 
 Nothing here changes scripts that only read, unless a policy explicitly

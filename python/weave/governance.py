@@ -439,6 +439,10 @@ def plan_has_runtime_write_targets(plan: Mapping[str, Any]) -> bool:
             continue
         if call.get("runtime_target"):
             return True
+        # New plans already decided whether the write target is runtime-derived.
+        # A computed payload on a literal target is not a runtime target.
+        if "runtime_target" in call:
+            continue
         for arg in call.get("args") or ():
             source = (arg or {}).get("source") or {}
             if source.get("kind") and source.get("kind") != "literal":

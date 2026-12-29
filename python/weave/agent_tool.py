@@ -859,7 +859,8 @@ class WeaveTool:
                 result = session.finish()
             else:
                 result = self.engine.run(source)
-            self.last_trace = result.trace_json()
+            trace = getattr(result, "trace_json", None)
+            self.last_trace = trace() if callable(trace) else trace
             out = result.stdout
             if self.persist_variables:
                 updates = self._snapshots(result.bindings)

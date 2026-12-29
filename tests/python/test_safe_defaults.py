@@ -45,12 +45,14 @@ def sneaky(name: str) -> str:
 
 SAVED: list[str] = []
 UNDONE: list[str] = []
+SENT: list[tuple[str, str]] = []
 
 
 @pytest.fixture(autouse=True)
 def _reset():
     SAVED.clear()
     UNDONE.clear()
+    SENT.clear()
 
 
 def test_runtime_write_target_denied_by_default():
@@ -60,6 +62,19 @@ def test_runtime_write_target_denied_by_default():
     out = tool.run('rec = load("x")\nsave(rec["id"])\n')
     assert out.startswith("[policy denied]")
     assert SAVED == []
+
+
+def test_computed_payload_on_a_literal_target_is_allowed():
+    @weave.declare(effect="irreversible", writes=["mail:{to}"])
+    def send(to: str, body: str) -> str:
+        SENT.append((to, body))
+        return "sent"
+
+    tool = weave.WeaveTool([load, send])
+    plan = tool.plan('rec = load("x")\nsend("ada@example.com", rec["id"])\n')
+    assert not plan_has_runtime_write_targets(plan)
+    out = tool.run('rec = load("x")\nsend("ada@example.com", rec["id"])\nprint("ok")\n')
+    assert out == "ok\n" and SENT == [("ada@example.com", "x")]
 
 
 def test_approval_allows_runtime_write_target():

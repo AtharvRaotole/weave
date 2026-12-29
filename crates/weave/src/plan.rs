@@ -17,7 +17,7 @@ use serde::Serialize;
 use crate::analysis::is_builtin;
 use crate::ast::{Expr, ExprKind, FSeg, Stmt, StmtKind, Target, UnaryOp};
 use crate::effect::Effect;
-use crate::tools::{Footprint, ToolRegistry};
+use crate::tools::{Footprint, ToolRegistry, ToolSpec};
 use crate::value::{py_repr, Value};
 
 /// Values listed per argument, and resolved footprint names per call site,
@@ -685,8 +685,7 @@ impl<'a> Planner<'a> {
                 })
                 .collect();
             let writes = (spec.effect >= Effect::Reversible).then(|| footprint(&spec.writes, site));
-            let runtime_target = spec.effect >= Effect::Reversible
-                && args.iter().any(|arg| !matches!(arg.source, ArgSource::Literal { .. }));
+            let runtime_target = write_target_is_runtime(spec, site, &args);
             calls.push(PlannedCall {
                 id,
                 line: site.line,
@@ -748,6 +747,56 @@ fn cycle_members(sites: &[Site]) -> Vec<bool> {
         }
     }
     out
+}
+
+fn arg_is_literal(arg: &PlannedArg) -> bool {
+    matches!(arg.source, ArgSource::Literal { .. })
+}
+
+fn template_holes(template: &str) -> Vec<String> {
+    let mut holes = Vec::new();
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        rest = &rest[start + 1..];
+        let Some(end) = rest.find('}') else {
+            break;
+        };
+        for hole in rest[..end].split('|') {
+            let hole = hole.trim();
+            if !hole.is_empty() {
+                holes.push(hole.to_string());
+            }
+        }
+        rest = &rest[end + 1..];
+    }
+    holes
+}
+
+/// A write target is runtime-derived when the arguments that name the written
+/// resource are not known before the run. A computed payload on a literal
+/// target is not a runtime target. When the host did not declare `writes=`,
+/// any non-literal argument is treated as a possible target.
+fn write_target_is_runtime(spec: &ToolSpec, site: &Site, args: &[PlannedArg]) -> bool {
+    if spec.effect < Effect::Reversible {
+        return false;
+    }
+    let Footprint::Only(templates) = &spec.writes else {
+        return args.iter().any(|arg| !arg_is_literal(arg));
+    };
+    let holes: BTreeSet<String> = templates.iter().flat_map(|template| template_holes(template)).collect();
+    if holes.is_empty() {
+        return false;
+    }
+    site.args.iter().zip(args.iter()).any(|(site_arg, arg)| {
+        if arg_is_literal(arg) {
+            return false;
+        }
+        let named = site_arg.name.as_ref().is_some_and(|name| holes.contains(name));
+        let positional = site_arg
+            .position
+            .is_some_and(|position| holes.contains(&position.to_string()));
+        named || positional
+    })
 }
 
 fn footprint(fp: &Footprint, site: &Site) -> PlannedFootprint {
