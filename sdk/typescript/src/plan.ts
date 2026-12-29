@@ -38,6 +38,8 @@ export interface PlannedCall {
   reads: PlannedFootprint;
   writes: PlannedFootprint | null;
   stage: number | null;
+  runtime_target?: boolean;
+  compensate?: string | null;
 }
 
 /** The versioned plan object returned by `weave_plan` (`structuredContent`). */
@@ -48,6 +50,8 @@ export interface PlanV1 {
   stages: number | null;
   max_effect: Effect;
   may_write: boolean;
+  runtime_write_targets?: boolean;
+  uncompensated_writes?: string[];
 }
 
 const EFFECTS: ReadonlySet<string> = new Set(["pure", "read", "reversible", "irreversible"]);
@@ -69,7 +73,7 @@ export class PlanParseError extends Error {
 export function parsePlanV1(value: unknown): PlanV1 {
   assertObject(value, "$");
   requireKeys(value, ["calls", "min_calls", "max_calls", "stages", "max_effect", "may_write"], "$");
-  forbidExtra(value, ["calls", "min_calls", "max_calls", "stages", "max_effect", "may_write"], "$");
+  forbidExtra(value, ["calls", "min_calls", "max_calls", "stages", "max_effect", "may_write", "runtime_write_targets", "uncompensated_writes"], "$");
 
   const callsRaw = value["calls"];
   if (!Array.isArray(callsRaw)) throw new PlanParseError("$.calls", "expected array");
@@ -82,6 +86,8 @@ export function parsePlanV1(value: unknown): PlanV1 {
     stages: assertNullOrNonNegInt(value["stages"], "$.stages"),
     max_effect: assertEffect(value["max_effect"], "$.max_effect"),
     may_write: assertBoolean(value["may_write"], "$.may_write"),
+    runtime_write_targets: typeof value["runtime_write_targets"] === "boolean" ? value["runtime_write_targets"] : undefined,
+    uncompensated_writes: Array.isArray(value["uncompensated_writes"]) ? value["uncompensated_writes"] as string[] : undefined,
   };
 }
 
@@ -138,7 +144,7 @@ function parsePlannedCall(value: unknown, path: string): PlannedCall {
     "stage",
   ] as const;
   requireKeys(value, required, path);
-  forbidExtra(value, required, path);
+  forbidExtra(value, [...required, "runtime_target", "compensate"], path);
 
   const argsRaw = value["args"];
   if (!Array.isArray(argsRaw)) throw new PlanParseError(`${path}.args`, "expected array");
@@ -157,6 +163,8 @@ function parsePlannedCall(value: unknown, path: string): PlannedCall {
     reads: parseFootprint(value["reads"], `${path}.reads`),
     writes: value["writes"] === null ? null : parseFootprint(value["writes"], `${path}.writes`),
     stage: assertNullOrNonNegInt(value["stage"], `${path}.stage`),
+    runtime_target: typeof value["runtime_target"] === "boolean" ? value["runtime_target"] : undefined,
+    compensate: typeof value["compensate"] === "string" || value["compensate"] === null ? value["compensate"] as string | null : undefined,
   };
 }
 

@@ -317,7 +317,12 @@ def _exceeds_budget(budget: int | None, limit: int) -> bool:
 
 
 class RulePolicy:
-    """Zero-dependency declarative policy. First matching rule wins."""
+    """Zero-dependency declarative policy.
+
+    Default combining is deny-overrides: any matching deny wins, then
+    require_approval, then allow. Pass ``combining="first_match"`` for the
+    old first-applicable order.
+    """
 
     def __init__(
         self,
@@ -325,31 +330,64 @@ class RulePolicy:
         *,
         default: Literal["allow", "deny"] = "deny",
         policy_id: str | None = None,
+        combining: Literal["deny_overrides", "first_match"] = "deny_overrides",
     ):
         if default not in ("allow", "deny"):
             raise ValueError("default must be 'allow' or 'deny'")
+        if combining not in ("deny_overrides", "first_match"):
+            raise ValueError("combining must be 'deny_overrides' or 'first_match'")
         self.rules = [_coerce_rule(r) for r in rules]
         self.default = default
         self.policy_id = policy_id
+        self.combining = combining
 
     def evaluate(self, plan: dict, context: dict | None = None) -> PolicyDecision:
         del context  # reserved for host metadata; rules are plan-static
         if not isinstance(plan, Mapping):
             raise TypeError("plan must be a mapping")
-        for rule in self.rules:
-            if self._matches(rule, plan):
+        matched = [rule for rule in self.rules if self._matches(rule, plan)]
+        if self.combining == "first_match":
+            if matched:
+                rule = matched[0]
                 return PolicyDecision(
                     effect=rule.effect,
                     reason=rule.reason or f"matched rule effect={rule.effect}",
                     policy_id=rule.policy_id or self.policy_id,
-                    metadata={"matched": True},
+                    metadata={"matched": True, "combining": "first_match"},
                 )
+        else:
+            for effect in ("deny", "require_approval", "allow"):
+                for rule in matched:
+                    if rule.effect == effect:
+                        return PolicyDecision(
+                            effect=rule.effect,
+                            reason=rule.reason or f"matched rule effect={rule.effect}",
+                            policy_id=rule.policy_id or self.policy_id,
+                            metadata={"matched": True, "combining": "deny_overrides"},
+                        )
         return PolicyDecision(
             effect=self.default,
             reason="no rule matched" if self.default == "deny" else "default allow",
             policy_id=self.policy_id,
-            metadata={"matched": False},
+            metadata={"matched": False, "combining": self.combining},
         )
+
+    def overlapping_rules(self) -> list[dict[str, Any]]:
+        """Flag rule pairs that can both match and disagree."""
+        findings = []
+        for i, left in enumerate(self.rules):
+            for right in self.rules[i + 1 :]:
+                if left.effect == right.effect:
+                    continue
+                if _rules_may_overlap(left, right):
+                    findings.append(
+                        {
+                            "left": left.reason or left.effect,
+                            "right": right.reason or right.effect,
+                            "effects": [left.effect, right.effect],
+                        }
+                    )
+        return findings
 
     def _matches(self, rule: PolicyRule, plan: Mapping[str, Any]) -> bool:
         calls = [c for c in (plan.get("calls") or ()) if isinstance(c, Mapping)]
@@ -381,6 +419,31 @@ class RulePolicy:
             for x in (rule.tools, rule.effects, rule.max_writes, rule.max_calls, rule.arg_predicate)
         )
         return True if constrained else True
+
+
+def _rules_may_overlap(left: PolicyRule, right: PolicyRule) -> bool:
+    if left.tools is not None and right.tools is not None and left.tools.isdisjoint(right.tools):
+        return False
+    if left.effects is not None and right.effects is not None and left.effects.isdisjoint(right.effects):
+        return False
+    return True
+
+
+def plan_has_runtime_write_targets(plan: Mapping[str, Any]) -> bool:
+    if plan.get("runtime_write_targets"):
+        return True
+    for call in plan.get("calls") or ():
+        if not isinstance(call, Mapping):
+            continue
+        if call.get("effect") not in _WRITE_EFFECTS:
+            continue
+        if call.get("runtime_target"):
+            return True
+        for arg in call.get("args") or ():
+            source = (arg or {}).get("source") or {}
+            if source.get("kind") and source.get("kind") != "literal":
+                return True
+    return False
 
 
 def evaluate_policy(
@@ -1593,7 +1656,7 @@ class LedgerGuard:
 MAX_POLICY_BYTES = 1_048_576
 _U64_MAX = (1 << 64) - 1
 _U64_TOKEN_RE = re.compile(r"^(0|[1-9][0-9]*)$")
-_U64_FIELDS = frozenset({"max_calls", "max_fan_out", "max_stages"})
+_U64_FIELDS = frozenset({"max_calls", "max_writes", "max_fan_out", "max_stages"})
 _POLICY_KNOWN_FIELDS = frozenset(
     {
         "policy_id",
@@ -1602,9 +1665,11 @@ _POLICY_KNOWN_FIELDS = frozenset(
         "deny_tools",
         "allow_tools",
         "max_calls",
+        "max_writes",
         "max_fan_out",
         "max_stages",
         "require_approval_for_effects",
+        "allow_runtime_write_targets",
     }
 )
 _POLICY_KNOWN_EFFECTS = frozenset({"pure", "read", "reversible", "irreversible"})
@@ -1645,9 +1710,11 @@ class PolicyReport:
     deny_tools: tuple[str, ...] | None = None
     allow_tools: tuple[str, ...] | None = None
     max_calls: int | None = None
+    max_writes: int | None = None
     max_fan_out: int | None = None
     max_stages: int | None = None
     require_approval_for_effects: tuple[str, ...] | None = None
+    allow_runtime_write_targets: bool | None = None
 
 
 def _policy_fail(message: str) -> None:
@@ -1946,8 +2013,14 @@ def _build_policy_report(
     )
     # Prefer raw-token-validated u64 values (rejects -0 / 1.0 / 1e2 / overflow).
     max_calls = u64_fields["max_calls"] if "max_calls" in u64_fields else None
+    max_writes = u64_fields["max_writes"] if "max_writes" in u64_fields else None
     max_fan_out = u64_fields["max_fan_out"] if "max_fan_out" in u64_fields else None
     max_stages = u64_fields["max_stages"] if "max_stages" in u64_fields else None
+    allow_runtime_write_targets = (
+        _parse_optional_bool(raw["allow_runtime_write_targets"])
+        if "allow_runtime_write_targets" in raw
+        else None
+    )
     require_approval_for_effects = (
         _parse_optional_string_list(raw["require_approval_for_effects"])
         if "require_approval_for_effects" in raw
@@ -1970,9 +2043,11 @@ def _build_policy_report(
         deny_tools=deny_tools,
         allow_tools=allow_tools,
         max_calls=max_calls,
+        max_writes=max_writes,
         max_fan_out=max_fan_out,
         max_stages=max_stages,
         require_approval_for_effects=require_approval_for_effects,
+        allow_runtime_write_targets=allow_runtime_write_targets,
     )
 
 

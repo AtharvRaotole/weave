@@ -954,7 +954,12 @@ fn write_retries_require_explicit_host_idempotency_support() {
                 Err("completion uncertain".into())
             });
             assert!(engine.run("flaky()\n").is_err());
-            assert_eq!(*tries.lock().unwrap(), if effect >= Effect::Reversible && !safe {1} else {3});
+            let expected = if effect == Effect::Irreversible || (effect >= Effect::Reversible && !safe) {
+                1
+            } else {
+                3
+            };
+            assert_eq!(*tries.lock().unwrap(), expected);
         }
     }
 }

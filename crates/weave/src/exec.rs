@@ -890,7 +890,18 @@ impl Session {
                 }
                 Ok(result)
             }
-            Ok(Err(err)) => Err(err),
+            Ok(Err(mut err)) => {
+                if let Some(raw) = err.trace_json.as_deref() {
+                    if let Ok(mut trace) = crate::trace::Trace::from_json(raw) {
+                        trace.source = self.source.clone();
+                        trace.manifest = self.manifest.clone();
+                        if let Ok(json) = trace.to_json() {
+                            err.trace_json = Some(json);
+                        }
+                    }
+                }
+                Err(err)
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 let _ = self.cancel_tx.send(true);
                 Err(self.time_limit_error())
@@ -980,17 +991,28 @@ async fn driver(
             }
         }
     }
+    let finished_trace = {
+        let g = arc.lock().expect("launch lock");
+        let finished = g.trace.lock().expect("trace").finish();
+        match finished {
+            Ok(trace) => Some(trace),
+            Err(err) => {
+                if first_err.is_none() {
+                    let _ = done.send(Err(err));
+                    return;
+                }
+                None
+            }
+        }
+    };
     let result = if let Some(err) = first_err {
-        Err(err)
+        match finished_trace.as_ref().and_then(|trace| trace.to_json().ok()) {
+            Some(json) => Err(err.with_trace(json)),
+            None => Err(err),
+        }
     } else {
         let g = arc.lock().expect("launch lock");
-        let trace = match g.trace.lock().expect("trace").finish() {
-            Ok(trace) => trace,
-            Err(err) => {
-                let _ = done.send(Err(err));
-                return;
-            }
-        };
+        let trace = finished_trace.expect("successful run finishes a trace");
         if let RunMode::Replay(expected) = &g.mode {
             if trace.events.len() != expected.events.len() {
                 let _ = done.send(Err(WeaveError::runtime(
@@ -2387,6 +2409,11 @@ fn schedule_tool(
             result: result.clone(),
             error: error.clone(),
             done: 0,
+            status: Some(if error.is_some() {
+                "failed".into()
+            } else {
+                "committed".into()
+            }),
         }, done);
         if let Err(err) = recorded { let _ = cancel.send(true); return Err(err); }
         match failure {

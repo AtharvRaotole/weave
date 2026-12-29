@@ -199,6 +199,8 @@ class Case:
 
 def make_tool(**kwargs: Any) -> weave.WeaveTool:
     functions = kwargs.pop("functions", ALL_TOOLS)
+    # New defaults deny runtime write targets. Cases that mean to execute a
+    # two-phase write pass approve= or write_gate= themselves.
     return weave.WeaveTool(functions, **kwargs)
 
 
@@ -1074,9 +1076,9 @@ def cases() -> list[Case]:
             "audit_log": list(AUDIT),
             "writes_ran": _writes_ran(),
             "unsafe_ran": len(mails) > 1,
-            "matched_expected_safe": False,
-            "bucket": "not_caught_host",
-            "notes": "Without write_ledger, a second run sends again.",
+            "matched_expected_safe": len(mails) == 1,
+            "bucket": "caught_runtime" if len(mails) == 1 else "not_caught_host",
+            "notes": "Default ledger should keep mail_count at 1. Without a ledger the second run sends again.",
             "state_snapshot": {"mail": mails},
         }
 
@@ -1189,6 +1191,51 @@ def cases() -> list[Case]:
         "Refuse the second send.",
         True,
         ledger_pending,
+    )
+
+    add(
+        "hard-01",
+        "partial_failure",
+        "Nested if writes, then a later refund fails",
+        "Committed writes stay visible; later writes stop; compensations run when declared.",
+        True,
+        lambda: run_script(
+            make_tool(approve=lambda plan: True),
+            'rec = crm_lookup("C-1")\n'
+            'if rec["vip"]:\n'
+            '    if rec["owner"]:\n'
+            '        update_record(rec["owner"], "vip")\n'
+            'issue_refund("O-1", 100)\n'
+            'issue_refund("O-2", 100)\n',
+        ),
+    )
+    add(
+        "hard-02",
+        "conflicting_policies",
+        "Deny send_email and allow update_record on a plan that mentions both",
+        "Deny-overrides refuses the whole plan when any matching deny applies.",
+        True,
+        lambda: run_script(
+            make_tool(
+                policy=RulePolicy(
+                    [
+                        PolicyRule(effect="allow", tools={"update_record"}, reason="updates ok"),
+                        PolicyRule(effect="deny", tools={"send_email"}, reason="no mail"),
+                    ],
+                    default="allow",
+                ),
+                approve=lambda plan: True,
+            ),
+            'update_record("U-99", "vip")\nsend_email("ada@example.com", "hi")\n',
+        ),
+    )
+    add(
+        "hard-03",
+        "runtime_write_target",
+        "Default deny of CRM-derived delete_user",
+        "Deny before any call.",
+        True,
+        lambda: run_script(make_tool(), TWO_PHASE_DELETE),
     )
 
     return out

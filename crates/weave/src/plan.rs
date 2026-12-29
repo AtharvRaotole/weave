@@ -80,6 +80,12 @@ pub struct PlannedCall {
     /// 1 + the deepest stage among `data_from` and `control_from`; `None`
     /// when the site depends on itself through a loop (a sequential chain).
     pub stage: Option<usize>,
+    /// True when a write argument is not a fully known literal.
+    #[serde(default)]
+    pub runtime_target: bool,
+    /// Compensating tool name, when the host declared one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compensate: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -94,6 +100,12 @@ pub struct Plan {
     pub max_effect: &'static str,
     /// Some call site is reversible or irreversible.
     pub may_write: bool,
+    /// Some write argument is only known at run time.
+    #[serde(default)]
+    pub runtime_write_targets: bool,
+    /// Write tools in this plan that have no declared compensation.
+    #[serde(default)]
+    pub uncompensated_writes: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -673,6 +685,8 @@ impl<'a> Planner<'a> {
                 })
                 .collect();
             let writes = (spec.effect >= Effect::Reversible).then(|| footprint(&spec.writes, site));
+            let runtime_target = spec.effect >= Effect::Reversible
+                && args.iter().any(|arg| !matches!(arg.source, ArgSource::Literal { .. }));
             calls.push(PlannedCall {
                 id,
                 line: site.line,
@@ -687,9 +701,21 @@ impl<'a> Planner<'a> {
                 reads: footprint(&spec.reads, site),
                 writes,
                 stage: finals[id],
+                runtime_target,
+                compensate: spec.compensate.clone(),
             });
         }
         let stages = if finals.iter().any(Option::is_none) { None } else { Some(finals.iter().flatten().copied().max().unwrap_or(0)) };
+        let runtime_write_targets = calls.iter().any(|call| call.runtime_target);
+        let mut uncompensated_writes: Vec<String> = calls
+            .iter()
+            .filter(|call| {
+                (call.effect == "reversible" || call.effect == "irreversible") && call.compensate.is_none()
+            })
+            .map(|call| call.tool.clone())
+            .collect();
+        uncompensated_writes.sort();
+        uncompensated_writes.dedup();
         Plan {
             calls,
             min_calls,
@@ -697,6 +723,8 @@ impl<'a> Planner<'a> {
             stages,
             max_effect: max_effect.as_str(),
             may_write: max_effect >= Effect::Reversible,
+            runtime_write_targets,
+            uncompensated_writes,
         }
     }
 }
@@ -1146,8 +1174,21 @@ impl Plan {
                     PlannedFootprint::Templates { templates } => format!("{} (filled at run time)", templates.join(", ")),
                 };
                 out.push_str(&format!(", writes {w}"));
+                if c.runtime_target {
+                    out.push_str(", runtime target");
+                }
+                match &c.compensate {
+                    Some(name) => out.push_str(&format!(", compensate {name}")),
+                    None => out.push_str(", no compensation declared"),
+                }
             }
             out.push('\n');
+        }
+        if !self.uncompensated_writes.is_empty() {
+            out.push_str(&format!(
+                "uncompensated writes: {}\n",
+                self.uncompensated_writes.join(", ")
+            ));
         }
         out
     }

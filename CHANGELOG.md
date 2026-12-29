@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+- Safe defaults for `WeaveTool`: write ledger on, deny-overrides policy
+  combining, runtime-derived write targets denied unless approval, a write
+  gate, or `allow_runtime_write_targets=True` is set. Pass
+  `legacy_defaults=True` to restore 1.4.1 behavior.
+- Failed `Engine.run` attaches `trace_json` on the exception. Declared
+  `compensate=` tools run in reverse commit order after a failure.
+- Irreversible tools never retry. A read-labeled tool that records a write
+  through `weave.note_write` is halted.
+- Rust gate accepts `max_writes` and denies unbounded write counts. It also
+  denies runtime write targets unless `allow_runtime_write_targets` is true.
 - Python `RulePolicy` `max_writes` / `max_calls` now fail closed when a plan
   count is unbounded (`max_count` or `max_calls` is `None`). Previously those
   unknown counts were treated as 0, so a deny budget could allow a

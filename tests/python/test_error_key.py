@@ -29,7 +29,7 @@ def _reset():
 
 
 def test_error_value_raises_at_the_call_and_later_writes_do_not_run():
-    out = weave.WeaveTool([find_car, book]).run('c = find_car("missing")\nbook(c.get("id", "X"))\n')
+    out = weave.WeaveTool([find_car, book], approve=lambda plan: True).run('c = find_car("missing")\nbook(c.get("id", "X"))\n')
     assert CALLS == [("find_car", "missing")]
     assert "find_car" in out and "No car found" in out
 
@@ -37,7 +37,7 @@ def test_error_value_raises_at_the_call_and_later_writes_do_not_run():
 def test_error_value_is_catchable():
     src = ('try:\n    c = find_car("missing")\nexcept ToolError as e:\n    print("handled:", e)\n'
            'c = find_car("AB1")\nprint(book(c["id"]))\n')
-    out = weave.WeaveTool([find_car, book]).run(src)
+    out = weave.WeaveTool([find_car, book], approve=lambda plan: True).run(src)
     assert "handled:" in out and "No car found" in out
     assert "{'booked': 'AB1'}" in out
     # The two reads are independent and may run in either order; the write comes last.

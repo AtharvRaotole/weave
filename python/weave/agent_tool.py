@@ -488,8 +488,9 @@ class WriteGate:
                             gate._held, gate._reason = shown_call, f"it follows {gate._failed}, which failed"
                         elif gate._results and gate.mode != "errors":
                             unknown = [x for x in _leaves([list(args), kwargs], []) if not gate._known(x)]
-                            if gate.mode == "choice":
-                                unknown = [x for x in unknown if repr(x) in gate._choices]
+                            # choice and flow both pause unknown write arguments.
+                            # A single-field lookup is still a runtime-derived
+                            # target, so choice no longer lets it through.
                             if unknown:
                                 gate._held = shown_call
                                 gate._reason = (f"{unknown[0]!r} was picked from a list you have not seen"
@@ -570,6 +571,9 @@ class WeaveTool:
         receipt_secret: Any = None,
         run_id: str | None = None,
         policy_context: dict | None = None,
+        legacy_defaults: bool = False,
+        allow_runtime_write_targets: bool = False,
+        check_effect_labels: bool = True,
         otel: bool = False,
         tracer: Any = None,
         record_args: bool = False,
@@ -627,7 +631,21 @@ class WeaveTool:
         self.run_id = run_id
         self.last_receipt = None
         self.last_policy_decision = None
+        self.last_trace = None
+        self.last_outcomes = None
+        self.legacy_defaults = bool(legacy_defaults)
+        self.allow_runtime_write_targets = bool(allow_runtime_write_targets)
+        self.check_effect_labels = bool(check_effect_labels) and not self.legacy_defaults
         self._tracing = RunTracing.resolve(otel=otel, tracer=tracer, record_args=record_args)
+        safe_defaults = (
+            not self.legacy_defaults
+            and engine is None
+            and worker_pool is None
+        )
+        if safe_defaults and write_ledger is None:
+            from weave.governance import MemoryWriteLedger
+
+            write_ledger = MemoryWriteLedger()
         self.gate = WriteGate(write_gate, gate_is_error, gate_read_names) if write_gate else None
         self.ledger_guard = None
         if write_ledger is not None:
@@ -675,6 +693,10 @@ class WeaveTool:
                     raise ValueError("worker_limits needs worker_pool=N")
                 engine = Engine(debug=debug)
             installed = list(self.functions)
+            if self.check_effect_labels and worker_pool is None:
+                from weave.capabilities import wrap_with_capability
+
+                installed = [wrap_with_capability(f) for f in installed]
             if self.ledger_guard is not None:
                 installed = [self.ledger_guard.wrap(f) for f in installed]
             if self.gate is not None:
@@ -769,7 +791,6 @@ class WeaveTool:
     def _needs_exclusive_run(self) -> bool:
         return (
             self.gate is not None
-            or self.ledger_guard is not None
             or self.persist_variables
             or self.reply
             or self.policy is not None
@@ -838,6 +859,7 @@ class WeaveTool:
                 result = session.finish()
             else:
                 result = self.engine.run(source)
+            self.last_trace = result.trace_json()
             out = result.stdout
             if self.persist_variables:
                 updates = self._snapshots(result.bindings)
@@ -847,11 +869,17 @@ class WeaveTool:
                     # Serialize in the worker, but only the awaiting task can commit.
                     _cancel["updates"] = updates
         except Exception as exc:  # noqa: BLE001 - every Weave failure goes back to the model
+            self.last_trace = getattr(exc, "trace_json", None)
+            compensation = self._compensate_from_trace(self.last_trace)
+            self.last_outcomes = compensation
             self._tracing.set_run_attributes(
                 run_span,
                 **{"weave.run.status": "error", "exception.type": type(exc).__name__},
             )
-            return _Outcome(f"error: {_shift_lines(str(exc), prelude)}", is_error=True)
+            detail = _shift_lines(str(exc), prelude)
+            if compensation:
+                detail += "\n" + compensation
+            return _Outcome(f"error: {detail}", is_error=True)
         finally:
             if self.ledger_guard is not None:
                 self.ledger_guard.end_run()
@@ -923,7 +951,10 @@ class WeaveTool:
             or self.approve is not None
             or self.ledger_guard is not None
             or self.receipt_secret is not None
+            or not self.legacy_defaults
         )
+        if not hasattr(self.engine, "plan"):
+            return None
         if not governance and not self._tracing.enabled:
             return None
 
@@ -994,6 +1025,22 @@ class WeaveTool:
             if decision.effect == "require_approval":
                 require_approval = True
 
+        from weave.governance import plan_has_runtime_write_targets
+
+        if (
+            not self.legacy_defaults
+            and plan_has_runtime_write_targets(plan)
+            and not self.allow_runtime_write_targets
+            and self.gate is None
+        ):
+            if self.approve is None:
+                return self._refusal(
+                    "[policy denied]",
+                    "write target is only known at run time",
+                    plan,
+                )
+            require_approval = True
+
         if self.approve is not None or require_approval:
             refusal = self._ask_approval(plan, required=require_approval)
             if refusal is not None:
@@ -1051,11 +1098,61 @@ class WeaveTool:
                     )
                 self.last_receipt = receipt
                 receipt_signed = receipt.signature is not None
-            if self.ledger_guard is not None:
+            if self.ledger_guard is not None and plan.get("may_write"):
                 self.ledger_guard.begin_run(plan_hash_value=digest, run_id=self.run_id)
         self._tracing.set_run_attributes(run_span, **{"weave.receipt.signed": receipt_signed})
         self._tracing.set_run_attributes(govern_span, **{"weave.receipt.signed": receipt_signed})
         return None
+
+    def _compensate_from_trace(self, trace_json: str | None) -> str | None:
+        """Run declared compensations in reverse commit order. Best effort."""
+        if not trace_json or self.legacy_defaults:
+            return None
+        import json
+
+        try:
+            trace = json.loads(trace_json)
+        except (TypeError, ValueError):
+            return "trace unavailable"
+        events = list(trace.get("events") or [])
+        by_name = {getattr(f, "__name__", ""): f for f in self.functions}
+        lines = ["outcomes:"]
+        compensated = []
+        for event in reversed(events):
+            status = event.get("status") or ("failed" if event.get("error") else "committed")
+            tool = event.get("tool")
+            effect = event.get("effect")
+            lines.append(f"  {tool} {status}")
+            if status != "committed" or effect not in ("reversible", "irreversible"):
+                continue
+            meta = getattr(by_name.get(tool), "__weave__", None) or {}
+            compensate_name = meta.get("compensate")
+            compensate = by_name.get(compensate_name) if compensate_name else None
+            if compensate is None:
+                lines.append(f"  {tool} uncompensated")
+                continue
+            args = []
+            for arg in event.get("args") or []:
+                if isinstance(arg, dict) and "v" in arg:
+                    args.append(arg["v"])
+                else:
+                    args.append(arg)
+            try:
+                compensate(*args)
+                compensated.append(tool)
+                lines.append(f"  {tool} compensated by {compensate_name}")
+            except Exception as exc:  # noqa: BLE001
+                lines.append(f"  {tool} compensation failed ({type(exc).__name__})")
+        planned = []
+        try:
+            planned = [c.get("tool") for c in (self.engine.plan(trace.get("source") or "") or {}).get("calls") or []]
+        except Exception:  # noqa: BLE001
+            planned = []
+        ran = {e.get("tool") for e in events}
+        for name in planned:
+            if name not in ran:
+                lines.append(f"  {name} never ran")
+        return "\n".join(lines)
 
     def take_reply(self) -> str | None:
         """The text the last successful script passed to `reply()`, once; None if it did not reply or failed."""
@@ -1105,7 +1202,6 @@ class WeaveTool:
             self.persist_variables
             or self.reply
             or self.gate is not None
-            or self.ledger_guard is not None
             or self.policy is not None
             or self.receipt_secret is not None
             or len(sources) < 2
