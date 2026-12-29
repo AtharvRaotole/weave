@@ -193,6 +193,27 @@ fn a_script_that_fails_the_check_has_no_plan() {
 }
 
 #[test]
+fn runtime_write_target_follows_the_declared_resource() {
+    let computed_target = plan(
+        "owner = lookup_owner(\"Paris\")\n\
+         send_email(owner, \"hi\")\n",
+    );
+    assert!(computed_target.runtime_write_targets);
+    assert!(computed_target.calls.iter().any(|call| call.tool == "send_email" && call.runtime_target));
+
+    let literal_target = engine()
+        .plan("owner = lookup_owner(\"Paris\")\nclose_ticket(\"T-1\", owner)\n")
+        .unwrap();
+    let close = literal_target.calls.iter().find(|call| call.tool == "close_ticket").unwrap();
+    assert!(!close.runtime_target, "{close:?}");
+    assert!(!literal_target.runtime_write_targets);
+
+    let computed_id = plan("for t in [\"T-1\"]:\n    close_ticket(t)\n");
+    // The loop variable is a literal from the list, so the ticket id is known.
+    assert!(!computed_id.calls[0].runtime_target);
+}
+
+#[test]
 fn plan_json_round_trips_through_serde() {
     let p = plan("for t in [\"T-1\"]:\n    close_ticket(t)\n");
     let json: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();

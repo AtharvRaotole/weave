@@ -12,10 +12,11 @@ def retry_case(effect,safe,expected):
     except Exception: pass
     else: raise AssertionError('failure unexpectedly succeeded')
     assert len(calls)==expected,(effect,safe,len(calls))
-for effect in ('reversible','irreversible'):
-    retry_case(effect,False,1);retry_case(effect,True,3)
+retry_case('reversible',False,1);retry_case('reversible',True,3)
+# Irreversible writes never retry, even when the host marks retry_safe.
+retry_case('irreversible',False,1);retry_case('irreversible',True,1)
 retry_case('pure',False,3);retry_case('read',False,3)
-# Both decorator installation paths preserve the explicit marker.
+# Both decorator installation paths still refuse to retry an irreversible write.
 for path in ('engine','marked'):
     e=weave.Engine();calls=[]
     def fail():calls.append(1);raise ValueError('synthetic')
@@ -23,7 +24,7 @@ for path in ('engine','marked'):
     else: e.install([weave.declare(effect='irreversible',retries=1,retry_safe=True)(fail)])
     try:e.run('fail()\n')
     except Exception:pass
-    assert len(calls)==2,(path,calls)
+    assert len(calls)==1,(path,calls)
 
 def wait_for(fn):
     end=time.monotonic()+3

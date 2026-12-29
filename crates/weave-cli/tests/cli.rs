@@ -261,7 +261,16 @@ fn plan_json_matches_plan_v1_required_fields() {
         assert!(call.get(key).is_some(), "missing call.{key}");
     }
     // plan.v1 forbids unknown top-level keys (schema additionalProperties: false).
-    let allowed = ["calls", "min_calls", "max_calls", "stages", "max_effect", "may_write"];
+    let allowed = [
+        "calls",
+        "min_calls",
+        "max_calls",
+        "stages",
+        "max_effect",
+        "may_write",
+        "runtime_write_targets",
+        "uncompensated_writes",
+    ];
     for key in plan.as_object().unwrap().keys() {
         assert!(allowed.contains(&key.as_str()), "unexpected plan key {key}");
     }

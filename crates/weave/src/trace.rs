@@ -33,6 +33,9 @@ pub struct TraceEvent {
     /// Diagnostic only; replay uses the logical invocation path.
     #[serde(default)]
     pub done: u64,
+    /// `committed`, `failed`, or later `compensated`. Absent on older traces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 impl Trace {

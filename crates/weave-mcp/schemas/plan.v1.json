@@ -28,7 +28,12 @@
       "type": "string",
       "enum": ["pure", "read", "reversible", "irreversible"]
     },
-    "may_write": { "type": "boolean" }
+    "may_write": { "type": "boolean" },
+    "runtime_write_targets": { "type": "boolean" },
+    "uncompensated_writes": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
   },
   "$defs": {
     "effect": {
@@ -179,6 +184,10 @@
             { "type": "integer", "minimum": 0 },
             { "type": "null" }
           ]
+        },
+        "runtime_target": { "type": "boolean" },
+        "compensate": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }]
         }
       }
     }

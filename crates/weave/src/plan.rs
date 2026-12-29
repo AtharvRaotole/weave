@@ -17,7 +17,7 @@ use serde::Serialize;
 use crate::analysis::is_builtin;
 use crate::ast::{Expr, ExprKind, FSeg, Stmt, StmtKind, Target, UnaryOp};
 use crate::effect::Effect;
-use crate::tools::{Footprint, ToolRegistry};
+use crate::tools::{Footprint, ToolRegistry, ToolSpec};
 use crate::value::{py_repr, Value};
 
 /// Values listed per argument, and resolved footprint names per call site,
@@ -80,6 +80,12 @@ pub struct PlannedCall {
     /// 1 + the deepest stage among `data_from` and `control_from`; `None`
     /// when the site depends on itself through a loop (a sequential chain).
     pub stage: Option<usize>,
+    /// True when a write argument is not a fully known literal.
+    #[serde(default)]
+    pub runtime_target: bool,
+    /// Compensating tool name, when the host declared one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compensate: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -94,6 +100,12 @@ pub struct Plan {
     pub max_effect: &'static str,
     /// Some call site is reversible or irreversible.
     pub may_write: bool,
+    /// Some write argument is only known at run time.
+    #[serde(default)]
+    pub runtime_write_targets: bool,
+    /// Write tools in this plan that have no declared compensation.
+    #[serde(default)]
+    pub uncompensated_writes: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -673,6 +685,7 @@ impl<'a> Planner<'a> {
                 })
                 .collect();
             let writes = (spec.effect >= Effect::Reversible).then(|| footprint(&spec.writes, site));
+            let runtime_target = write_target_is_runtime(spec, site, &args);
             calls.push(PlannedCall {
                 id,
                 line: site.line,
@@ -687,9 +700,21 @@ impl<'a> Planner<'a> {
                 reads: footprint(&spec.reads, site),
                 writes,
                 stage: finals[id],
+                runtime_target,
+                compensate: spec.compensate.clone(),
             });
         }
         let stages = if finals.iter().any(Option::is_none) { None } else { Some(finals.iter().flatten().copied().max().unwrap_or(0)) };
+        let runtime_write_targets = calls.iter().any(|call| call.runtime_target);
+        let mut uncompensated_writes: Vec<String> = calls
+            .iter()
+            .filter(|call| {
+                (call.effect == "reversible" || call.effect == "irreversible") && call.compensate.is_none()
+            })
+            .map(|call| call.tool.clone())
+            .collect();
+        uncompensated_writes.sort();
+        uncompensated_writes.dedup();
         Plan {
             calls,
             min_calls,
@@ -697,6 +722,8 @@ impl<'a> Planner<'a> {
             stages,
             max_effect: max_effect.as_str(),
             may_write: max_effect >= Effect::Reversible,
+            runtime_write_targets,
+            uncompensated_writes,
         }
     }
 }
@@ -720,6 +747,56 @@ fn cycle_members(sites: &[Site]) -> Vec<bool> {
         }
     }
     out
+}
+
+fn arg_is_literal(arg: &PlannedArg) -> bool {
+    matches!(arg.source, ArgSource::Literal { .. })
+}
+
+fn template_holes(template: &str) -> Vec<String> {
+    let mut holes = Vec::new();
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        rest = &rest[start + 1..];
+        let Some(end) = rest.find('}') else {
+            break;
+        };
+        for hole in rest[..end].split('|') {
+            let hole = hole.trim();
+            if !hole.is_empty() {
+                holes.push(hole.to_string());
+            }
+        }
+        rest = &rest[end + 1..];
+    }
+    holes
+}
+
+/// A write target is runtime-derived when the arguments that name the written
+/// resource are not known before the run. A computed payload on a literal
+/// target is not a runtime target. When the host did not declare `writes=`,
+/// any non-literal argument is treated as a possible target.
+fn write_target_is_runtime(spec: &ToolSpec, site: &Site, args: &[PlannedArg]) -> bool {
+    if spec.effect < Effect::Reversible {
+        return false;
+    }
+    let Footprint::Only(templates) = &spec.writes else {
+        return args.iter().any(|arg| !arg_is_literal(arg));
+    };
+    let holes: BTreeSet<String> = templates.iter().flat_map(|template| template_holes(template)).collect();
+    if holes.is_empty() {
+        return false;
+    }
+    site.args.iter().zip(args.iter()).any(|(site_arg, arg)| {
+        if arg_is_literal(arg) {
+            return false;
+        }
+        let named = site_arg.name.as_ref().is_some_and(|name| holes.contains(name));
+        let positional = site_arg
+            .position
+            .is_some_and(|position| holes.contains(&position.to_string()));
+        named || positional
+    })
 }
 
 fn footprint(fp: &Footprint, site: &Site) -> PlannedFootprint {
@@ -1146,8 +1223,21 @@ impl Plan {
                     PlannedFootprint::Templates { templates } => format!("{} (filled at run time)", templates.join(", ")),
                 };
                 out.push_str(&format!(", writes {w}"));
+                if c.runtime_target {
+                    out.push_str(", runtime target");
+                }
+                match &c.compensate {
+                    Some(name) => out.push_str(&format!(", compensate {name}")),
+                    None => out.push_str(", no compensation declared"),
+                }
             }
             out.push('\n');
+        }
+        if !self.uncompensated_writes.is_empty() {
+            out.push_str(&format!(
+                "uncompensated writes: {}\n",
+                self.uncompensated_writes.join(", ")
+            ));
         }
         out
     }

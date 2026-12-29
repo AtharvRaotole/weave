@@ -99,17 +99,28 @@ impl fmt::Display for Diagnostic {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WeaveError {
     pub diagnostics: Vec<Diagnostic>,
+    /// Present when a run failed after some calls were recorded.
+    pub trace_json: Option<String>,
 }
 
 impl WeaveError {
     pub fn new(diagnostics: Vec<Diagnostic>) -> Self {
-        Self { diagnostics }
+        Self {
+            diagnostics,
+            trace_json: None,
+        }
     }
 
     pub fn one(diagnostic: Diagnostic) -> Self {
         Self {
             diagnostics: vec![diagnostic],
+            trace_json: None,
         }
+    }
+
+    pub fn with_trace(mut self, trace_json: impl Into<String>) -> Self {
+        self.trace_json = Some(trace_json.into());
+        self
     }
 
     pub fn budget(message: impl Into<String>) -> Self {

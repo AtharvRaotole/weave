@@ -399,7 +399,8 @@ def test_span_hierarchy_run_govern_and_tools():
     assert effects["get_item"] == "read"
     assert effects["charge"] == "irreversible"
     for t in tools:
-        assert t.attributes["weave.ledger.status"] == "none"
+        expected = "committed" if t.attributes["weave.tool.name"] == "charge" else "none"
+        assert t.attributes["weave.ledger.status"] == expected
         assert t.trace_id == run.trace_id
         assert t.parent_span_id == run.span_id
 

@@ -91,7 +91,7 @@ def trial(client, args, task, arm):
             if arm == "weave":
                 import weave
                 tool = weave.WeaveTool(weave_functions(fixture, trace), max_wall_time_ms=60_000, compact=True,
-                                       write_gate="choice")
+                                       write_gate="choice", allow_runtime_write_targets=True)
                 spec = tool.chat_tool()
                 spec["function"]["description"] = spec["function"]["description"].rstrip() + " " + RECOVER
                 tools = [spec]

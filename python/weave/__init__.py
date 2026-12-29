@@ -2,6 +2,7 @@
 
 from weave._native import CancelToken, Engine, Run, Session, Speculation, declare
 from weave.agent_tool import WeaveTool
+from weave.capabilities import current_capability, note_write
 from weave.errors import ToolError
 from weave.governance import (
     AUDIT_CHAIN_GENESIS_HASH,
@@ -56,6 +57,8 @@ __all__ = [
     "AuditAnchor",
     "AuditChainResult",
     "CancelToken",
+    "current_capability",
+    "note_write",
     "CedarPolicy",
     "Engine",
     "IndeterminateWriteError",

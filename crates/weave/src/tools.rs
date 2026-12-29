@@ -102,6 +102,9 @@ pub struct ToolSpec {
     /// value other than `None` is a failure: the call raises `ToolError` with
     /// that value as the message, exactly as if the tool had raised.
     pub error_key: Option<String>,
+    /// Optional compensating tool name. On failure the runtime runs declared
+    /// compensations in reverse commit order.
+    pub compensate: Option<String>,
 }
 
 /// A set of named resources a tool touches.
@@ -180,6 +183,7 @@ impl Default for ToolSpec {
             params: None,
             returns: None,
             error_key: None,
+            compensate: None,
         }
     }
 }
@@ -201,7 +205,20 @@ impl ToolSpec {
     pub fn with_retry_safe(mut self, safe: bool) -> Self { self.retry_safe = safe; self }
 
     pub fn effective_retries(&self) -> u32 {
-        if self.effect >= Effect::Reversible && !self.retry_safe { 0 } else { self.retries }
+        // Irreversible writes never retry: an earlier attempt may already have
+        // happened, or its completion may be uncertain.
+        if self.effect == Effect::Irreversible
+            || (self.effect >= Effect::Reversible && !self.retry_safe)
+        {
+            0
+        } else {
+            self.retries
+        }
+    }
+
+    pub fn with_compensate(mut self, compensate: impl Into<String>) -> Self {
+        self.compensate = Some(compensate.into());
+        self
     }
 
     pub fn with_retries(mut self, retries: u32) -> Self {

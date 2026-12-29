@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- Safe defaults for `WeaveTool`: write ledger on, deny-overrides policy
+  combining, runtime-derived write targets denied unless approval, a write
+  gate, or `allow_runtime_write_targets=True` is set. Pass
+  `legacy_defaults=True` to restore 1.4.1 behavior.
+- Failed `Engine.run` attaches `trace_json` on the exception. Declared
+  `compensate=` tools run in reverse commit order after a failure.
+- Irreversible tools never retry. A read-labeled tool that records a write
+  through `weave.note_write` is halted.
+- Rust gate accepts `max_writes` and denies unbounded write counts. It also
+  denies runtime write targets unless `allow_runtime_write_targets` is true.
+- Python `RulePolicy` `max_writes` / `max_calls` now fail closed when a plan
+  count is unbounded (`max_count` or `max_calls` is `None`). Previously those
+  unknown counts were treated as 0, so a deny budget could allow a
+  runtime-length write loop.
 - README results now show the live Azure GPT-5.4 mini reruns on `weave-lang` 1.4.1
   (`recover_v2`): round 9 BFCL base 25/60 vs 25/60, and round 16 confirmation
   113/326 vs 89/326 (+7.4 pp, still below the preregistered +10.0 pp bar). The

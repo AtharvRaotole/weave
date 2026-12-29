@@ -76,7 +76,12 @@ def say(text="", pause=0.0):
 
 
 def main():
-    tool = weave.WeaveTool([list_customers, get_orders, order_total, send_email])
+    # The email recipient is chosen from the reads, so the write target is only
+    # known at run time. This demo opts in; the default is to deny that write.
+    tool = weave.WeaveTool(
+        [list_customers, get_orders, order_total, send_email],
+        allow_runtime_write_targets=True,
+    )
     say(f"Task: email the customer who spent the most. 4 tools, each a {int(LATENCY_S * 1000)} ms API call.", 0.8)
     say("The model sends ONE run_weave call with this script:\n", 0.4)
     for line in SCRIPT.splitlines():

@@ -317,7 +317,11 @@ class RemoteFixture:
                         for p in self.tools[name]["inputSchema"]["properties"]
                     ]
                 )
-                return declare(effect=self.tools[name]["effect"])(function)
+                effect = self.tools[name]["effect"]
+                if effect in ("reversible", "irreversible"):
+                    # The path names the written resource. The text is the payload.
+                    return declare(effect=effect, writes=[f"{name}:{{path}}"])(function)
+                return declare(effect=effect)(function)
 
             for name in self.tools:
                 functions.append(binding(name))
@@ -325,6 +329,7 @@ class RemoteFixture:
                 functions,
                 engine=McpEngine(self) if path == "weave_mcp" else None,
                 max_output_chars=1_000_000,
+                allow_runtime_write_targets=True,
             )
             import weave._native
             import weave.agent_tool

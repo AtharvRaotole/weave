@@ -42,7 +42,8 @@ def weave_tool(entry, builder):
 def default_builder(entry):
     import weave
     from bench.bfcl.weave_arm import make_functions
-    return weave.WeaveTool(make_functions(entry, "diag", [], collections.Counter()), max_wall_time_ms=60_000).chat_tool()
+    return weave.WeaveTool(make_functions(entry, "diag", [], collections.Counter()), max_wall_time_ms=60_000,
+                           allow_runtime_write_targets=True).chat_tool()
 
 
 def main(dirs):

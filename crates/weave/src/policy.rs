@@ -20,6 +20,8 @@ pub const RULE_GATE_DENY_EFFECT: &str = "weave/gate/deny-effect";
 pub const RULE_GATE_DENY_TOOL: &str = "weave/gate/deny-tool";
 pub const RULE_GATE_ALLOW_TOOLS: &str = "weave/gate/allow-tools";
 pub const RULE_GATE_MAX_CALLS: &str = "weave/gate/max-calls";
+pub const RULE_GATE_MAX_WRITES: &str = "weave/gate/max-writes";
+pub const RULE_GATE_RUNTIME_WRITE_TARGET: &str = "weave/gate/runtime-write-target";
 pub const RULE_GATE_MAX_FAN_OUT: &str = "weave/gate/max-fan-out";
 pub const RULE_GATE_MAX_STAGES: &str = "weave/gate/max-stages";
 pub const RULE_GATE_REQUIRE_APPROVAL: &str = "weave/gate/require-approval";
@@ -35,8 +37,12 @@ pub struct Policy {
     pub deny_tools: Option<Vec<String>>,
     pub allow_tools: Option<Vec<String>>,
     pub max_calls: Option<u64>,
+    pub max_writes: Option<u64>,
     pub max_fan_out: Option<u64>,
     pub max_stages: Option<usize>,
+    /// When false or absent, a write whose target is only known at run time
+    /// is denied. Set true to permit those writes.
+    pub allow_runtime_write_targets: Option<bool>,
     /// When a plan includes any tool with one of these effects, a valid
     /// HMAC `ApprovalReceipt` is required. Receipts never override hard denials.
     pub require_approval_for_effects: Option<Vec<String>>,
@@ -152,6 +158,13 @@ pub fn evaluate_with_approval(
         ));
     }
 
+    if plan.runtime_write_targets && policy.allow_runtime_write_targets != Some(true) {
+        violations.push(violation(
+            RULE_GATE_RUNTIME_WRITE_TARGET,
+            "plan has a write whose target is only known at run time",
+        ));
+    }
+
     if let Some(denied) = &policy.deny_effects {
         if !denied.is_empty() {
             let denied_set: std::collections::BTreeSet<&str> =
@@ -225,6 +238,29 @@ pub fn evaluate_with_approval(
                     ),
                 ));
             }
+            _ => {}
+        }
+    }
+
+    if let Some(limit) = policy.max_writes {
+        let mut total = Some(0u64);
+        for call in &plan.calls {
+            if call.effect == "reversible" || call.effect == "irreversible" {
+                total = match (total, call.max_count) {
+                    (Some(sum), Some(count)) => sum.checked_add(count),
+                    _ => None,
+                };
+            }
+        }
+        match total {
+            None => violations.push(violation(
+                RULE_GATE_MAX_WRITES,
+                "plan write count is unbounded",
+            )),
+            Some(max) if max > limit => violations.push(violation(
+                RULE_GATE_MAX_WRITES,
+                format!("plan may perform up to {max} writes (limit {limit})"),
+            )),
             _ => {}
         }
     }
@@ -376,12 +412,20 @@ pub fn single_call_plan(tool_name: &str, effect: Effect) -> Plan {
                 None
             },
             stage: Some(1),
+            runtime_target: false,
+            compensate: None,
         }],
         min_calls: 1,
         max_calls: Some(1),
         stages: Some(1),
         max_effect: effect.as_str(),
         may_write,
+        runtime_write_targets: false,
+        uncompensated_writes: if may_write {
+            vec![tool_name.to_string()]
+        } else {
+            Vec::new()
+        },
     }
 }
 

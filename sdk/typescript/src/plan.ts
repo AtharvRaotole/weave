@@ -38,6 +38,8 @@ export interface PlannedCall {
   reads: PlannedFootprint;
   writes: PlannedFootprint | null;
   stage: number | null;
+  runtime_target?: boolean;
+  compensate?: string | null;
 }
 
 /** The versioned plan object returned by `weave_plan` (`structuredContent`). */
@@ -48,6 +50,8 @@ export interface PlanV1 {
   stages: number | null;
   max_effect: Effect;
   may_write: boolean;
+  runtime_write_targets?: boolean;
+  uncompensated_writes?: string[];
 }
 
 const EFFECTS: ReadonlySet<string> = new Set(["pure", "read", "reversible", "irreversible"]);
@@ -69,13 +73,13 @@ export class PlanParseError extends Error {
 export function parsePlanV1(value: unknown): PlanV1 {
   assertObject(value, "$");
   requireKeys(value, ["calls", "min_calls", "max_calls", "stages", "max_effect", "may_write"], "$");
-  forbidExtra(value, ["calls", "min_calls", "max_calls", "stages", "max_effect", "may_write"], "$");
+  forbidExtra(value, ["calls", "min_calls", "max_calls", "stages", "max_effect", "may_write", "runtime_write_targets", "uncompensated_writes"], "$");
 
   const callsRaw = value["calls"];
   if (!Array.isArray(callsRaw)) throw new PlanParseError("$.calls", "expected array");
   const calls = callsRaw.map((item, i) => parsePlannedCall(item, `$.calls[${i}]`));
 
-  return {
+  const plan: PlanV1 = {
     calls,
     min_calls: assertNonNegInt(value["min_calls"], "$.min_calls"),
     max_calls: assertNullOrNonNegInt(value["max_calls"], "$.max_calls"),
@@ -83,6 +87,13 @@ export function parsePlanV1(value: unknown): PlanV1 {
     max_effect: assertEffect(value["max_effect"], "$.max_effect"),
     may_write: assertBoolean(value["may_write"], "$.may_write"),
   };
+  if (typeof value["runtime_write_targets"] === "boolean") {
+    plan.runtime_write_targets = value["runtime_write_targets"];
+  }
+  if (Array.isArray(value["uncompensated_writes"]) && value["uncompensated_writes"].every((item) => typeof item === "string")) {
+    plan.uncompensated_writes = value["uncompensated_writes"] as string[];
+  }
+  return plan;
 }
 
 /**
@@ -138,12 +149,12 @@ function parsePlannedCall(value: unknown, path: string): PlannedCall {
     "stage",
   ] as const;
   requireKeys(value, required, path);
-  forbidExtra(value, required, path);
+  forbidExtra(value, [...required, "runtime_target", "compensate"], path);
 
   const argsRaw = value["args"];
   if (!Array.isArray(argsRaw)) throw new PlanParseError(`${path}.args`, "expected array");
 
-  return {
+  const call: PlannedCall = {
     id: assertNonNegInt(value["id"], `${path}.id`),
     line: assertNonNegInt(value["line"], `${path}.line`),
     col: assertNonNegInt(value["col"], `${path}.col`),
@@ -158,6 +169,13 @@ function parsePlannedCall(value: unknown, path: string): PlannedCall {
     writes: value["writes"] === null ? null : parseFootprint(value["writes"], `${path}.writes`),
     stage: assertNullOrNonNegInt(value["stage"], `${path}.stage`),
   };
+  if (typeof value["runtime_target"] === "boolean") {
+    call.runtime_target = value["runtime_target"];
+  }
+  if (typeof value["compensate"] === "string" || value["compensate"] === null) {
+    call.compensate = value["compensate"] as string | null;
+  }
+  return call;
 }
 
 function parsePlannedArg(value: unknown, path: string): PlannedArg {

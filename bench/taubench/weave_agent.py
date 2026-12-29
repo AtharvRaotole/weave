@@ -90,7 +90,8 @@ class WeaveAgent(Agent):
         info = reset.info.model_dump()
         state = {"done": False, "reward": 0.0, "info": None, "tool_calls": 0, "scripts": 0, "script_errors": 0}
         tool = weave.WeaveTool(make_functions(env, state, cached_return_shapes(env)), max_wall_time_ms=60_000,
-                               conversational=True, persist_variables=True)
+                               conversational=True, persist_variables=True,
+                               allow_runtime_write_targets=True)
         tools = [tool.chat_tool()]
         messages: List[Dict[str, Any]] = [{"role": "system", "content": self.wiki},
                                           {"role": "user", "content": reset.observation}]

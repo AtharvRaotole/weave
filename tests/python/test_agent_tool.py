@@ -31,7 +31,7 @@ SENT: list = []
 
 
 def make():
-    return weave.WeaveTool([get_user, send])
+    return weave.WeaveTool([get_user, send], approve=lambda plan: True)
 
 
 def test_definitions_describe_functions_and_rules():
@@ -515,17 +515,23 @@ def test_write_gate_pauses_after_a_failed_call_and_counts_user_text():
 
 def test_write_gate_is_opt_in_and_replays():
     log, fns = _gate_tools()
-    assert not weave.WeaveTool(fns).run('rm(ls()[1])').startswith("[paused")
+    denied = weave.WeaveTool(fns).run('rm(ls()[1])')
+    assert denied.startswith("[policy denied]") and "run time" in denied
+    assert log == []
+    legacy = weave.WeaveTool(fns, legacy_defaults=True)
+    assert not legacy.run('rm(ls()[1])').startswith("[paused")
     assert log == ["report_2026.txt"]
+    log.clear()
     tool = weave.WeaveTool(fns, write_gate="flow")
     src = 'x = ls()\ntry:\n    rm(x[1])\nexcept ToolError:\n    print("held")\n'
+    out = tool.run(src)
+    assert "held" in out and log == []
     result = tool.engine.run(src)
-    assert result.stdout == "held\n" and log == ["report_2026.txt"]
     replayed = tool.engine.replay(src, result.trace_json())  # the refusal is recorded like any tool error
-    assert replayed.stdout == result.stdout and log == ["report_2026.txt"]
+    assert replayed.stdout == result.stdout
 
 
-def test_write_gate_choice_mode_pauses_only_picks_from_lists():
+def test_write_gate_choice_mode_pauses_runtime_derived_writes():
     @weave.declare(effect="read")
     def price(symbol: str) -> dict:
         return {"price": 227.16}
@@ -536,9 +542,10 @@ def test_write_gate_choice_mode_pauses_only_picks_from_lists():
 
     log, fns = _gate_tools()
     tool = weave.WeaveTool(fns + [price, buy], write_gate="choice")
-    assert tool.run('print(buy(price("A")["price"]))') == "{'ok': True}\n"  # a single looked-up value passes
+    paused = tool.run('print(buy(price("A")["price"]))')
+    assert paused.startswith("[paused before buy(")  # a single looked-up value is still runtime-derived
     out = tool.run('rm(ls()[1])')
-    assert "was picked from a list you have not seen" in out and log == []
+    assert out.startswith("[paused before") and log == []
     assert "The request is not finished" in out
 
 

@@ -2,8 +2,8 @@
 
 Weave can enforce **plan-level policy**, issue **cryptographic approval
 receipts**, and record **idempotent writes** before any host side effect runs.
-All of this is optional, standard-library-first, and backward compatible with
-existing `WeaveTool(..., approve=..., write_gate=...)` hosts.
+Safe defaults are on for `WeaveTool`. Pass `legacy_defaults=True` to restore
+the 1.4.1 behavior.
 
 Related: [production](production.md), [privacy](privacy.md),
 [observability](observability.md),
@@ -16,7 +16,9 @@ Related: [production](production.md), [privacy](privacy.md),
 | Policy engine | `WeaveTool(..., policy=...)` | After static check, before any tool call | `deny` / evaluator errors abort; messages redact host exceptions |
 | Human / host approval | `approve=` (existing) | Writing plans, or whenever policy returns `require_approval` | `[not approved]`; approval exceptions redact like tools |
 | Approval receipt | automatic when a writing plan is allowed; HMAC when `receipt_secret=` is set | Issued after policy/approve; re-hashed and verified immediately before execution | Fail closed on plan-hash / HMAC mismatch |
-| Write ledger | `write_ledger=` | Around each `reversible` / `irreversible` call | `committed` returns the stored result only when tool/args match; `pending` / `indeterminate` / `failed` / identity mismatch refuse to double-fire |
+| Write ledger | on by default; `write_ledger=` to replace it | Around each `reversible` / `irreversible` call | `committed` returns the stored result only when tool/args match; `pending` / `indeterminate` / `failed` / identity mismatch refuse to double-fire |
+| Runtime write targets | on by default | Before any call, unless `approve=`, `write_gate=`, or `allow_runtime_write_targets=True`. A computed payload on a literal target is allowed. If `writes=` is omitted, any non-literal argument is treated as a possible target. | `[policy denied]` |
+| Effect capability | on by default | Around each in-process tool call | A read-labeled tool that calls `weave.note_write` is halted |
 
 Nothing here changes scripts that only read, unless a policy explicitly
 `require_approval`s them.
@@ -89,12 +91,17 @@ unless it is a `weave.ToolError` or the tool was constructed with `debug=True`.
 
 ### `RulePolicy` (zero dependencies)
 
-Declarative first-match rules over the static plan:
+Declarative rules over the static plan. The default combining rule is
+deny-overrides: any matching deny wins over allow. Pass
+`combining="first_match"` for the old first-applicable order.
+`overlapping_rules()` lists rule pairs that can both match and disagree.
 
 - `tools={"charge", "refund"}` — plan mentions at least one of these tools
 - `effects={"irreversible"}` — plan mentions at least one of these effect classes
 - `max_writes=N` / `max_calls=N` — match when the plan's write/call **upper bound**
-  exceeds `N`
+  exceeds `N`. If that bound is unknown (`max_count` or `max_calls` is `None`
+  because a loop length is known only at run time), the rule matches. The
+  budget fails closed instead of treating the unknown count as 0.
 - `arg_predicate=fn` — `fn(call_dict) -> bool`; rule matches if any call is true
 - `default="allow" | "deny"` when no rule matches
 
