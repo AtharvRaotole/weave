@@ -329,6 +329,7 @@ class RemoteFixture:
                 functions,
                 engine=McpEngine(self) if path == "weave_mcp" else None,
                 max_output_chars=1_000_000,
+                allow_runtime_write_targets=True,
             )
             import weave._native
             import weave.agent_tool

@@ -68,7 +68,15 @@ def weave_tool(world, *, pipeline_loops=True, footprints=True, tools=TOOLS, fps=
         fn.__weave_returns__ = returns
         fp = fps.get(name, {}) if footprints else {}
         functions.append(declare(effect=effect, **fp)(fn))
-    tool = WeaveTool(functions, max_wall_time_ms=60_000, max_output_chars=20_000, compact=compact)
+    # Benchmark tasks write to ids returned by reads. That is the host opt-in,
+    # not a change to the WeaveTool default.
+    tool = WeaveTool(
+        functions,
+        max_wall_time_ms=60_000,
+        max_output_chars=20_000,
+        compact=compact,
+        allow_runtime_write_targets=True,
+    )
     if not pipeline_loops:
         tool.engine.set_limits(pipeline_loops=False)
     return tool
