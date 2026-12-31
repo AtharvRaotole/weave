@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+- The default write ledger no longer treats a backend error result as a
+  committed write. A dict with a non-null `error` value, or a non-null value
+  under a declared `error_key`, is stored as failed and is not replayed. The
+  next identical call runs against the backend again. `{"error": None}` stays
+  a success. A committed write is still replayed and is not executed twice,
+  including an irreversible write. A raised exception, timeout, or transport
+  failure stays indeterminate, and the next identical call is refused.
+  `legacy_defaults=True` is unchanged: it does not install a write ledger.
+
 ## [1.5.0] - 2026-12-29
 
 - Safe defaults for `WeaveTool`: write ledger on, deny-overrides policy
