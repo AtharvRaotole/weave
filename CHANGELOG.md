@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-31
+
 - The default write ledger no longer treats a backend error result as a
   committed write. A dict with a non-null `error` value, or a non-null value
   under a declared `error_key`, is stored as failed and is not replayed. The
