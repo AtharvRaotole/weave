@@ -1192,8 +1192,10 @@ class WriteLedger(Protocol):
         """Insert ``pending`` or return the existing row.
 
         Returns ``(record, created)``. ``created`` is True only when this call
-        inserted the pending row; callers that see ``created=False`` must not
-        invoke the side effect. Stored ``tool_name`` / ``plan_hash`` /
+        inserted the pending row or reclaimed a ``failed`` row; callers that
+        see ``created=False`` must not invoke the side effect. A ``failed``
+        row is a definite error result, not a committed write, so the next
+        identical call may run again. Stored ``tool_name`` / ``plan_hash`` /
         ``args_hash`` identify the write for collision checks.
         """
 
@@ -1210,6 +1212,39 @@ class WriteLedger(Protocol):
         self, key: str, status: WriteStatus, result: Any = None, error: str | None = None
     ) -> WriteRecord:
         ...
+
+
+def write_result_is_error(func: Callable, value: Any) -> bool:
+    """True when a write returned a definite backend failure.
+
+    The backend reported failure as a value, so the write did not commit.
+    Detection follows the existing error conventions:
+
+    * If the tool declares ``error_key``, a dict whose value under that key
+      is not ``None`` is an error. ``None`` under the key is a success, which
+      matches ``weave.declare(error_key=...)``.
+    * If the tool declares no ``error_key``, a dict with an ``"error"`` key
+      whose value is not ``None`` is an error. This is the BFCL-style
+      ``{"error": "..."}`` result. ``{"error": None}`` is a success.
+
+    A raised exception is not classified here. The caller cannot tell whether
+    the write landed, so the ledger keeps that outcome indeterminate.
+    """
+    if not isinstance(value, dict):
+        return False
+    meta = getattr(func, "__weave__", None) or {}
+    key = meta.get("error_key") or "error"
+    if key not in value:
+        return False
+    return value.get(key) is not None
+
+
+def _error_result_message(func: Callable, value: Any) -> str:
+    meta = getattr(func, "__weave__", None) or {}
+    key = meta.get("error_key") or "error"
+    detail = value.get(key) if isinstance(value, dict) else value
+    name = getattr(func, "__name__", "tool")
+    return f"{name} returned an error result: {detail}"
 
 
 def _serialize_result(value: Any) -> Any:
@@ -1248,6 +1283,12 @@ class MemoryWriteLedger:
         with self._lock:
             existing = self._rows.get(key)
             if existing is not None:
+                if existing.status == "failed":
+                    existing.status = "pending"
+                    existing.result = None
+                    existing.error = None
+                    existing.updated_at = _utc_now_iso()
+                    return WriteRecord(**existing.to_dict()), True
                 return WriteRecord(**existing.to_dict()), False
             row = WriteRecord(
                 key=key,
@@ -1389,6 +1430,22 @@ class SqliteWriteLedger:
                     (key,),
                 ).fetchone()
                 if existing is not None:
+                    if existing["status"] == "failed":
+                        now = _utc_now_iso()
+                        self._conn.execute(
+                            "UPDATE write_ledger SET status = 'pending', result_json = NULL, "
+                            "error = NULL, updated_at = ? WHERE key = ?",
+                            (now, key),
+                        )
+                        self._conn.execute("COMMIT")
+                        return WriteRecord(
+                            key=key,
+                            status="pending",
+                            tool_name=existing["tool_name"],
+                            plan_hash=existing["plan_hash"] if "plan_hash" in existing.keys() else "",
+                            args_hash=existing["args_hash"] if "args_hash" in existing.keys() else "",
+                            updated_at=now,
+                        ), True
                     self._conn.execute("COMMIT")
                     return self._row(existing), False
                 now = _utc_now_iso()
@@ -1528,7 +1585,13 @@ class SqliteWriteLedger:
 
 
 class LedgerGuard:
-    """Per-run wrapper that deduplicates reversible/irreversible tool calls."""
+    """Per-run wrapper that deduplicates reversible/irreversible tool calls.
+
+    A committed success is replayed and never executed again. An error result
+    (see :func:`write_result_is_error`) is stored as ``failed`` and is not
+    replayed; the next identical call executes. A raised exception, timeout,
+    or transport failure stays ``indeterminate`` and the next call is refused.
+    """
 
     def __init__(
         self,
@@ -1604,10 +1667,11 @@ class LedgerGuard:
                 if existing.status == "committed":
                     set_ledger_status("replayed")
                     return existing.result
-                set_ledger_status("indeterminate")
-                raise IndeterminateWriteError(
-                    f"refusing to re-run {name}: ledger status is {existing.status} for this write"
-                )
+                if existing.status != "failed":
+                    set_ledger_status("indeterminate")
+                    raise IndeterminateWriteError(
+                        f"refusing to re-run {name}: ledger status is {existing.status} for this write"
+                    )
 
             begun, created = guard.ledger.begin(
                 key,
@@ -1639,6 +1703,18 @@ class LedgerGuard:
                 except Exception:  # noqa: BLE001
                     pass
                 raise
+            if write_result_is_error(func, value):
+                try:
+                    guard.ledger.fail(key, error=_error_result_message(func, value))
+                except Exception:
+                    set_ledger_status("indeterminate")
+                    try:
+                        guard.ledger.mark_indeterminate(key, error=f"{name} error result not recorded")
+                    except Exception:  # noqa: BLE001
+                        pass
+                    raise
+                set_ledger_status("failed")
+                return value
             try:
                 guard.ledger.commit(key, value)
             except Exception:
