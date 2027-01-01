@@ -1,11 +1,11 @@
-# weave-lang 1.5.4 Benchmark Results
+# Current Benchmark Results
 
 > **Fairness ablation:** the native rows below used BFCL's default prompt, while the
 > Weave arm carried the `recover_v3` recovery prompt. With the same prompt given to
 > native function calling, native matches Weave on BFCL accuracy in rounds 9 and 15
 > and is ahead on round 16 (136/326 vs 118/326). See `ablation-native-recover/`.
 
-All 12 model benchmark runs executed on Azure AI Foundry (`https://atharvraotole-4504-resource.services.ai.azure.com/openai/v1`) with `gpt-4.1-2025-04-14` (deployment `gpt-4.1`) and `gpt-5.4-mini-2026-03-17` (deployment `gpt-5.4-mini`), using the installed `weave-lang` 1.5.4 package. The code is unchanged since these runs. BFCL Weave arms used `--weave-config compact,learned,trace,typecheck,gatechoice,errkey,recover_v3`.
+All 12 model benchmark runs executed on Azure AI Foundry (`https://atharvraotole-4504-resource.services.ai.azure.com/openai/v1`) with `gpt-4.1-2025-04-14` (deployment `gpt-4.1`) and `gpt-5.4-mini-2026-03-17` (deployment `gpt-5.4-mini`), on the current Weave code. Releases since these runs changed documentation only. BFCL Weave arms used `--weave-config compact,learned,trace,typecheck,gatechoice,errkey,recover_v3`.
 
 - **Total spend:** **$14.6493** list-price USD ($12.0287 in `run_all.sh` + $2.6206 in `run_r16b.sh`).
 - **Run health:** All 12 runs exited 0 with **0 trials skipped for budget**. Two provider errors occurred across the 1,252 trials: Azure usage-policy HTTP 400 on `multi_turn_miss_func_13` (Weave arm, both seed 2026 and seed 2027), counted as failures with no retries.

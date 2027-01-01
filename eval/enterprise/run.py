@@ -1361,7 +1361,7 @@ def main() -> int:
     parser.add_argument(
         "--label",
         default="unlabeled",
-        help="Result label, e.g. released-1.4.1 or fixed-unreleased",
+        help="Result label, e.g. current or fixed-unreleased",
     )
     parser.add_argument(
         "--out-dir",

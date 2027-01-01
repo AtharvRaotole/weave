@@ -3,7 +3,7 @@
 set -uo pipefail
 export WEAVE_BENCH_LIVE=1
 export PYTHONPATH=/workspace/weave-review/python:/workspace/weave-review
-PY=/workspace/bench-1.5.0/venv/bin/python
+PY=/workspace/bench-earlier/venv/bin/python
 BASE="https://atharvraotole-4504-resource.services.ai.azure.com/openai/v1"
 OUT=/workspace/research/confirm_runs
 cd /workspace/weave-review

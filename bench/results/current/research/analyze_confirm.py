@@ -91,8 +91,8 @@ def analyze(label, tags, old_dirs=None):
                          "old_only": sum(1 for k in keys if old[k] and not new[k])}
     return out
 
-r15_old = sorted(glob.glob("/workspace/bench-1.5.0/analysis/r15-recovered/*"))
-r16_old = [d for d in sorted(glob.glob("/workspace/bench-1.5.0/analysis/r16-recovered/*")) if "long_context" in d]
+r15_old = sorted(glob.glob("/workspace/bench-earlier/analysis/r15-recovered/*"))
+r16_old = [d for d in sorted(glob.glob("/workspace/bench-earlier/analysis/r16-recovered/*")) if "long_context" in d]
 res = {
     "r15": analyze("R15 lc100r15", ["-confirm-r15-rep0", "-confirm-r15-rep1"], r15_old),
     "r16": analyze("R16 lc39r16", ["-confirm-r16lc-rep0", "-confirm-r16lc-rep1"], r16_old),

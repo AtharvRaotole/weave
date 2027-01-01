@@ -74,7 +74,7 @@ def collect():
     # weave-lang live Azure runs.
     fan = {"weave": [0, 0], "native": [0, 0]}
     per_model = []
-    for d in sorted(glob.glob(os.path.join(ROOT, "bench/results/v152/confirm9/*"))):
+    for d in sorted(glob.glob(os.path.join(ROOT, "bench/results/current/confirm9/*"))):
         if not os.path.isfile(os.path.join(d, "rows.jsonl")):
             continue
         rs = rows(os.path.relpath(os.path.join(d, "rows.jsonl"), ROOT))
@@ -92,14 +92,14 @@ def collect():
         "note": "; ".join(f"{m}: {w[0]}/{w[1]} vs {n[0]}/{n[1]}" for m, w, n in per_model),
     })
 
-    rs = rows(one("bench/results/v152/r9-gpt41/*/rows.jsonl"))
+    rs = rows(one("bench/results/current/r9-gpt41/*/rows.jsonl"))
     groups.append({
         "label": "BFCL, GPT-4.1",
         "weave": passed(rs, "arm", "weave"), "native": passed(rs, "arm", "native"),
         "expect": ((47, 60), (33, 60)),
     })
 
-    rs = rows(one("bench/results/v152/r9-gpt54mini/*/rows.jsonl"))
+    rs = rows(one("bench/results/current/r9-gpt54mini/*/rows.jsonl"))
     groups.append({
         "label": "BFCL, GPT-5.4 mini",
         "weave": passed(rs, "arm", "weave"), "native": passed(rs, "arm", "native"),
@@ -108,7 +108,7 @@ def collect():
 
     r15_rows = []
     for rep in (0, 1):
-        r15_rows.extend(rows(one(f"bench/results/v152/r15/*-r15-rep{rep}/rows.jsonl")))
+        r15_rows.extend(rows(one(f"bench/results/current/r15/*-r15-rep{rep}/rows.jsonl")))
     groups.append({
         "label": "BFCL long context, round 15",
         "weave": passed(r15_rows, "arm", "weave"), "native": passed(r15_rows, "arm", "native"),
@@ -118,7 +118,7 @@ def collect():
     r16_rows = []
     for rep in (0, 1):
         for ab in ("lc", "mp", "mf"):
-            r16_rows.extend(rows(one(f"bench/results/v152/r16/*-r16-{ab}-rep{rep}/rows.jsonl")))
+            r16_rows.extend(rows(one(f"bench/results/current/r16/*-r16-{ab}-rep{rep}/rows.jsonl")))
     groups.append({
         "label": "BFCL confirmation, round 16",
         "weave": passed(r16_rows, "arm", "weave"), "native": passed(r16_rows, "arm", "native"),

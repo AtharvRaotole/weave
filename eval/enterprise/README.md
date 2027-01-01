@@ -36,11 +36,11 @@ From the repository root, with the local `weave-lang` package installed
 
 ```bash
 cargo build -p weave-cli --release --locked
-WEAVE_BIN="$PWD/target/release/weave" python eval/enterprise/run.py --label released-1.5.2 --out-dir eval/enterprise/results/released-1.5.2
+WEAVE_BIN="$PWD/target/release/weave" python eval/enterprise/run.py --label current --out-dir eval/enterprise/results/current
 ```
 
-The current published run is in `results/released-1.5.2/`, executed against the installed
-`weave-lang` 1.5.4 wheel. The code is unchanged since that run. On the 53-case set it recorded 28 caught statically,
+The current published run is in `results/current/`, executed on the current
+Weave code. Releases since that run changed documentation only. On the 53-case set it recorded 28 caught statically,
 8 caught at runtime, 10 not caught / host, and 7 safe path. Use the same
 command with a different `--label` and `--out-dir` after a code change. Do not
 mix labels.

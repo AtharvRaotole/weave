@@ -2,10 +2,10 @@
 # Native + RECOVER_V3 fairness ablation. Native arm only; published Weave rows are reused.
 set -uo pipefail
 export WEAVE_BENCH_LIVE=1
-A=/workspace/bench-1.5.2/ablation_native_recover
+A=/workspace/bench-current/ablation_native_recover
 cd $A/src
 export PYTHONPATH=$A/src
-PY=/workspace/bench-1.5.2/venv/bin/python
+PY=/workspace/bench-current/venv/bin/python
 BASE="https://atharvraotole-4504-resource.services.ai.azure.com/openai/v1"
 MINI="--allow-live --model gpt-5.4-mini-2026-03-17 --effort none --base-url $BASE --api-key-env AZURE_OPENAI_API_KEY --deployment gpt-5.4-mini --arms native --repeats 1 --workers 4 --reserve-usd 0.05 --cache-key --native-recover-v3 --capture-requests"
 echo "HEAD $(git rev-parse HEAD) $(date)"

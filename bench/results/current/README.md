@@ -1,6 +1,7 @@
-# weave-lang 1.5.4 live results
+# Current live results
 
-These folders are the current published benchmark runs for weave-lang 1.5.4.
+These folders are the current published benchmark runs, made on the current Weave code.
+Releases since these runs changed documentation only.
 `results.md` is the written summary. Pass counts were recounted from each
 `rows.jsonl`.
 
