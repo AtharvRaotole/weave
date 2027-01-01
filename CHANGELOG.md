@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.5.3] - 2027-01-01
+
+- Documentation only; no code changes. The README now shows the BFCL results
+  with native function calling given the same `recover_v3` recovery prompt
+  that the Weave arm uses.
+
 ## [1.5.2] - 2027-01-01
 
 - Large tool results shown back to the model keep their structure: top-level

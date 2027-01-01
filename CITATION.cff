@@ -7,7 +7,7 @@ authors:
     given-names: Atharv
 repository-code: "https://github.com/AtharvRaotole/weave"
 license: MIT
-version: 1.5.2
+version: 1.5.3
 date-released: 2027-01-01
 keywords: [agents, llm, tool-calling, function-calling, mcp, scheduler, rust]
 preferred-citation:
