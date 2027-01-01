@@ -29,7 +29,7 @@ BFCL multi-turn pass (`_evaluate_single_multi_turn_entry` valid), as in the publ
 ## Comparisons
 - Primary: Weave (published) vs native+RECOVER_V3, paired on the same (task, repeat). Difference in pass rate
   (Weave minus native+prompt) with a paired bootstrap 95% CI (resample tasks, 10,000 resamples, seed 2026, per-task
-  mean over repeats), and exact two-sided McNemar over all paired trials. Same procedure as `analyze_152.py`.
+  mean over repeats), and exact two-sided McNemar over all paired trials. Same procedure as `analyze_current.py`.
 - Secondary: native+RECOVER_V3 vs published native (default prompt), same pairing and tests: the prompt's own effect.
 - Descriptive: tokens and list-price cost ratios (Weave / native+prompt), empty-turn failures
   (`empty_turn` in error_type), model calls.

@@ -1,6 +1,6 @@
-# Enterprise evaluation (unlabeled)
+# Enterprise evaluation (current)
 
-weave-lang version reported by the package: `1.5.4` (the code is unchanged since this run)
+Run on the current Weave code; releases since this run changed documentation only.
 Cases run: 53
 
 Counts below are taken from this run. `safe_path` means the case was a

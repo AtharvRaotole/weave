@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Analysis of the native+RECOVER_V3 ablation against the published 1.5.2 Weave and native rows.
-Same statistics as bench/results/v152/analyze_152.py: task-resampled bootstrap (10,000, seed 2026) and exact
+"""Analysis of the native+RECOVER_V3 ablation against the published Weave and native rows.
+Same statistics as bench/results/current/analyze_current.py: task-resampled bootstrap (10,000, seed 2026) and exact
 two-sided McNemar over all paired (task, repeat) trials."""
 import glob, json, math, random
 from collections import defaultdict
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent  # bench/results/v152/ablation-native-recover
+HERE = Path(__file__).resolve().parent  # bench/results/current/ablation-native-recover
 A = HERE  # ablation runs
-B = HERE.parent  # published 1.5.2 runs in bench/results/v152
+B = HERE.parent  # published runs in bench/results/current
 
 def rows(d):
     return [json.loads(l) for l in (Path(d) / "rows.jsonl").read_text().splitlines() if l.strip()]

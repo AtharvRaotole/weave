@@ -1,9 +1,9 @@
 # Benchmarks
 
-## Current results: weave-lang 1.5.4
+## Current results
 
-These are the current published results. They are live Azure AI Foundry runs of
-installed `weave-lang` 1.5.4. Models are
+These are the current published results. They are live Azure AI Foundry runs on the current Weave
+code; releases since these runs changed documentation only. Models are
 `gpt-4.1-2025-04-14` (deployment `gpt-4.1`) and `gpt-5.4-mini-2026-03-17`
 (deployment `gpt-5.4-mini`). BFCL Weave arms used
 `compact,learned,trace,typecheck,gatechoice,errkey,recover_v3`. Pass counts
@@ -30,8 +30,8 @@ By category, round 16 against native with the default prompt is `long_context`
 36/78 vs 20/78, `miss_param` 47/114 vs 42/114, and `miss_func` 35/134 vs 29/134.
 Two provider errors occurred, both on `multi_turn_miss_func_13` in the Weave
 arm, and both are counted as failures. Raw rows, traces, and the analysis
-script are in `bench/results/v152/`. The enterprise run used the installed
-1.5.4 wheel and is recorded in `eval/enterprise/results/released-1.5.2/`.
+script are in `bench/results/current/`. The enterprise run used the current
+Weave code and is recorded in `eval/enterprise/results/current/`.
 
 ### BFCL with the same recovery prompt on native function calling
 
@@ -43,7 +43,7 @@ harness flags are `--native-recover-v3` and `--capture-requests`. The captured
 requests were used to check that every native request carried the prompt, and
 they are not committed because they repeat the full conversation on every
 call. The plan was written before the runs and is in
-`bench/results/v152/ablation-native-recover/prereg.md`. Round 16 was added
+`bench/results/current/ablation-native-recover/prereg.md`. Round 16 was added
 after the round 15 and round 9 results were read.
 
 | Round | Weave | Native | Native with the prompt | Weave minus native with the prompt |
@@ -78,7 +78,7 @@ On the shorter round 9 tasks, token and cost use is close to native.
 
 The fan-out confirm9 result and the 53-case enterprise evaluation did not use
 this prompt, and they are unchanged. Full tables, rows and the analysis script
-are in `bench/results/v152/ablation-native-recover/`. The ablation cost
+are in `bench/results/current/ablation-native-recover/`. The ablation cost
 $8.95 at list price, and no trial was skipped for budget.
 
 ## Run the local benchmarks

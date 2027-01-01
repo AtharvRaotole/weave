@@ -1,6 +1,6 @@
 # Enterprise evaluation (fixed-unreleased)
 
-weave-lang version reported by the package: `1.4.1`
+An earlier enterprise run, kept for comparison. The current published run is in `../current/`.
 Cases run: 50
 
 Counts below are taken from this run. `safe_path` means the case was a

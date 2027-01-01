@@ -4,7 +4,7 @@ The published BFCL Weave arm carries the `recover_v3` recovery prompt in
 its `run_weave` tool description. The published native arm used BFCL's default
 prompt. This ablation reruns only the native arm, with the exact `recover_v3`
 text inserted once as a system message at the start of the conversation. The
-published Weave and native rows in `bench/results/v152/` are reused for the
+published Weave and native rows in `bench/results/current/` are reused for the
 comparison.
 
 - `prereg.md`: the plan, written before the runs, with two amendments that add round 16.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 import json, os, subprocess, sys, glob
 from pathlib import Path
-A = Path("/workspace/bench-1.5.2/ablation_native_recover")
+A = Path("/workspace/bench-current/ablation_native_recover")
 CAP = 2.60
 env = dict(os.environ, WEAVE_BENCH_LIVE="1", WEAVE_BENCH_NET="1", PYTHONPATH=str(A/"src"))
 head = subprocess.check_output(["git","rev-parse","HEAD"],cwd=A/"src",text=True).strip()
@@ -30,7 +30,7 @@ for c,cat,tasks,prev,n in cats:
     # Keep enough reserve for later categories while giving this one ample room.
     budget=min(remaining-0.10, max(prev*1.35, remaining-later*0.9))
     budget=round(min(budget, remaining-0.10),4)
-    cmd=["/workspace/bench-1.5.2/venv/bin/python","-m","bench.bfcl.run","--allow-live",
+    cmd=["/workspace/bench-current/venv/bin/python","-m","bench.bfcl.run","--allow-live",
          "--model","gpt-5.4-mini-2026-03-17","--effort","none",
          "--base-url","https://atharvraotole-4504-resource.services.ai.azure.com/openai/v1",
          "--api-key-env","AZURE_OPENAI_API_KEY","--deployment","gpt-5.4-mini",

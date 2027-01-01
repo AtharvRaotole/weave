@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Complete analysis for 1.5.2 benchmark suite vs 1.5.0 baseline."""
+"""Complete analysis for the current benchmark suite."""
 import glob, json, math, random
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -149,33 +149,33 @@ def main():
         assert len(ms) == 1, f"Expected 1 match for {pat}, got {ms}"
         return ms[0]
 
-    c9_41 = analyze_confirm9(find_one("confirm9/*gpt-4.1*v152-azure"))
-    c9_mini = analyze_confirm9(find_one("confirm9/*gpt-5.4-mini*v152-azure-w4"))
-    r9_41 = analyze_bfcl_runs([(0, find_one("r9-gpt41/*v152-r9-mtb60"))])
-    r9_mini = analyze_bfcl_runs([(0, find_one("r9-gpt54mini/*v152-r9-mtb60"))])
+    c9_41 = analyze_confirm9(find_one("confirm9/*gpt-4.1*current-azure"))
+    c9_mini = analyze_confirm9(find_one("confirm9/*gpt-5.4-mini*current-azure-w4"))
+    r9_41 = analyze_bfcl_runs([(0, find_one("r9-gpt41/*current-r9-mtb60"))])
+    r9_mini = analyze_bfcl_runs([(0, find_one("r9-gpt54mini/*current-r9-mtb60"))])
     r15 = analyze_bfcl_runs([
-        (0, find_one("r15/*v152-r15-rep0")),
-        (1, find_one("r15/*v152-r15-rep1")),
+        (0, find_one("r15/*current-r15-rep0")),
+        (1, find_one("r15/*current-r15-rep1")),
     ])
     r16_lc = analyze_bfcl_runs([
-        (0, find_one("r16/*v152-r16-lc-rep0")),
-        (1, find_one("r16/*v152-r16-lc-rep1")),
+        (0, find_one("r16/*current-r16-lc-rep0")),
+        (1, find_one("r16/*current-r16-lc-rep1")),
     ])
     r16_mp = analyze_bfcl_runs([
-        (0, find_one("r16/*v152-r16-mp-rep0")),
-        (1, find_one("r16/*v152-r16-mp-rep1")),
+        (0, find_one("r16/*current-r16-mp-rep0")),
+        (1, find_one("r16/*current-r16-mp-rep1")),
     ])
     r16_mf = analyze_bfcl_runs([
-        (0, find_one("r16/*v152-r16-mf-rep0")),
-        (1, find_one("r16/*v152-r16-mf-rep1")),
+        (0, find_one("r16/*current-r16-mf-rep0")),
+        (1, find_one("r16/*current-r16-mf-rep1")),
     ])
     r16_all = analyze_bfcl_runs([
-        (0, find_one("r16/*v152-r16-lc-rep0")),
-        (1, find_one("r16/*v152-r16-lc-rep1")),
-        (0, find_one("r16/*v152-r16-mp-rep0")),
-        (1, find_one("r16/*v152-r16-mp-rep1")),
-        (0, find_one("r16/*v152-r16-mf-rep0")),
-        (1, find_one("r16/*v152-r16-mf-rep1")),
+        (0, find_one("r16/*current-r16-lc-rep0")),
+        (1, find_one("r16/*current-r16-lc-rep1")),
+        (0, find_one("r16/*current-r16-mp-rep0")),
+        (1, find_one("r16/*current-r16-mp-rep1")),
+        (0, find_one("r16/*current-r16-mf-rep0")),
+        (1, find_one("r16/*current-r16-mf-rep1")),
     ])
 
     summary = {
@@ -185,8 +185,8 @@ def main():
         "r16_all": r16_all, "r16_lc": r16_lc, "r16_mp": r16_mp, "r16_mf": r16_mf,
         "total_usd": c9_41["total_usd"] + c9_mini["total_usd"] + r9_41["total_usd"] + r9_mini["total_usd"] + r15["total_usd"] + r16_all["total_usd"],
     }
-    (root / "analysis_152.json").write_text(json.dumps(summary, indent=2))
-    print(f"TOTAL 1.5.2 SPEND: ${summary['total_usd']:.4f}")
+    (root / "analysis_current.json").write_text(json.dumps(summary, indent=2))
+    print(f"TOTAL SPEND: ${summary['total_usd']:.4f}")
     print("--- CONFIRM9 ---")
     for name, c in [("GPT-4.1", c9_41), ("GPT-5.4 mini", c9_mini)]:
         w, n = c["modes"]["weave_compact"], c["modes"]["native"]

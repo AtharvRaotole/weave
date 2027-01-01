@@ -126,7 +126,7 @@ Weave ships plan preview, the `WeaveTool(approve=...)` hook, [plan-level policy 
 
 ## Results
 
-The results below are live Azure AI Foundry runs of `weave-lang` 1.5.4. Models are `gpt-4.1-2025-04-14` and `gpt-5.4-mini-2026-03-17`. BFCL Weave arms used `recover_v3`. Every comparison used the same model, tools and settings for Weave and native function calling. The BFCL Weave arm also carries a short recovery prompt (`recover_v3`) in its tool description, while the published native arm used BFCL's default prompt. A follow-up ablation gave native function calling the same recovery prompt, as one system message. Raw rows are in `bench/results/v152/` and `bench/results/v152/ablation-native-recover/`.
+The results below are live Azure AI Foundry runs with GPT-4.1 and GPT-5.4 mini on the current Weave code; releases since these runs changed documentation only. Both arms used the same model, tools and settings; on BFCL, the Weave arm carries a short recovery prompt (`recover_v3`), so native function calling was also run with the same prompt for a fair comparison. Raw rows and the exact model versions are in `bench/results/current/` and `bench/results/current/ablation-native-recover/`.
 
 ![Tasks passed: Weave, native function calling, and native function calling with the recovery prompt](https://raw.githubusercontent.com/AtharvRaotole/weave/main/assets/readme-results.png)
 
