@@ -92,6 +92,19 @@ def metered(handler, meter, effort, cache_key=None, deployment=None):
     handler.client.chat.completions.create = create
 
 
+def prepend_native_recover_v3(handler):
+    """--native-recover-v3: the native handler gets the Weave arm's RECOVER_V3 text once, as a system message."""
+    from bench.bfcl.weave_arm import RECOVER_V3
+    _add_first = handler.add_first_turn_message_FC
+
+    def add_first_turn_message_FC(inference_data, first_turn_message, _orig=_add_first):
+        inference_data = _orig(inference_data, first_turn_message)
+        inference_data["message"].insert(0, {"role": "system", "content": RECOVER_V3})
+        return inference_data
+
+    handler.add_first_turn_message_FC = add_first_turn_message_FC
+
+
 def one_trial(args, arm, entry, gt, repeat):
     from bfcl_eval.eval_checker.eval_runner import _evaluate_single_multi_turn_entry
     from bfcl_eval.model_handler.api_inference.openai_completion import OpenAICompletionsHandler
@@ -113,15 +126,7 @@ def one_trial(args, arm, entry, gt, repeat):
     if arm == "native" and getattr(args, "native_recover_v3", False):
         # Fairness ablation: give BFCL's native handler the same RECOVER_V3 text the Weave arm appends to its
         # run_weave tool description, once, as a system message at the start of the conversation.
-        from bench.bfcl.weave_arm import RECOVER_V3
-        _add_first = handler.add_first_turn_message_FC
-
-        def add_first_turn_message_FC(inference_data, first_turn_message, _orig=_add_first):
-            inference_data = _orig(inference_data, first_turn_message)
-            inference_data["message"].insert(0, {"role": "system", "content": RECOVER_V3})
-            return inference_data
-
-        handler.add_first_turn_message_FC = add_first_turn_message_FC
+        prepend_native_recover_v3(handler)
     t0 = time.time()
     error, extra, result = None, {}, None
     try:

@@ -126,19 +126,24 @@ Python **v1.4.0** ships plan preview, the `WeaveTool(approve=...)` hook, [plan-l
 
 ## Results
 
-The results below are live Azure AI Foundry runs of `weave-lang` 1.5.2. Models are `gpt-4.1-2025-04-14` and `gpt-5.4-mini-2026-03-17`. BFCL Weave arms used `recover_v3`. Every comparison used the same model, tools and settings for Weave and native function calling. Raw rows are in `bench/results/v152/`.
+The results below are live Azure AI Foundry runs of `weave-lang` 1.5.2. Models are `gpt-4.1-2025-04-14` and `gpt-5.4-mini-2026-03-17`. BFCL Weave arms used `recover_v3`. Every comparison used the same model, tools and settings for Weave and native function calling. The BFCL Weave arm also carries a short recovery prompt (`recover_v3`) in its tool description, while the published native arm used BFCL's default prompt. A follow-up ablation gave native function calling the same recovery prompt, as one system message. Raw rows are in `bench/results/v152/` and `bench/results/v152/ablation-native-recover/`.
 
-![Tasks passed: Weave vs. native function calling](https://raw.githubusercontent.com/AtharvRaotole/weave/main/assets/readme-results.png)
+![Tasks passed: Weave, native function calling, and native function calling with the recovery prompt](https://raw.githubusercontent.com/AtharvRaotole/weave/main/assets/readme-results.png)
 
-| Workload | Weave vs. native calls |
-| --- | --- |
-| Fan-out over real services (40 trials, two models) | **39/40 vs. 30/40** passed |
-| BFCL v4 multi-turn, round 9 (60 trials) | GPT-4.1: **47/60 vs. 33/60**. GPT-5.4 mini: **37/60 vs. 24/60**. |
-| BFCL round 15 long context (200 trials) | **117/200 vs. 89/200**, **+14.0 pp** (95% CI [+4.5, +23.5] pp, McNemar p = 0.0008) |
-| BFCL round 16 confirmation (326 trials per arm) | **118/326 vs. 91/326**, **+8.3 pp** (95% CI [+1.8, +15.0] pp, McNemar p = 0.0067). The gain is significant and still below the preregistered +10.0 pp bar. |
-| Enterprise harness (53 cases) | **28** caught statically, **8** caught at runtime, **10** not caught / host, **7** safe path |
+| Workload | Weave | Native | Native with the recovery prompt |
+| --- | ---: | ---: | ---: |
+| Fan-out over real services (40 trials, two models) | **39/40** | 30/40 | not tested |
+| BFCL v4 multi-turn, round 9, GPT-4.1 (60 trials) | **47/60** | 33/60 | 42/60 |
+| BFCL v4 multi-turn, round 9, GPT-5.4 mini (60 trials) | 37/60 | 24/60 | **40/60** |
+| BFCL round 15 long context (200 trials) | **117/200** | 89/200 | 114/200 |
+| BFCL round 16 confirmation (326 trials per arm) | 118/326 | 91/326 | **136/326** |
+| Enterprise harness (53 cases) | 28 caught statically, 8 caught at runtime, 10 not caught / host, 7 safe path | | |
 
-Older rounds stay in the history section of the benchmarks page. The November round 9 GPT-5.4 mini run on an earlier version was 18/60 vs. 27/60. The 1.4.1 Azure rerun was 25/60 vs. 25/60, and round 16 was 113/326 vs. 89/326.
+On BFCL, giving native function calling the same recovery prompt closes most of the published gap. Against native with the prompt, Weave is +8.3 pp on round 9 GPT-4.1, -5.0 pp on round 9 GPT-5.4 mini and +1.5 pp on round 15, and none of these differences is significant. On round 16, native with the prompt is ahead: Weave is -5.5 pp (95% CI -11.3 to +0.3 pp, McNemar p = 0.044), mostly from the missing-function tasks (35/134 vs. 50/134). The prompt alone raises native by 12.5 to 26.7 pp. So these runs do not show Weave passing more BFCL tasks than native function calling with the same prompt.
+
+What holds on BFCL is efficiency on long conversations. On round 15, Weave matches native with the prompt (117/200 vs. 114/200) while using 0.37x the tokens and 0.47x the cost. On the round 16 long-context tasks, Weave passed 36/78 against 33/78 with 0.43x the tokens. The fan-out result and the enterprise evaluation did not use this prompt and are unchanged.
+
+Older rounds stay in the history section of the benchmarks page.
 
 [Run the benchmarks offline](https://github.com/AtharvRaotole/weave/blob/main/docs/benchmarks.md#run-the-local-benchmarks) with scripted planners. The local suite uses temporary databases, Git repositories and a loopback server. Public PyPI lookups and live models have separate opt-ins.
 

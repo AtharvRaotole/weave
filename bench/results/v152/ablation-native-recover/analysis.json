@@ -1,0 +1,1971 @@
+{
+ "R15 GPT-5.4 mini (lc100r15, seeds 2026+2027)": {
+  "health": [
+   {
+    "dir": "20270101T064259Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r15-rep0",
+    "rows": 100,
+    "planned": 100,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 1.91064075
+   },
+   {
+    "dir": "20270101T070120Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r15-rep1",
+    "rows": 100,
+    "planned": 100,
+    "not_run_budget": 0,
+    "seed": 2027,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 1.7149649999999999
+   }
+  ],
+  "weave": {
+   "n": 200,
+   "pass": 117,
+   "tokens": 6851138,
+   "usd": 1.70843595,
+   "calls": 1896,
+   "empty": 1,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native": {
+   "n": 200,
+   "pass": 89,
+   "tokens": 15891488,
+   "usd": 3.109476,
+   "calls": 1892,
+   "empty": 10,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 200,
+   "pass": 114,
+   "tokens": 18451412,
+   "usd": 3.62560575,
+   "calls": 2108,
+   "empty": 0,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 200,
+   "tasks": 100,
+   "x_rate": 0.585,
+   "y_rate": 0.445,
+   "diff_pp": 13.999999999999996,
+   "ci95_pp": [
+    4.5,
+    23.5
+   ],
+   "x_only": 47,
+   "y_only": 19,
+   "mcnemar_p": 0.0007561070639613921
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 200,
+   "tasks": 100,
+   "x_rate": 0.585,
+   "y_rate": 0.57,
+   "diff_pp": 1.5000000000000013,
+   "ci95_pp": [
+    -6.5,
+    9.5
+   ],
+   "x_only": 26,
+   "y_only": 23,
+   "mcnemar_p": 0.7754496546815659
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 200,
+   "tasks": 100,
+   "x_rate": 0.57,
+   "y_rate": 0.445,
+   "diff_pp": 12.499999999999995,
+   "ci95_pp": [
+    4.5,
+    21.0
+   ],
+   "x_only": 38,
+   "y_only": 13,
+   "mcnemar_p": 0.0006210434562277101
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.37130697639833743,
+   "cost": 0.4712139343887569
+  },
+  "ratios_weave_over_native": {
+   "tokens": 0.43111998070916957,
+   "cost": 0.5494288909128098
+  },
+  "provider_error_details": {
+   "weave": [],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 28,
+   "prompt_gain": 25,
+   "share": 0.8928571428571429
+  }
+ },
+ "R9 GPT-5.4 mini (mtb60r9, seed 2026)": {
+  "health": [
+   {
+    "dir": "20270101T072001Z-bfcl-multi_turn_base-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r9-mtb60",
+    "rows": 60,
+    "planned": 60,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.44462385
+   }
+  ],
+  "weave": {
+   "n": 60,
+   "pass": 37,
+   "tokens": 1882403,
+   "usd": 0.50039415,
+   "calls": 578,
+   "empty": 0,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native": {
+   "n": 60,
+   "pass": 24,
+   "tokens": 1795568,
+   "usd": 0.4308309,
+   "calls": 578,
+   "empty": 2,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 60,
+   "pass": 40,
+   "tokens": 2132801,
+   "usd": 0.44462385,
+   "calls": 651,
+   "empty": 0,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 60,
+   "tasks": 60,
+   "x_rate": 0.6166666666666667,
+   "y_rate": 0.4,
+   "diff_pp": 21.666666666666668,
+   "ci95_pp": [
+    8.333333333333332,
+    35.0
+   ],
+   "x_only": 16,
+   "y_only": 3,
+   "mcnemar_p": 0.004425048828125
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 60,
+   "tasks": 60,
+   "x_rate": 0.6166666666666667,
+   "y_rate": 0.6666666666666666,
+   "diff_pp": -4.999999999999993,
+   "ci95_pp": [
+    -16.666666666666664,
+    5.0
+   ],
+   "x_only": 4,
+   "y_only": 7,
+   "mcnemar_p": 0.548828125
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 60,
+   "tasks": 60,
+   "x_rate": 0.6666666666666666,
+   "y_rate": 0.4,
+   "diff_pp": 26.66666666666666,
+   "ci95_pp": [
+    15.0,
+    38.333333333333336
+   ],
+   "x_only": 16,
+   "y_only": 0,
+   "mcnemar_p": 3.0517578125e-05
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.8825966416932475,
+   "cost": 1.1254325425862783
+  },
+  "ratios_weave_over_native": {
+   "tokens": 1.0483607415592169,
+   "cost": 1.161463000912887
+  },
+  "provider_error_details": {
+   "weave": [],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 13,
+   "prompt_gain": 16,
+   "share": 1.2307692307692308
+  }
+ },
+ "R9 GPT-4.1 (mtb60r9, seed 2026)": {
+  "health": [
+   {
+    "dir": "20270101T072535Z-bfcl-multi_turn_base-evidence-gpt-4.1-2025-04-14-abl-native-recover-r9-mtb60",
+    "rows": 60,
+    "planned": 60,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-4.1-2025-04-14"
+    ],
+    "usd": 1.51938
+   }
+  ],
+  "weave": {
+   "n": 60,
+   "pass": 47,
+   "tokens": 1830157,
+   "usd": 1.497818,
+   "calls": 590,
+   "empty": 1,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native": {
+   "n": 60,
+   "pass": 33,
+   "tokens": 1755641,
+   "usd": 1.347448,
+   "calls": 587,
+   "empty": 1,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 60,
+   "pass": 42,
+   "tokens": 2042838,
+   "usd": 1.51938,
+   "calls": 646,
+   "empty": 1,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 60,
+   "tasks": 60,
+   "x_rate": 0.7833333333333333,
+   "y_rate": 0.55,
+   "diff_pp": 23.33333333333333,
+   "ci95_pp": [
+    11.666666666666666,
+    36.666666666666664
+   ],
+   "x_only": 16,
+   "y_only": 2,
+   "mcnemar_p": 0.001312255859375
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 60,
+   "tasks": 60,
+   "x_rate": 0.7833333333333333,
+   "y_rate": 0.7,
+   "diff_pp": 8.333333333333337,
+   "ci95_pp": [
+    -3.3333333333333335,
+    20.0
+   ],
+   "x_only": 9,
+   "y_only": 4,
+   "mcnemar_p": 0.266845703125
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 60,
+   "tasks": 60,
+   "x_rate": 0.7,
+   "y_rate": 0.55,
+   "diff_pp": 14.999999999999991,
+   "ci95_pp": [
+    5.0,
+    25.0
+   ],
+   "x_only": 10,
+   "y_only": 1,
+   "mcnemar_p": 0.01171875
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.8958894439989857,
+   "cost": 0.9858086851215628
+  },
+  "ratios_weave_over_native": {
+   "tokens": 1.0424437570095482,
+   "cost": 1.1115961432277908
+  },
+  "provider_error_details": {
+   "weave": [],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 14,
+   "prompt_gain": 9,
+   "share": 0.6428571428571429
+  }
+ },
+ "R16 long_context lc39r16 (seed 2026)": {
+  "health": [
+   {
+    "dir": "20270101T073138Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc",
+    "rows": 39,
+    "planned": 39,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.62927445
+   }
+  ],
+  "weave": {
+   "n": 39,
+   "pass": 18,
+   "tokens": 1424597,
+   "usd": 0.3513183,
+   "calls": 367,
+   "empty": 0,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native": {
+   "n": 39,
+   "pass": 10,
+   "tokens": 2485556,
+   "usd": 0.5239392,
+   "calls": 351,
+   "empty": 3,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 39,
+   "pass": 16,
+   "tokens": 3135195,
+   "usd": 0.62927445,
+   "calls": 425,
+   "empty": 1,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 39,
+   "tasks": 39,
+   "x_rate": 0.46153846153846156,
+   "y_rate": 0.2564102564102564,
+   "diff_pp": 20.512820512820518,
+   "ci95_pp": [
+    7.6923076923076925,
+    35.8974358974359
+   ],
+   "x_only": 9,
+   "y_only": 1,
+   "mcnemar_p": 0.021484375
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 39,
+   "tasks": 39,
+   "x_rate": 0.46153846153846156,
+   "y_rate": 0.41025641025641024,
+   "diff_pp": 5.128205128205132,
+   "ci95_pp": [
+    -7.6923076923076925,
+    17.94871794871795
+   ],
+   "x_only": 5,
+   "y_only": 3,
+   "mcnemar_p": 0.7265625
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 39,
+   "tasks": 39,
+   "x_rate": 0.41025641025641024,
+   "y_rate": 0.2564102564102564,
+   "diff_pp": 15.384615384615385,
+   "ci95_pp": [
+    0.0,
+    33.33333333333333
+   ],
+   "x_only": 9,
+   "y_only": 3,
+   "mcnemar_p": 0.14599609375
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.4543886424927317,
+   "cost": 0.558291060442705
+  },
+  "ratios_weave_over_native": {
+   "tokens": 0.5731502327849383,
+   "cost": 0.6705325732451398
+  },
+  "provider_error_details": {
+   "weave": [],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 8,
+   "prompt_gain": 6,
+   "share": 0.75
+  }
+ },
+ "R16 miss_param mp57r16 (seed 2026)": {
+  "health": [
+   {
+    "dir": "20270101T073714Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp",
+    "rows": 57,
+    "planned": 57,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.4679223
+   }
+  ],
+  "weave": {
+   "n": 57,
+   "pass": 22,
+   "tokens": 1870837,
+   "usd": 0.45819585,
+   "calls": 622,
+   "empty": 12,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native": {
+   "n": 57,
+   "pass": 21,
+   "tokens": 1913704,
+   "usd": 0.41084129999999996,
+   "calls": 641,
+   "empty": 9,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 57,
+   "pass": 25,
+   "tokens": 2320821,
+   "usd": 0.4679223,
+   "calls": 731,
+   "empty": 11,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 57,
+   "tasks": 57,
+   "x_rate": 0.38596491228070173,
+   "y_rate": 0.3684210526315789,
+   "diff_pp": 1.7543859649122806,
+   "ci95_pp": [
+    -14.035087719298245,
+    17.543859649122805
+   ],
+   "x_only": 11,
+   "y_only": 10,
+   "mcnemar_p": 1.0
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 57,
+   "tasks": 57,
+   "x_rate": 0.38596491228070173,
+   "y_rate": 0.43859649122807015,
+   "diff_pp": -5.263157894736842,
+   "ci95_pp": [
+    -14.035087719298245,
+    1.7543859649122806
+   ],
+   "x_only": 1,
+   "y_only": 4,
+   "mcnemar_p": 0.375
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 57,
+   "tasks": 57,
+   "x_rate": 0.43859649122807015,
+   "y_rate": 0.3684210526315789,
+   "diff_pp": 7.017543859649122,
+   "ci95_pp": [
+    -7.017543859649122,
+    21.052631578947366
+   ],
+   "x_only": 11,
+   "y_only": 7,
+   "mcnemar_p": 0.480682373046875
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.8061099929723146,
+   "cost": 0.9792135360934925
+  },
+  "ratios_weave_over_native": {
+   "tokens": 0.9775999841145757,
+   "cost": 1.115262389638043
+  },
+  "provider_error_details": {
+   "weave": [],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 1,
+   "prompt_gain": 4,
+   "share": 4.0
+  }
+ },
+ "R16 miss_func mf67r16 (seed 2026)": {
+  "health": [
+   {
+    "dir": "20270101T074243Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf",
+    "rows": 67,
+    "planned": 67,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.694935
+   }
+  ],
+  "weave": {
+   "n": 67,
+   "pass": 18,
+   "tokens": 2206206,
+   "usd": 0.66009045,
+   "calls": 718,
+   "empty": 29,
+   "provider_errors": 1,
+   "content_filter_400": 1
+  },
+  "native": {
+   "n": 67,
+   "pass": 15,
+   "tokens": 2282580,
+   "usd": 0.5983764,
+   "calls": 753,
+   "empty": 22,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 67,
+   "pass": 26,
+   "tokens": 2930890,
+   "usd": 0.694935,
+   "calls": 906,
+   "empty": 13,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 67,
+   "tasks": 67,
+   "x_rate": 0.26865671641791045,
+   "y_rate": 0.22388059701492538,
+   "diff_pp": 4.477611940298506,
+   "ci95_pp": [
+    -7.462686567164178,
+    14.925373134328357
+   ],
+   "x_only": 9,
+   "y_only": 6,
+   "mcnemar_p": 0.60723876953125
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 67,
+   "tasks": 67,
+   "x_rate": 0.26865671641791045,
+   "y_rate": 0.3880597014925373,
+   "diff_pp": -11.940298507462687,
+   "ci95_pp": [
+    -25.37313432835821,
+    0.0
+   ],
+   "x_only": 6,
+   "y_only": 14,
+   "mcnemar_p": 0.11531829833984375
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 67,
+   "tasks": 67,
+   "x_rate": 0.3880597014925373,
+   "y_rate": 0.22388059701492538,
+   "diff_pp": 16.417910447761194,
+   "ci95_pp": [
+    4.477611940298507,
+    28.35820895522388
+   ],
+   "x_only": 15,
+   "y_only": 4,
+   "mcnemar_p": 0.0192108154296875
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.7527426822569254,
+   "cost": 0.9498592674134991
+  },
+  "ratios_weave_over_native": {
+   "tokens": 0.9665404936519202,
+   "cost": 1.1031358355710552
+  },
+  "provider_error_details": {
+   "weave": [
+    {
+     "id": "multi_turn_miss_func_13",
+     "error": "BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting"
+    }
+   ],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 3,
+   "prompt_gain": 11,
+   "share": 3.6666666666666665
+  }
+ },
+ "R16 overall (lc+mp+mf, seed 2026)": {
+  "health": [
+   {
+    "dir": "20270101T073138Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc",
+    "rows": 39,
+    "planned": 39,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.62927445
+   },
+   {
+    "dir": "20270101T073714Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp",
+    "rows": 57,
+    "planned": 57,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.4679223
+   },
+   {
+    "dir": "20270101T074243Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf",
+    "rows": 67,
+    "planned": 67,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.694935
+   }
+  ],
+  "weave": {
+   "n": 163,
+   "pass": 58,
+   "tokens": 5501640,
+   "usd": 1.4696046,
+   "calls": 1707,
+   "empty": 41,
+   "provider_errors": 1,
+   "content_filter_400": 1
+  },
+  "native": {
+   "n": 163,
+   "pass": 46,
+   "tokens": 6681840,
+   "usd": 1.5331569,
+   "calls": 1745,
+   "empty": 34,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 163,
+   "pass": 67,
+   "tokens": 8386906,
+   "usd": 1.79213175,
+   "calls": 2062,
+   "empty": 25,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 163,
+   "tasks": 163,
+   "x_rate": 0.3558282208588957,
+   "y_rate": 0.2822085889570552,
+   "diff_pp": 7.361963190184051,
+   "ci95_pp": [
+    -0.6134969325153374,
+    15.337423312883436
+   ],
+   "x_only": 29,
+   "y_only": 17,
+   "mcnemar_p": 0.10380535550410741
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 163,
+   "tasks": 163,
+   "x_rate": 0.3558282208588957,
+   "y_rate": 0.4110429447852761,
+   "diff_pp": -5.521472392638039,
+   "ci95_pp": [
+    -12.269938650306749,
+    1.2269938650306749
+   ],
+   "x_only": 12,
+   "y_only": 21,
+   "mcnemar_p": 0.16275565745308995
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 163,
+   "tasks": 163,
+   "x_rate": 0.4110429447852761,
+   "y_rate": 0.2822085889570552,
+   "diff_pp": 12.88343558282209,
+   "ci95_pp": [
+    4.9079754601226995,
+    21.472392638036812
+   ],
+   "x_only": 35,
+   "y_only": 14,
+   "mcnemar_p": 0.003801654409748778
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.6559796902457236,
+   "cost": 0.820031562969631
+  },
+  "ratios_weave_over_native": {
+   "tokens": 0.823372005315901,
+   "cost": 0.9585480781516882
+  },
+  "provider_error_details": {
+   "weave": [
+    {
+     "id": "multi_turn_miss_func_13",
+     "error": "BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting"
+    }
+   ],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 12,
+   "prompt_gain": 21,
+   "share": 1.75
+  }
+ },
+ "R16 long_context lc39r16 (seed 2027)": {
+  "health": [
+   {
+    "dir": "20270101T075011Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc-rep1-2027",
+    "rows": 39,
+    "planned": 39,
+    "not_run_budget": 0,
+    "seed": 2027,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.53570235
+   }
+  ],
+  "weave": {
+   "n": 39,
+   "pass": 18,
+   "tokens": 1277854,
+   "usd": 0.31161465,
+   "calls": 361,
+   "empty": 0,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native": {
+   "n": 39,
+   "pass": 10,
+   "tokens": 2387236,
+   "usd": 0.4235214,
+   "calls": 353,
+   "empty": 6,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 39,
+   "pass": 17,
+   "tokens": 3180037,
+   "usd": 0.53570235,
+   "calls": 426,
+   "empty": 1,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 39,
+   "tasks": 39,
+   "x_rate": 0.46153846153846156,
+   "y_rate": 0.2564102564102564,
+   "diff_pp": 20.512820512820518,
+   "ci95_pp": [
+    5.128205128205128,
+    35.8974358974359
+   ],
+   "x_only": 10,
+   "y_only": 2,
+   "mcnemar_p": 0.03857421875
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 39,
+   "tasks": 39,
+   "x_rate": 0.46153846153846156,
+   "y_rate": 0.4358974358974359,
+   "diff_pp": 2.564102564102566,
+   "ci95_pp": [
+    -10.256410256410255,
+    15.384615384615385
+   ],
+   "x_only": 4,
+   "y_only": 3,
+   "mcnemar_p": 1.0
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 39,
+   "tasks": 39,
+   "x_rate": 0.4358974358974359,
+   "y_rate": 0.2564102564102564,
+   "diff_pp": 17.948717948717952,
+   "ci95_pp": [
+    2.564102564102564,
+    33.33333333333333
+   ],
+   "x_only": 9,
+   "y_only": 2,
+   "mcnemar_p": 0.0654296875
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.4018362050504444,
+   "cost": 0.5816936401343021
+  },
+  "ratios_weave_over_native": {
+   "tokens": 0.535285996022178,
+   "cost": 0.7357707308296582
+  },
+  "provider_error_details": {
+   "weave": [],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 8,
+   "prompt_gain": 7,
+   "share": 0.875
+  }
+ },
+ "R16 miss_param mp57r16 (seed 2027)": {
+  "health": [
+   {
+    "dir": "20270101T075540Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp-rep1-2027",
+    "rows": 57,
+    "planned": 57,
+    "not_run_budget": 0,
+    "seed": 2027,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.42225525
+   }
+  ],
+  "weave": {
+   "n": 57,
+   "pass": 25,
+   "tokens": 1843014,
+   "usd": 0.44332455,
+   "calls": 615,
+   "empty": 9,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native": {
+   "n": 57,
+   "pass": 21,
+   "tokens": 1822472,
+   "usd": 0.3719757,
+   "calls": 616,
+   "empty": 9,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 57,
+   "pass": 28,
+   "tokens": 2200788,
+   "usd": 0.42225525,
+   "calls": 700,
+   "empty": 7,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 57,
+   "tasks": 57,
+   "x_rate": 0.43859649122807015,
+   "y_rate": 0.3684210526315789,
+   "diff_pp": 7.017543859649122,
+   "ci95_pp": [
+    -8.771929824561402,
+    22.807017543859647
+   ],
+   "x_only": 12,
+   "y_only": 8,
+   "mcnemar_p": 0.5034446716308594
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 57,
+   "tasks": 57,
+   "x_rate": 0.43859649122807015,
+   "y_rate": 0.49122807017543857,
+   "diff_pp": -5.263157894736842,
+   "ci95_pp": [
+    -17.543859649122805,
+    7.017543859649122
+   ],
+   "x_only": 5,
+   "y_only": 8,
+   "mcnemar_p": 0.5810546875
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 57,
+   "tasks": 57,
+   "x_rate": 0.49122807017543857,
+   "y_rate": 0.3684210526315789,
+   "diff_pp": 12.280701754385964,
+   "ci95_pp": [
+    0.0,
+    24.561403508771928
+   ],
+   "x_only": 11,
+   "y_only": 4,
+   "mcnemar_p": 0.11846923828125
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.8374336828445085,
+   "cost": 1.0498970705515205
+  },
+  "ratios_weave_over_native": {
+   "tokens": 1.0112715037597286,
+   "cost": 1.1918105134286996
+  },
+  "provider_error_details": {
+   "weave": [],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 4,
+   "prompt_gain": 7,
+   "share": 1.75
+  }
+ },
+ "R16 miss_func mf67r16 (seed 2027)": {
+  "health": [
+   {
+    "dir": "20270101T080024Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf-rep1-2027",
+    "rows": 67,
+    "planned": 67,
+    "not_run_budget": 0,
+    "seed": 2027,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.57865665
+   }
+  ],
+  "weave": {
+   "n": 67,
+   "pass": 17,
+   "tokens": 2264944,
+   "usd": 0.5725926,
+   "calls": 739,
+   "empty": 24,
+   "provider_errors": 1,
+   "content_filter_400": 1
+  },
+  "native": {
+   "n": 67,
+   "pass": 14,
+   "tokens": 2317673,
+   "usd": 0.49764435,
+   "calls": 757,
+   "empty": 26,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 67,
+   "pass": 24,
+   "tokens": 2900242,
+   "usd": 0.57865665,
+   "calls": 897,
+   "empty": 15,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 67,
+   "tasks": 67,
+   "x_rate": 0.2537313432835821,
+   "y_rate": 0.208955223880597,
+   "diff_pp": 4.477611940298509,
+   "ci95_pp": [
+    -5.970149253731343,
+    16.417910447761194
+   ],
+   "x_only": 9,
+   "y_only": 6,
+   "mcnemar_p": 0.60723876953125
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 67,
+   "tasks": 67,
+   "x_rate": 0.2537313432835821,
+   "y_rate": 0.3582089552238806,
+   "diff_pp": -10.447761194029848,
+   "ci95_pp": [
+    -23.88059701492537,
+    1.4925373134328357
+   ],
+   "x_only": 6,
+   "y_only": 13,
+   "mcnemar_p": 0.1670684814453125
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 67,
+   "tasks": 67,
+   "x_rate": 0.3582089552238806,
+   "y_rate": 0.208955223880597,
+   "diff_pp": 14.925373134328357,
+   "ci95_pp": [
+    2.9850746268656714,
+    26.865671641791046
+   ],
+   "x_only": 14,
+   "y_only": 4,
+   "mcnemar_p": 0.0308837890625
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.780950003482468,
+   "cost": 0.9895204695219523
+  },
+  "ratios_weave_over_native": {
+   "tokens": 0.9772491632771318,
+   "cost": 1.1506060502847064
+  },
+  "provider_error_details": {
+   "weave": [
+    {
+     "id": "multi_turn_miss_func_13",
+     "error": "BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting"
+    }
+   ],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 3,
+   "prompt_gain": 10,
+   "share": 3.3333333333333335
+  }
+ },
+ "R16 overall (lc+mp+mf, seed 2027)": {
+  "health": [
+   {
+    "dir": "20270101T075011Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc-rep1-2027",
+    "rows": 39,
+    "planned": 39,
+    "not_run_budget": 0,
+    "seed": 2027,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.53570235
+   },
+   {
+    "dir": "20270101T075540Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp-rep1-2027",
+    "rows": 57,
+    "planned": 57,
+    "not_run_budget": 0,
+    "seed": 2027,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.42225525
+   },
+   {
+    "dir": "20270101T080024Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf-rep1-2027",
+    "rows": 67,
+    "planned": 67,
+    "not_run_budget": 0,
+    "seed": 2027,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.57865665
+   }
+  ],
+  "weave": {
+   "n": 163,
+   "pass": 60,
+   "tokens": 5385812,
+   "usd": 1.3275318,
+   "calls": 1715,
+   "empty": 33,
+   "provider_errors": 1,
+   "content_filter_400": 1
+  },
+  "native": {
+   "n": 163,
+   "pass": 45,
+   "tokens": 6527381,
+   "usd": 1.29314145,
+   "calls": 1726,
+   "empty": 41,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 163,
+   "pass": 69,
+   "tokens": 8281067,
+   "usd": 1.53661425,
+   "calls": 2023,
+   "empty": 23,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 163,
+   "tasks": 163,
+   "x_rate": 0.36809815950920244,
+   "y_rate": 0.27607361963190186,
+   "diff_pp": 9.202453987730058,
+   "ci95_pp": [
+    1.2269938650306749,
+    17.791411042944784
+   ],
+   "x_only": 31,
+   "y_only": 16,
+   "mcnemar_p": 0.03998605682605216
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 163,
+   "tasks": 163,
+   "x_rate": 0.36809815950920244,
+   "y_rate": 0.4233128834355828,
+   "diff_pp": -5.521472392638039,
+   "ci95_pp": [
+    -12.883435582822086,
+    1.8404907975460123
+   ],
+   "x_only": 15,
+   "y_only": 24,
+   "mcnemar_p": 0.19959086691960692
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 163,
+   "tasks": 163,
+   "x_rate": 0.4233128834355828,
+   "y_rate": 0.27607361963190186,
+   "diff_pp": 14.723926380368097,
+   "ci95_pp": [
+    7.361963190184049,
+    22.699386503067483
+   ],
+   "x_only": 34,
+   "y_only": 10,
+   "mcnemar_p": 0.00038813090293388086
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.6503765758687859,
+   "cost": 0.8639330267827466
+  },
+  "ratios_weave_over_native": {
+   "tokens": 0.8251107143891249,
+   "cost": 1.0265944224431132
+  },
+  "provider_error_details": {
+   "weave": [
+    {
+     "id": "multi_turn_miss_func_13",
+     "error": "BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting"
+    }
+   ],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 15,
+   "prompt_gain": 24,
+   "share": 1.6
+  }
+ },
+ "R16 long_context lc39r16 (pooled 2026+2027)": {
+  "health": [
+   {
+    "dir": "20270101T073138Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc",
+    "rows": 39,
+    "planned": 39,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.62927445
+   },
+   {
+    "dir": "20270101T075011Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc-rep1-2027",
+    "rows": 39,
+    "planned": 39,
+    "not_run_budget": 0,
+    "seed": 2027,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.53570235
+   }
+  ],
+  "weave": {
+   "n": 78,
+   "pass": 36,
+   "tokens": 2702451,
+   "usd": 0.66293295,
+   "calls": 728,
+   "empty": 0,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native": {
+   "n": 78,
+   "pass": 20,
+   "tokens": 4872792,
+   "usd": 0.9474606,
+   "calls": 704,
+   "empty": 9,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 78,
+   "pass": 33,
+   "tokens": 6315232,
+   "usd": 1.1649768,
+   "calls": 851,
+   "empty": 2,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 78,
+   "tasks": 39,
+   "x_rate": 0.46153846153846156,
+   "y_rate": 0.2564102564102564,
+   "diff_pp": 20.512820512820518,
+   "ci95_pp": [
+    8.974358974358974,
+    33.33333333333333
+   ],
+   "x_only": 19,
+   "y_only": 3,
+   "mcnemar_p": 0.0008554458618164062
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 78,
+   "tasks": 39,
+   "x_rate": 0.46153846153846156,
+   "y_rate": 0.4230769230769231,
+   "diff_pp": 3.8461538461538494,
+   "ci95_pp": [
+    -5.128205128205128,
+    14.102564102564102
+   ],
+   "x_only": 9,
+   "y_only": 6,
+   "mcnemar_p": 0.60723876953125
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 78,
+   "tasks": 39,
+   "x_rate": 0.4230769230769231,
+   "y_rate": 0.2564102564102564,
+   "diff_pp": 16.666666666666668,
+   "ci95_pp": [
+    5.128205128205128,
+    29.48717948717949
+   ],
+   "x_only": 18,
+   "y_only": 5,
+   "mcnemar_p": 0.010622024536132812
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.4279258465880588,
+   "cost": 0.5690524910023959
+  },
+  "ratios_weave_over_native": {
+   "tokens": 0.5546001142671388,
+   "cost": 0.699694478060618
+  },
+  "provider_error_details": {
+   "weave": [],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 16,
+   "prompt_gain": 13,
+   "share": 0.8125
+  }
+ },
+ "R16 miss_param mp57r16 (pooled 2026+2027)": {
+  "health": [
+   {
+    "dir": "20270101T073714Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp",
+    "rows": 57,
+    "planned": 57,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.4679223
+   },
+   {
+    "dir": "20270101T075540Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp-rep1-2027",
+    "rows": 57,
+    "planned": 57,
+    "not_run_budget": 0,
+    "seed": 2027,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.42225525
+   }
+  ],
+  "weave": {
+   "n": 114,
+   "pass": 47,
+   "tokens": 3713851,
+   "usd": 0.9015204,
+   "calls": 1237,
+   "empty": 21,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native": {
+   "n": 114,
+   "pass": 42,
+   "tokens": 3736176,
+   "usd": 0.782817,
+   "calls": 1257,
+   "empty": 18,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 114,
+   "pass": 53,
+   "tokens": 4521609,
+   "usd": 0.89017755,
+   "calls": 1431,
+   "empty": 18,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 114,
+   "tasks": 57,
+   "x_rate": 0.41228070175438597,
+   "y_rate": 0.3684210526315789,
+   "diff_pp": 4.385964912280704,
+   "ci95_pp": [
+    -7.894736842105263,
+    16.666666666666664
+   ],
+   "x_only": 23,
+   "y_only": 18,
+   "mcnemar_p": 0.5327092552361137
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 114,
+   "tasks": 57,
+   "x_rate": 0.41228070175438597,
+   "y_rate": 0.4649122807017544,
+   "diff_pp": -5.263157894736842,
+   "ci95_pp": [
+    -13.157894736842104,
+    2.631578947368421
+   ],
+   "x_only": 6,
+   "y_only": 12,
+   "mcnemar_p": 0.237884521484375
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 114,
+   "tasks": 57,
+   "x_rate": 0.4649122807017544,
+   "y_rate": 0.3684210526315789,
+   "diff_pp": 9.649122807017546,
+   "ci95_pp": [
+    -0.8771929824561403,
+    21.052631578947366
+   ],
+   "x_only": 22,
+   "y_only": 11,
+   "mcnemar_p": 0.08014331245794892
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.8213560703722944,
+   "cost": 1.0127422332769458
+  },
+  "ratios_weave_over_native": {
+   "tokens": 0.9940246390962311,
+   "cost": 1.1516362061631262
+  },
+  "provider_error_details": {
+   "weave": [],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 5,
+   "prompt_gain": 11,
+   "share": 2.2
+  }
+ },
+ "R16 miss_func mf67r16 (pooled 2026+2027)": {
+  "health": [
+   {
+    "dir": "20270101T074243Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf",
+    "rows": 67,
+    "planned": 67,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.694935
+   },
+   {
+    "dir": "20270101T080024Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf-rep1-2027",
+    "rows": 67,
+    "planned": 67,
+    "not_run_budget": 0,
+    "seed": 2027,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.57865665
+   }
+  ],
+  "weave": {
+   "n": 134,
+   "pass": 35,
+   "tokens": 4471150,
+   "usd": 1.23268305,
+   "calls": 1457,
+   "empty": 53,
+   "provider_errors": 2,
+   "content_filter_400": 2
+  },
+  "native": {
+   "n": 134,
+   "pass": 29,
+   "tokens": 4600253,
+   "usd": 1.09602075,
+   "calls": 1510,
+   "empty": 48,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 134,
+   "pass": 50,
+   "tokens": 5831132,
+   "usd": 1.27359165,
+   "calls": 1803,
+   "empty": 28,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 134,
+   "tasks": 67,
+   "x_rate": 0.26119402985074625,
+   "y_rate": 0.21641791044776118,
+   "diff_pp": 4.477611940298506,
+   "ci95_pp": [
+    -4.477611940298507,
+    13.432835820895523
+   ],
+   "x_only": 18,
+   "y_only": 12,
+   "mcnemar_p": 0.361594608053565
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 134,
+   "tasks": 67,
+   "x_rate": 0.26119402985074625,
+   "y_rate": 0.373134328358209,
+   "diff_pp": -11.194029850746274,
+   "ci95_pp": [
+    -21.641791044776117,
+    -0.7462686567164178
+   ],
+   "x_only": 12,
+   "y_only": 27,
+   "mcnemar_p": 0.023702702470473014
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 134,
+   "tasks": 67,
+   "x_rate": 0.373134328358209,
+   "y_rate": 0.21641791044776118,
+   "diff_pp": 15.67164179104478,
+   "ci95_pp": [
+    5.970149253731343,
+    25.37313432835821
+   ],
+   "x_only": 29,
+   "y_only": 8,
+   "mcnemar_p": 0.0007528970600105822
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.7667722150690466,
+   "cost": 0.9678793434300547
+  },
+  "ratios_weave_over_native": {
+   "tokens": 0.9719356739727141,
+   "cost": 1.1246895188800028
+  },
+  "provider_error_details": {
+   "weave": [
+    {
+     "id": "multi_turn_miss_func_13",
+     "error": "BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting"
+    },
+    {
+     "id": "multi_turn_miss_func_13",
+     "error": "BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting"
+    }
+   ],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 6,
+   "prompt_gain": 21,
+   "share": 3.5
+  }
+ },
+ "R16 overall (lc+mp+mf, pooled 2026+2027)": {
+  "health": [
+   {
+    "dir": "20270101T073138Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc",
+    "rows": 39,
+    "planned": 39,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.62927445
+   },
+   {
+    "dir": "20270101T073714Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp",
+    "rows": 57,
+    "planned": 57,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.4679223
+   },
+   {
+    "dir": "20270101T074243Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf",
+    "rows": 67,
+    "planned": 67,
+    "not_run_budget": 0,
+    "seed": 2026,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.694935
+   },
+   {
+    "dir": "20270101T075011Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc-rep1-2027",
+    "rows": 39,
+    "planned": 39,
+    "not_run_budget": 0,
+    "seed": 2027,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.53570235
+   },
+   {
+    "dir": "20270101T075540Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp-rep1-2027",
+    "rows": 57,
+    "planned": 57,
+    "not_run_budget": 0,
+    "seed": 2027,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.42225525
+   },
+   {
+    "dir": "20270101T080024Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf-rep1-2027",
+    "rows": 67,
+    "planned": 67,
+    "not_run_budget": 0,
+    "seed": 2027,
+    "seed_matches_published": true,
+    "manifest_matches_published": true,
+    "same_ids_as_published_native": true,
+    "native_recover_v3": true,
+    "source_commit": "5ab417e273f416077200ffcd546ad61421cb4252",
+    "source_dirty": false,
+    "served_models": [
+     "gpt-5.4-mini-2026-03-17"
+    ],
+    "usd": 0.57865665
+   }
+  ],
+  "weave": {
+   "n": 326,
+   "pass": 118,
+   "tokens": 10887452,
+   "usd": 2.7971364,
+   "calls": 3422,
+   "empty": 74,
+   "provider_errors": 2,
+   "content_filter_400": 2
+  },
+  "native": {
+   "n": 326,
+   "pass": 91,
+   "tokens": 13209221,
+   "usd": 2.82629835,
+   "calls": 3471,
+   "empty": 75,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "native_prompt": {
+   "n": 326,
+   "pass": 136,
+   "tokens": 16667973,
+   "usd": 3.328746,
+   "calls": 4085,
+   "empty": 48,
+   "provider_errors": 0,
+   "content_filter_400": 0
+  },
+  "weave_vs_native_published": {
+   "label": "Weave - native",
+   "pairs": 326,
+   "tasks": 163,
+   "x_rate": 0.3619631901840491,
+   "y_rate": 0.2791411042944785,
+   "diff_pp": 8.282208588957058,
+   "ci95_pp": [
+    1.8404907975460123,
+    15.030674846625766
+   ],
+   "x_only": 60,
+   "y_only": 33,
+   "mcnemar_p": 0.006695018134217244
+  },
+  "weave_vs_native_prompt": {
+   "label": "Weave - native+prompt",
+   "pairs": 326,
+   "tasks": 163,
+   "x_rate": 0.3619631901840491,
+   "y_rate": 0.4171779141104294,
+   "diff_pp": -5.5214723926380325,
+   "ci95_pp": [
+    -11.349693251533742,
+    0.3067484662576687
+   ],
+   "x_only": 27,
+   "y_only": 45,
+   "mcnemar_p": 0.04437092000802569
+  },
+  "native_prompt_vs_native": {
+   "label": "native+prompt - native",
+   "pairs": 326,
+   "tasks": 163,
+   "x_rate": 0.4171779141104294,
+   "y_rate": 0.2791411042944785,
+   "diff_pp": 13.80368098159509,
+   "ci95_pp": [
+    7.668711656441718,
+    20.245398773006134
+   ],
+   "x_only": 69,
+   "y_only": 24,
+   "mcnemar_p": 3.30289410703595e-06
+  },
+  "ratios_weave_over_native_prompt": {
+   "tokens": 0.6531959225035942,
+   "cost": 0.8402973371954483
+  },
+  "ratios_weave_over_native": {
+   "tokens": 0.8242311942543773,
+   "cost": 0.9896819279535721
+  },
+  "provider_error_details": {
+   "weave": [
+    {
+     "id": "multi_turn_miss_func_13",
+     "error": "BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting"
+    },
+    {
+     "id": "multi_turn_miss_func_13",
+     "error": "BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting"
+    }
+   ],
+   "native": [],
+   "native_prompt": []
+  },
+  "gap_closed_by_prompt": {
+   "published_gap": 27,
+   "prompt_gain": 45,
+   "share": 1.6666666666666667
+  }
+ }
+}
