@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [1.5.2] - 2027-01-01
+
+- Large tool results shown back to the model keep their structure: top-level
+  fields stay visible, and long lists keep a head, a tail, and a length.
+  This applies to compact `print` output and to WriteGate pause reports.
+  The aim is to keep useful fields visible when a result is large.
+- WriteGate pause text names whether a write used a list choice or a value
+  from a result the model has not seen. A failed run lists earlier calls
+  that already committed, so those writes are not repeated.
+- Compact tool rules say that backend state persists across scripts.
+- Reclaiming a failed write-ledger row checks that the tool, plan, and
+  arguments still match.
+
 ## [1.5.1] - 2026-12-31
 
 - The default write ledger no longer treats a backend error result as a
