@@ -1,0 +1,1046 @@
+{
+  "c9_41": {
+    "dir": "20270101T035230Z-confirm9-openai-gpt-4.1-2025-04-14-v152-azure",
+    "model": "gpt-4.1-2025-04-14",
+    "rows": 40,
+    "workers": 4,
+    "modes": {
+      "weave_compact": {
+        "pass": 20,
+        "n": 20,
+        "wilson": [
+          0.8388698745050667,
+          0.9999999999999998
+        ],
+        "mean_wall": 5.050665926400688,
+        "med_wall": 5.036990619002609,
+        "tokens": 34050,
+        "usd": 0.083562,
+        "errs": 0
+      },
+      "native": {
+        "pass": 13,
+        "n": 20,
+        "wilson": [
+          0.43285051021946475,
+          0.8188104521320554
+        ],
+        "mean_wall": 13.417510049100382,
+        "med_wall": 13.418259234000288,
+        "tokens": 93782,
+        "usd": 0.196222,
+        "errs": 0
+      }
+    },
+    "total_usd": 0.27978400000000003,
+    "git_review": {
+      "git_review-n14-s802": {
+        "weave_compact": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ],
+        "native": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ]
+      },
+      "git_review-n18-s804": {
+        "weave_compact": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ],
+        "native": [
+          [
+            false,
+            true,
+            false,
+            1,
+            1
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ]
+      },
+      "git_review-n8-s801": {
+        "weave_compact": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ],
+        "native": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ]
+      },
+      "git_review-n10-s803": {
+        "weave_compact": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ],
+        "native": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ]
+      }
+    }
+  },
+  "c9_mini": {
+    "dir": "20270101T035411Z-confirm9-openai-gpt-5.4-mini-2026-03-17-v152-azure-w4",
+    "model": "gpt-5.4-mini-2026-03-17",
+    "rows": 40,
+    "workers": 4,
+    "modes": {
+      "weave_compact": {
+        "pass": 19,
+        "n": 20,
+        "wilson": [
+          0.7638641064874331,
+          0.9911187805671267
+        ],
+        "mean_wall": 6.256310229349401,
+        "med_wall": 4.100409435995971,
+        "tokens": 54281,
+        "usd": 0.05145615,
+        "errs": 0
+      },
+      "native": {
+        "pass": 17,
+        "n": 20,
+        "wilson": [
+          0.6395767041130426,
+          0.9476322080405041
+        ],
+        "mean_wall": 11.354971784299414,
+        "med_wall": 7.940443687999505,
+        "tokens": 101524,
+        "usd": 0.1002426,
+        "errs": 0
+      }
+    },
+    "total_usd": 0.15169875,
+    "git_review": {
+      "git_review-n14-s802": {
+        "weave_compact": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ],
+        "native": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            false,
+            false,
+            false,
+            2,
+            3
+          ]
+        ]
+      },
+      "git_review-n18-s804": {
+        "weave_compact": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ],
+        "native": [
+          [
+            false,
+            false,
+            false,
+            1,
+            0
+          ],
+          [
+            false,
+            false,
+            false,
+            1,
+            0
+          ]
+        ]
+      },
+      "git_review-n8-s801": {
+        "weave_compact": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ],
+        "native": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ]
+      },
+      "git_review-n10-s803": {
+        "weave_compact": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ],
+        "native": [
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ],
+          [
+            true,
+            true,
+            true,
+            0,
+            0
+          ]
+        ]
+      }
+    }
+  },
+  "r9_41": {
+    "tasks": 60,
+    "pairs": 60,
+    "agg": {
+      "weave": {
+        "pass": 47,
+        "n": 60,
+        "tokens": 1830157,
+        "usd": 1.4978179999999999,
+        "empty": 1,
+        "errs": 0
+      },
+      "native": {
+        "pass": 33,
+        "n": 60,
+        "tokens": 1755641,
+        "usd": 1.3474479999999998,
+        "empty": 1,
+        "errs": 0
+      }
+    },
+    "w_wilson": [
+      0.6637973165265748,
+      0.8687707895359299
+    ],
+    "n_wilson": [
+      0.424917145489815,
+      0.6690654614623919
+    ],
+    "diff": 0.23333333333333328,
+    "boot_ci": [
+      0.11666666666666667,
+      0.36666666666666664
+    ],
+    "mcnemar_all": {
+      "w_only": 16,
+      "n_only": 2,
+      "p": 0.001312255859375
+    },
+    "tok_pct_diff": 4.244375700954808,
+    "cost_ratio": 1.1115961432277908,
+    "total_usd": 2.8452659999999996,
+    "per_rep": [
+      {
+        "rep": 0,
+        "dir": "20270101T035545Z-bfcl-multi_turn_base-evidence-gpt-4.1-2025-04-14-v152-r9-mtb60",
+        "pairs": 60,
+        "weave": 47,
+        "native": 33,
+        "w_only": 16,
+        "n_only": 2,
+        "mcnemar_p": 0.001312255859375
+      }
+    ],
+    "health": [
+      {
+        "dir": "20270101T035545Z-bfcl-multi_turn_base-evidence-gpt-4.1-2025-04-14-v152-r9-mtb60",
+        "rep": 0,
+        "planned": 120,
+        "rows": 120,
+        "not_run_budget": 0,
+        "provider_errors": 0,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-4.1-2025-04-14"
+        ],
+        "usd": 2.845266
+      }
+    ]
+  },
+  "r9_mini": {
+    "tasks": 60,
+    "pairs": 60,
+    "agg": {
+      "weave": {
+        "pass": 37,
+        "n": 60,
+        "tokens": 1882403,
+        "usd": 0.5003941500000001,
+        "empty": 0,
+        "errs": 0
+      },
+      "native": {
+        "pass": 24,
+        "n": 60,
+        "tokens": 1795568,
+        "usd": 0.4308309,
+        "empty": 2,
+        "errs": 0
+      }
+    },
+    "w_wilson": [
+      0.4901736454040314,
+      0.7291191041511176
+    ],
+    "n_wilson": [
+      0.28569303003765506,
+      0.5263417560579315
+    ],
+    "diff": 0.21666666666666667,
+    "boot_ci": [
+      0.08333333333333333,
+      0.35
+    ],
+    "mcnemar_all": {
+      "w_only": 16,
+      "n_only": 3,
+      "p": 0.004425048828125
+    },
+    "tok_pct_diff": 4.8360741559216915,
+    "cost_ratio": 1.1614630009128872,
+    "total_usd": 0.9312250500000001,
+    "per_rep": [
+      {
+        "rep": 0,
+        "dir": "20270101T040318Z-bfcl-multi_turn_base-evidence-gpt-5.4-mini-2026-03-17-v152-r9-mtb60",
+        "pairs": 60,
+        "weave": 37,
+        "native": 24,
+        "w_only": 16,
+        "n_only": 3,
+        "mcnemar_p": 0.004425048828125
+      }
+    ],
+    "health": [
+      {
+        "dir": "20270101T040318Z-bfcl-multi_turn_base-evidence-gpt-5.4-mini-2026-03-17-v152-r9-mtb60",
+        "rep": 0,
+        "planned": 120,
+        "rows": 120,
+        "not_run_budget": 0,
+        "provider_errors": 0,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 0.93122505
+      }
+    ]
+  },
+  "r15": {
+    "tasks": 100,
+    "pairs": 200,
+    "agg": {
+      "weave": {
+        "pass": 117,
+        "n": 200,
+        "tokens": 6851138,
+        "usd": 1.7084359500000001,
+        "empty": 1,
+        "errs": 0
+      },
+      "native": {
+        "pass": 89,
+        "n": 200,
+        "tokens": 15891488,
+        "usd": 3.1094759999999995,
+        "empty": 10,
+        "errs": 0
+      }
+    },
+    "w_wilson": [
+      0.5157378707263818,
+      0.6510583082675037
+    ],
+    "n_wilson": [
+      0.3778048169746545,
+      0.5142682436763608
+    ],
+    "diff": 0.13999999999999996,
+    "boot_ci": [
+      0.045,
+      0.235
+    ],
+    "mcnemar_all": {
+      "w_only": 47,
+      "n_only": 19,
+      "p": 0.0007561070639613921
+    },
+    "tok_pct_diff": -56.88800192908304,
+    "cost_ratio": 0.5494288909128099,
+    "total_usd": 4.817911949999999,
+    "per_rep": [
+      {
+        "rep": 0,
+        "dir": "20270101T040950Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-v152-r15-rep0",
+        "pairs": 100,
+        "weave": 61,
+        "native": 43,
+        "w_only": 25,
+        "n_only": 7,
+        "mcnemar_p": 0.0021024015732109547
+      },
+      {
+        "rep": 1,
+        "dir": "20270101T043211Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-v152-r15-rep1",
+        "pairs": 100,
+        "weave": 56,
+        "native": 46,
+        "w_only": 22,
+        "n_only": 12,
+        "mcnemar_p": 0.12144948495551944
+      }
+    ],
+    "health": [
+      {
+        "dir": "20270101T040950Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-v152-r15-rep0",
+        "rep": 0,
+        "planned": 200,
+        "rows": 200,
+        "not_run_budget": 0,
+        "provider_errors": 0,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 2.607318
+      },
+      {
+        "dir": "20270101T043211Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-v152-r15-rep1",
+        "rep": 1,
+        "planned": 200,
+        "rows": 200,
+        "not_run_budget": 0,
+        "provider_errors": 0,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 2.21059395
+      }
+    ]
+  },
+  "r16_all": {
+    "tasks": 163,
+    "pairs": 326,
+    "agg": {
+      "weave": {
+        "pass": 118,
+        "n": 326,
+        "tokens": 10887452,
+        "usd": 2.7971363999999994,
+        "empty": 74,
+        "errs": 2
+      },
+      "native": {
+        "pass": 91,
+        "n": 326,
+        "tokens": 13209221,
+        "usd": 2.8262983500000014,
+        "empty": 75,
+        "errs": 0
+      }
+    },
+    "w_wilson": [
+      0.3116828708006528,
+      0.4154588845146259
+    ],
+    "n_wilson": [
+      0.23323452178165396,
+      0.3301922867227919
+    ],
+    "diff": 0.08282208588957057,
+    "boot_ci": [
+      0.018404907975460124,
+      0.15030674846625766
+    ],
+    "mcnemar_all": {
+      "w_only": 60,
+      "n_only": 33,
+      "p": 0.006695018134217244
+    },
+    "tok_pct_diff": -17.57688057456227,
+    "cost_ratio": 0.9896819279535715,
+    "total_usd": 5.623434750000001,
+    "per_rep": [
+      {
+        "rep": 0,
+        "dir": "20270101T045445Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-v152-r16-lc-rep0",
+        "pairs": 39,
+        "weave": 18,
+        "native": 10,
+        "w_only": 9,
+        "n_only": 1,
+        "mcnemar_p": 0.021484375
+      },
+      {
+        "rep": 1,
+        "dir": "20270101T051907Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-v152-r16-lc-rep1",
+        "pairs": 39,
+        "weave": 18,
+        "native": 10,
+        "w_only": 10,
+        "n_only": 2,
+        "mcnemar_p": 0.03857421875
+      },
+      {
+        "rep": 0,
+        "dir": "20270101T050232Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mp-rep0",
+        "pairs": 57,
+        "weave": 22,
+        "native": 21,
+        "w_only": 11,
+        "n_only": 10,
+        "mcnemar_p": 1.0
+      },
+      {
+        "rep": 1,
+        "dir": "20270101T052601Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mp-rep1",
+        "pairs": 57,
+        "weave": 25,
+        "native": 21,
+        "w_only": 12,
+        "n_only": 8,
+        "mcnemar_p": 0.5034446716308594
+      },
+      {
+        "rep": 0,
+        "dir": "20270101T050956Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mf-rep0",
+        "pairs": 67,
+        "weave": 18,
+        "native": 15,
+        "w_only": 9,
+        "n_only": 6,
+        "mcnemar_p": 0.60723876953125
+      },
+      {
+        "rep": 1,
+        "dir": "20270101T053308Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mf-rep1",
+        "pairs": 67,
+        "weave": 17,
+        "native": 14,
+        "w_only": 9,
+        "n_only": 6,
+        "mcnemar_p": 0.60723876953125
+      }
+    ],
+    "health": [
+      {
+        "dir": "20270101T045445Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-v152-r16-lc-rep0",
+        "rep": 0,
+        "planned": 78,
+        "rows": 78,
+        "not_run_budget": 0,
+        "provider_errors": 0,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 0.8752575
+      },
+      {
+        "dir": "20270101T051907Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-v152-r16-lc-rep1",
+        "rep": 1,
+        "planned": 78,
+        "rows": 78,
+        "not_run_budget": 0,
+        "provider_errors": 0,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 0.73513605
+      },
+      {
+        "dir": "20270101T050232Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mp-rep0",
+        "rep": 0,
+        "planned": 114,
+        "rows": 114,
+        "not_run_budget": 0,
+        "provider_errors": 0,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 0.86903715
+      },
+      {
+        "dir": "20270101T052601Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mp-rep1",
+        "rep": 1,
+        "planned": 114,
+        "rows": 114,
+        "not_run_budget": 0,
+        "provider_errors": 0,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 0.81530025
+      },
+      {
+        "dir": "20270101T050956Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mf-rep0",
+        "rep": 0,
+        "planned": 134,
+        "rows": 134,
+        "not_run_budget": 0,
+        "provider_errors": 1,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 1.25846685
+      },
+      {
+        "dir": "20270101T053308Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mf-rep1",
+        "rep": 1,
+        "planned": 134,
+        "rows": 134,
+        "not_run_budget": 0,
+        "provider_errors": 1,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 1.07023695
+      }
+    ]
+  },
+  "r16_lc": {
+    "tasks": 39,
+    "pairs": 78,
+    "agg": {
+      "weave": {
+        "pass": 36,
+        "n": 78,
+        "tokens": 2702451,
+        "usd": 0.6629329499999996,
+        "empty": 0,
+        "errs": 0
+      },
+      "native": {
+        "pass": 20,
+        "n": 78,
+        "tokens": 4872792,
+        "usd": 0.9474606,
+        "empty": 9,
+        "errs": 0
+      }
+    },
+    "w_wilson": [
+      0.35532213417762043,
+      0.5713655161126966
+    ],
+    "n_wilson": [
+      0.1725530857155662,
+      0.3631353661231075
+    ],
+    "diff": 0.20512820512820518,
+    "boot_ci": [
+      0.08974358974358974,
+      0.3333333333333333
+    ],
+    "mcnemar_all": {
+      "w_only": 19,
+      "n_only": 3,
+      "p": 0.0008554458618164062
+    },
+    "tok_pct_diff": -44.53998857328612,
+    "cost_ratio": 0.6996944780606177,
+    "total_usd": 1.6103935499999995,
+    "per_rep": [
+      {
+        "rep": 0,
+        "dir": "20270101T045445Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-v152-r16-lc-rep0",
+        "pairs": 39,
+        "weave": 18,
+        "native": 10,
+        "w_only": 9,
+        "n_only": 1,
+        "mcnemar_p": 0.021484375
+      },
+      {
+        "rep": 1,
+        "dir": "20270101T051907Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-v152-r16-lc-rep1",
+        "pairs": 39,
+        "weave": 18,
+        "native": 10,
+        "w_only": 10,
+        "n_only": 2,
+        "mcnemar_p": 0.03857421875
+      }
+    ],
+    "health": [
+      {
+        "dir": "20270101T045445Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-v152-r16-lc-rep0",
+        "rep": 0,
+        "planned": 78,
+        "rows": 78,
+        "not_run_budget": 0,
+        "provider_errors": 0,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 0.8752575
+      },
+      {
+        "dir": "20270101T051907Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-v152-r16-lc-rep1",
+        "rep": 1,
+        "planned": 78,
+        "rows": 78,
+        "not_run_budget": 0,
+        "provider_errors": 0,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 0.73513605
+      }
+    ]
+  },
+  "r16_mp": {
+    "tasks": 57,
+    "pairs": 114,
+    "agg": {
+      "weave": {
+        "pass": 47,
+        "n": 114,
+        "tokens": 3713851,
+        "usd": 0.9015204000000001,
+        "empty": 21,
+        "errs": 0
+      },
+      "native": {
+        "pass": 42,
+        "n": 114,
+        "tokens": 3736176,
+        "usd": 0.7828170000000001,
+        "empty": 18,
+        "errs": 0
+      }
+    },
+    "w_wilson": [
+      0.3262175671830652,
+      0.5040630807375333
+    ],
+    "n_wilson": [
+      0.2855100076999257,
+      0.45991096418097205
+    ],
+    "diff": 0.04385964912280704,
+    "boot_ci": [
+      -0.07894736842105263,
+      0.16666666666666666
+    ],
+    "mcnemar_all": {
+      "w_only": 23,
+      "n_only": 18,
+      "p": 0.5327092552361137
+    },
+    "tok_pct_diff": -0.5975360903768987,
+    "cost_ratio": 1.1516362061631262,
+    "total_usd": 1.6843374000000002,
+    "per_rep": [
+      {
+        "rep": 0,
+        "dir": "20270101T050232Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mp-rep0",
+        "pairs": 57,
+        "weave": 22,
+        "native": 21,
+        "w_only": 11,
+        "n_only": 10,
+        "mcnemar_p": 1.0
+      },
+      {
+        "rep": 1,
+        "dir": "20270101T052601Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mp-rep1",
+        "pairs": 57,
+        "weave": 25,
+        "native": 21,
+        "w_only": 12,
+        "n_only": 8,
+        "mcnemar_p": 0.5034446716308594
+      }
+    ],
+    "health": [
+      {
+        "dir": "20270101T050232Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mp-rep0",
+        "rep": 0,
+        "planned": 114,
+        "rows": 114,
+        "not_run_budget": 0,
+        "provider_errors": 0,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 0.86903715
+      },
+      {
+        "dir": "20270101T052601Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mp-rep1",
+        "rep": 1,
+        "planned": 114,
+        "rows": 114,
+        "not_run_budget": 0,
+        "provider_errors": 0,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 0.81530025
+      }
+    ]
+  },
+  "r16_mf": {
+    "tasks": 67,
+    "pairs": 134,
+    "agg": {
+      "weave": {
+        "pass": 35,
+        "n": 134,
+        "tokens": 4471150,
+        "usd": 1.2326830500000001,
+        "empty": 53,
+        "errs": 2
+      },
+      "native": {
+        "pass": 29,
+        "n": 134,
+        "tokens": 4600253,
+        "usd": 1.0960207499999994,
+        "empty": 48,
+        "errs": 0
+      }
+    },
+    "w_wilson": [
+      0.19421284613583467,
+      0.34148610106152816
+    ],
+    "n_wilson": [
+      0.1551212865152815,
+      0.29352121328158676
+    ],
+    "diff": 0.044776119402985065,
+    "boot_ci": [
+      -0.04477611940298507,
+      0.13432835820895522
+    ],
+    "mcnemar_all": {
+      "w_only": 18,
+      "n_only": 12,
+      "p": 0.361594608053565
+    },
+    "tok_pct_diff": -2.806432602728589,
+    "cost_ratio": 1.1246895188800037,
+    "total_usd": 2.3287037999999995,
+    "per_rep": [
+      {
+        "rep": 0,
+        "dir": "20270101T050956Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mf-rep0",
+        "pairs": 67,
+        "weave": 18,
+        "native": 15,
+        "w_only": 9,
+        "n_only": 6,
+        "mcnemar_p": 0.60723876953125
+      },
+      {
+        "rep": 1,
+        "dir": "20270101T053308Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mf-rep1",
+        "pairs": 67,
+        "weave": 17,
+        "native": 14,
+        "w_only": 9,
+        "n_only": 6,
+        "mcnemar_p": 0.60723876953125
+      }
+    ],
+    "health": [
+      {
+        "dir": "20270101T050956Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mf-rep0",
+        "rep": 0,
+        "planned": 134,
+        "rows": 134,
+        "not_run_budget": 0,
+        "provider_errors": 1,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 1.25846685
+      },
+      {
+        "dir": "20270101T053308Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-v152-r16-mf-rep1",
+        "rep": 1,
+        "planned": 134,
+        "rows": 134,
+        "not_run_budget": 0,
+        "provider_errors": 1,
+        "weave_config": "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+        "served_models": [
+          "gpt-5.4-mini-2026-03-17"
+        ],
+        "usd": 1.07023695
+      }
+    ]
+  },
+  "total_usd": 14.6493205
+}

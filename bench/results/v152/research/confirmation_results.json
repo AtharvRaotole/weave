@@ -1,0 +1,156 @@
+{
+ "r15": {
+  "label": "R15 lc100r15",
+  "tasks": 100,
+  "per_seed": [
+   {
+    "tag": "-confirm-r15-rep0",
+    "pairs": 100,
+    "weave": 62,
+    "native": 42,
+    "weave_only": 28,
+    "native_only": 8,
+    "mcnemar_p": 0.0011932429624721408,
+    "provider_errors": 0
+   },
+   {
+    "tag": "-confirm-r15-rep1",
+    "pairs": 100,
+    "weave": 56,
+    "native": 43,
+    "weave_only": 25,
+    "native_only": 12,
+    "mcnemar_p": 0.04703102743951604,
+    "provider_errors": 0
+   }
+  ],
+  "agg": {
+   "weave": {
+    "pass": 118,
+    "n": 200,
+    "tokens": 6952350,
+    "usd": 1.6984837499999985,
+    "wall": 4858.891321897507,
+    "calls": 1773
+   },
+   "native": {
+    "pass": 85,
+    "n": 200,
+    "tokens": 15324668,
+    "usd": 3.0178491000000003,
+    "wall": 5417.812246084213,
+    "calls": 1280
+   }
+  },
+  "metas": [
+   [
+    "20270101T002544Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-confirm-r15-rep0",
+    "fe387cc057f9f4fb384abd432f55e096319fd75c",
+    false,
+    2026,
+    "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+    200,
+    200
+   ],
+   [
+    "20270101T004609Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-confirm-r15-rep1",
+    "fe387cc057f9f4fb384abd432f55e096319fd75c",
+    false,
+    2027,
+    "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+    200,
+    200
+   ]
+  ],
+  "diff": 0.16499999999999998,
+  "ci": [
+   0.07,
+   0.255
+  ],
+  "perm_p": 0.0021997800219978004,
+  "vs_150": {
+   "pairs": 200,
+   "new": 118,
+   "old": 96,
+   "new_only": 36,
+   "old_only": 14
+  }
+ },
+ "r16": {
+  "label": "R16 lc39r16",
+  "tasks": 39,
+  "per_seed": [
+   {
+    "tag": "-confirm-r16lc-rep0",
+    "pairs": 39,
+    "weave": 14,
+    "native": 11,
+    "weave_only": 5,
+    "native_only": 2,
+    "mcnemar_p": 0.453125,
+    "provider_errors": 0
+   },
+   {
+    "tag": "-confirm-r16lc-rep1",
+    "pairs": 39,
+    "weave": 15,
+    "native": 10,
+    "weave_only": 6,
+    "native_only": 1,
+    "mcnemar_p": 0.125,
+    "provider_errors": 0
+   }
+  ],
+  "agg": {
+   "weave": {
+    "pass": 29,
+    "n": 78,
+    "tokens": 2809306,
+    "usd": 0.6788831999999998,
+    "wall": 1881.41663813591,
+    "calls": 750
+   },
+   "native": {
+    "pass": 21,
+    "n": 78,
+    "tokens": 5107648,
+    "usd": 0.9705315000000001,
+    "wall": 1761.0876314640045,
+    "calls": 590
+   }
+  },
+  "metas": [
+   [
+    "20270101T010904Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-confirm-r16lc-rep0",
+    "fe387cc057f9f4fb384abd432f55e096319fd75c",
+    false,
+    2026,
+    "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+    78,
+    78
+   ],
+   [
+    "20270101T011703Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-confirm-r16lc-rep1",
+    "fe387cc057f9f4fb384abd432f55e096319fd75c",
+    false,
+    2027,
+    "compact,learned,trace,typecheck,gatechoice,errkey,recover_v3",
+    78,
+    78
+   ]
+  ],
+  "diff": 0.10256410256410259,
+  "ci": [
+   0.01282051282051282,
+   0.20512820512820512
+  ],
+  "perm_p": 0.0796920307969203,
+  "vs_150": {
+   "pairs": 78,
+   "new": 29,
+   "old": 30,
+   "new_only": 3,
+   "old_only": 4
+  }
+ }
+}

@@ -1,6 +1,36 @@
 # Benchmarks
 
-## Later rerun on weave-lang 1.4.1 (Azure GPT-5.4 mini)
+## Current results: weave-lang 1.5.2
+
+These are the current published results. They are live Azure AI Foundry runs of
+installed `weave-lang` 1.5.2, commit `0b9abe3`. Models are
+`gpt-4.1-2025-04-14` (deployment `gpt-4.1`) and `gpt-5.4-mini-2026-03-17`
+(deployment `gpt-5.4-mini`). BFCL Weave arms used
+`compact,learned,trace,typecheck,gatechoice,errkey,recover_v3`. Pass counts
+below were recounted from the committed `rows.jsonl` files. Confidence
+intervals are task-clustered bootstrap intervals with 10,000 resamples and
+seed 2026. McNemar p-values are exact and two-sided.
+
+| Workload | Weave | Native | Difference |
+| --- | ---: | ---: | --- |
+| Fan-out confirm9, GPT-4.1 and GPT-5.4 mini (40 trials) | 39/40 | 30/40 | GPT-4.1 20/20 vs 13/20; GPT-5.4 mini 19/20 vs 17/20 |
+| Round 9 BFCL base, GPT-4.1, `@mtb60r9` (60 trials) | 47/60 | 33/60 | +23.3 pp, 95% CI +11.7 to +36.7, McNemar p = 0.0013 |
+| Round 9 BFCL base, GPT-5.4 mini, `@mtb60r9` (60 trials) | 37/60 | 24/60 | +21.7 pp, 95% CI +8.3 to +35.0, McNemar p = 0.0044 |
+| Round 15 long context, `@lc100r15` (200 trials, seeds 2026 and 2027) | 117/200 | 89/200 | +14.0 pp, 95% CI +4.5 to +23.5, McNemar p = 0.0008 |
+| Round 16 confirmation (326 trials, seeds 2026 and 2027) | 118/326 | 91/326 | +8.3 pp, 95% CI +1.8 to +15.0, McNemar p = 0.0067 |
+| Enterprise harness (53 cases, no model) | 28 / 8 / 10 / 7 | | caught statically / caught at runtime / not caught or host / safe path |
+
+Round 15 clears the preregistered +10.0 pp bar. Round 16 is significant and
+still below that bar. By category, round 16 is `long_context` 36/78 vs 20/78,
+`miss_param` 47/114 vs 42/114, and `miss_func` 35/134 vs 29/134. Two provider
+errors occurred, both on `multi_turn_miss_func_13` in the Weave arm, and both
+are counted as failures. Raw rows, traces, and the analysis script are in
+`bench/results/v152/`. The enterprise run used the installed 1.5.2 wheel and
+is recorded in `eval/enterprise/results/released-1.5.2/`.
+
+## History
+
+### Later rerun on weave-lang 1.4.1 (Azure GPT-5.4 mini)
 
 The round 9 GPT-5.4 mini set and the round 16 confirmation set were rerun live with
 `weave-lang` 1.4.1 (commit `4cc0137`, Weave config `recover_v2`), with zero skipped
