@@ -87,3 +87,8 @@ SUBSETS["mf67r16"] = ("evidence", R16_MF)
 # Round 16 deviation 3: completing mf rep1. Both arms of the 27 mf67r16 tasks that had no complete pair
 # when the runner was stopped after three ~7200 s stalls. Same seed 2027, 2 workers.
 SUBSETS["mf27r16resume"] = ("evidence", [6, 14, 28, 29, 34, 41, 45, 46, 49, 52, 54, 67, 116, 118, 119, 120, 121, 122, 131, 140, 143, 151, 161, 173, 181, 182, 198])
+
+# Research dev split for long_context (40 tasks strictly disjoint from lc100r15 and lc39r16; dev only, never evidence).
+_DEV_LC_POOL = sorted(set(range(200)) - set(R15_LC) - set(R16_LC))
+DEV40_LC = sorted(random.Random("weave-research-dev40-lc").sample(_DEV_LC_POOL, 40))
+SUBSETS["dev40lc"] = ("dev", DEV40_LC)

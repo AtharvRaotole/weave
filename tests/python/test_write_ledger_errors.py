@@ -201,3 +201,18 @@ def test_memory_failed_row_can_be_reclaimed():
     ledger.fail("k", error="missing file")
     row, created = ledger.begin("k", tool_name="echo")
     assert created is True and row.status == "pending"
+
+
+def test_failed_row_reclaim_rejects_a_different_write():
+    from weave.governance import IndeterminateWriteError
+
+    ledger = MemoryWriteLedger()
+    ledger.begin("k", tool_name="echo", plan_hash="p", args_hash="a")
+    ledger.fail("k", error="missing file")
+    try:
+        ledger.begin("k", tool_name="touch", plan_hash="p", args_hash="b")
+    except IndeterminateWriteError:
+        pass
+    else:
+        raise AssertionError("reclaim must not reuse a failed key for a different write")
+    assert ledger.get("k").status == "failed"

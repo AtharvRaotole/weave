@@ -25,6 +25,130 @@ from typing import Any, Callable, Iterable, NamedTuple
 
 from weave._native import Engine
 
+def compact_preview(value: Any, max_chars: int = 500) -> str:
+    """Structure-aware compact preview for large tool results (dicts, lists, strings).
+
+    Unlike naive string slicing, a single long metadata field or 1,000-item list cannot
+    crowd out other top-level dict keys or the tail of a collection.
+    """
+    if isinstance(value, str):
+        # Try JSON so pre-serialized JSON strings get structure-aware formatting too.
+        stripped = value.strip()
+        if len(value) > max_chars and stripped and stripped[0] in "{[":
+            try:
+                parsed = json.loads(value)
+                if isinstance(parsed, (dict, list)):
+                    return compact_preview(parsed, max_chars=max_chars)
+            except (ValueError, TypeError):
+                pass
+        if len(value) <= max_chars:
+            return value
+        head = max(40, int(max_chars * 0.65))
+        tail = max(20, max_chars - head - 24)
+        return f"{value[:head]}... ({len(value)} chars) ...{value[-tail:]}"
+
+    try:
+        full = json.dumps(value, default=str, ensure_ascii=False)
+    except (TypeError, ValueError):
+        full = repr(value)
+    if len(full) <= max_chars:
+        return full
+
+    def _fmt(v: Any, budget: int, depth: int = 0) -> str:
+        if budget < 24:
+            budget = 24
+        try:
+            s = json.dumps(v, default=str, ensure_ascii=False)
+        except (TypeError, ValueError):
+            s = repr(v)
+        if len(s) <= budget:
+            return s
+        if isinstance(v, str):
+            head = max(12, int(budget * 0.65))
+            tail = max(8, budget - head - 18)
+            return json.dumps(f"{v[:head]}...({len(v)}ch)...{v[-tail:]}", ensure_ascii=False)
+        if isinstance(v, list):
+            n = len(v)
+            if depth >= 2 or n == 0:
+                return f"[<{n} items>]"
+            head_n = min(3, n)
+            tail_n = 1 if n > head_n + 1 else 0
+            per = max(24, (budget - 30) // max(1, head_n + tail_n))
+            parts = [_fmt(x, per, depth + 1) for x in v[:head_n]]
+            if n > head_n + tail_n:
+                parts.append(f'"... (+{n - head_n - tail_n} more, len={n})"')
+            if tail_n:
+                parts.append(_fmt(v[-1], per, depth + 1))
+            return "[" + ", ".join(parts) + "]"
+        if isinstance(v, dict):
+            items = list(v.items())
+            if depth >= 2:
+                return f"{{<{len(items)} keys>}}"
+            shown = items[:20]
+            # Give short scalar fields their exact size first, then split remaining budget across large fields.
+            rendered: dict[int, str] = {}
+            large: list[tuple[int, Any, Any]] = []
+            used = 2 + 2 * max(0, len(shown) - 1)
+            for idx, (k, val) in enumerate(shown):
+                ks = json.dumps(str(k), ensure_ascii=False)
+                try:
+                    vs = json.dumps(val, default=str, ensure_ascii=False)
+                except (TypeError, ValueError):
+                    vs = repr(val)
+                entry = f"{ks}: {vs}"
+                if len(entry) <= max(40, budget // max(1, len(shown))):
+                    rendered[idx] = entry
+                    used += len(entry)
+                else:
+                    large.append((idx, ks, val))
+            rem = max(40, budget - used)
+            per_large = max(28, rem // max(1, len(large)))
+            for idx, ks, val in large:
+                v_budget = max(20, per_large - len(ks) - 2)
+                rendered[idx] = f"{ks}: {_fmt(val, v_budget, depth + 1)}"
+            parts = [rendered[i] for i in range(len(shown))]
+            if len(items) > len(shown):
+                parts.append(f'"...": "+{len(items) - len(shown)} more keys"')
+            return "{" + ", ".join(parts) + "}"
+        return s[: budget - 3] + "..."
+
+    return _fmt(value, max_chars, 0)
+
+
+def _compact_stdout(text: str, line_limit: int = 1500) -> str:
+    """Apply structure-aware compaction to oversized printed lines (e.g. raw 20KB API dicts/lists).
+
+    Short lines pass through unchanged. For lines exceeding line_limit chars, parse JSON or a
+    Python literal container so all top-level keys and head/tail elements stay visible without
+    flooding the model context with distractor padding.
+    """
+    if len(text) <= line_limit:
+        return text
+    import ast as _ast
+    out_lines: list[str] = []
+    for line in text.splitlines():
+        if len(line) <= line_limit:
+            out_lines.append(line)
+            continue
+        stripped = line.strip()
+        parsed = None
+        if stripped and stripped[0] in "{[":
+            try:
+                parsed = json.loads(stripped)
+            except (ValueError, TypeError):
+                try:
+                    parsed = _ast.literal_eval(stripped)
+                except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+                    parsed = None
+        if isinstance(parsed, (dict, list)):
+            out_lines.append(
+                compact_preview(parsed, max_chars=line_limit)
+                + f" [compacted from {len(line)} chars; inspect specific fields/slices in Python if needed]"
+            )
+        else:
+            out_lines.append(compact_preview(line, max_chars=line_limit))
+    return "\n".join(out_lines)
+
 RULES = (
     "Do the whole task in as few scripts as possible: one script can call many functions, loop over results, "
     "branch on them and aggregate, and each call of this tool costs a model round trip. "
@@ -53,10 +177,12 @@ RULES = (
 # tool schemas).
 COMPACT_RULES = (
     "Run a Weave script (Python subset) that calls the functions below by bare name. Put a turn's dependent calls in "
-    "ONE script; independent calls and loop iterations run in parallel. No imports, classes, while or with; use "
-    "`for _ in range(N):` + break. Allowed: if/for/try/except, def, comprehensions, lambda, f-strings, str/list/dict "
-    "methods, common builtins, parse_json. A failing call raises ToolError. print() only what you need; you get the "
-    "printed text or an error with a hint."
+    "ONE script; independent calls and loop iterations run in parallel. Variables reset between scripts, but tool "
+    "state (working directory, logins, created items) persists across scripts and turns; do not repeat completed state "
+    "changes. No imports, classes, while or with; use `for _ in range(N):` + break. Allowed: if/for/try/except, def, "
+    "comprehensions, lambda, f-strings, str/list/dict methods, common builtins, parse_json. A failing call raises "
+    "ToolError. Tool results may contain large lists or extra fields; filter or extract only the needed fields in "
+    "Python before print(). You get the printed text or an error with a hint."
 )
 
 REPLY_RULE = (
@@ -493,9 +619,10 @@ class WriteGate:
                             # target, so choice no longer lets it through.
                             if unknown:
                                 gate._held = shown_call
-                                gate._reason = (f"{unknown[0]!r} was picked from a list you have not seen"
-                                                if gate.mode == "choice" else
-                                                f"{unknown[0]!r} came from results you have not seen")
+                                if gate.mode == "choice" and unknown[0] in gate._choices:
+                                    gate._reason = f"{unknown[0]!r} was picked from a list you have not seen"
+                                else:
+                                    gate._reason = f"{unknown[0]!r} came from a tool result you have not seen yet"
                     held = gate._held
                 if held is not None:
                     raise ToolError(f"paused before {shown_call}: check the results first")
@@ -531,13 +658,13 @@ class WriteGate:
             held, reason, calls = self._held, self._reason, list(self._calls)
         if held is not None:
             self.pauses += 1
-            lines = [f"{c} -> {r if len(r) <= 400 else r[:400] + '...'}" for c, r in calls[:40]]
+            lines = [f"{c} -> {compact_preview(r, max_chars=500)}" for c, r in calls[:40]]
             printed = "" if result.is_error else result.text
             out = (f"[paused before {held}: {reason}. It and any later writes did not run; the calls before it did.]\n"
                    + (printed.rstrip("\n") + "\n" if printed.strip() else "")
                    + "[results so far]\n" + "\n".join(lines) +
-                   "\nThe request is not finished. Check these results, then call this tool again now with the "
-                   "remaining steps (fixed if needed); do not repeat calls above that already ran.")
+                   "\n[action required] The request is not finished. This is a routine safety check, not an error. Inspect the results above, then "
+                   "call this tool now with ONLY the remaining unexecuted step(s); do not repeat calls that already ran.")
             result = _Outcome(out, is_error=True)
         self.note_shown(result.text)
         return result
@@ -880,10 +1007,22 @@ class WeaveTool:
             detail = _shift_lines(str(exc), prelude)
             if compensation:
                 detail += "\n" + compensation
+            if self.last_trace:
+                try:
+                    _tr = json.loads(self.last_trace) if isinstance(self.last_trace, str) else self.last_trace
+                    _committed = [e.get("tool") for e in (_tr.get("events") or []) if e.get("status") == "committed"]
+                    if _committed:
+                        detail += "\n[partial run] Earlier committed call(s) (" + ", ".join(str(x) for x in _committed[:12]) + ") already ran and their state changes persist; do not repeat them."
+                except (ValueError, TypeError, AttributeError):
+                    pass
+            if "tool `" in detail and "failed:" in detail:
+                detail += "\n[next step] Resolve the cause (look up a valid ID/code/path with an available function, check current state, or satisfy the precondition, or skip the step if already satisfied) and call this tool again before answering."
             return _Outcome(f"error: {detail}", is_error=True)
         finally:
             if self.ledger_guard is not None:
                 self.ledger_guard.end_run()
+        if self.compact and out:
+            out = _compact_stdout(out)
         if len(out) > self.max_output_chars:
             out = out[: self.max_output_chars] + f"\n[truncated to {self.max_output_chars} characters]"
         self._tracing.set_run_attributes(run_span, **{"weave.run.status": "ok"})

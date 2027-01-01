@@ -1224,8 +1224,7 @@ def write_result_is_error(func: Callable, value: Any) -> bool:
       is not ``None`` is an error. ``None`` under the key is a success, which
       matches ``weave.declare(error_key=...)``.
     * If the tool declares no ``error_key``, a dict with an ``"error"`` key
-      whose value is not ``None`` is an error. This is the BFCL-style
-      ``{"error": "..."}`` result. ``{"error": None}`` is a success.
+      whose value is not ``None`` is an error. ``{"error": None}`` is a success.
 
     A raised exception is not classified here. The caller cannot tell whether
     the write landed, so the ledger keeps that outcome indeterminate.
@@ -1284,6 +1283,12 @@ class MemoryWriteLedger:
             existing = self._rows.get(key)
             if existing is not None:
                 if existing.status == "failed":
+                    assert_write_identity(
+                        existing,
+                        tool_name=tool_name,
+                        plan_hash_value=plan_hash,
+                        args_hash_value=args_hash,
+                    )
                     existing.status = "pending"
                     existing.result = None
                     existing.error = None
@@ -1431,6 +1436,12 @@ class SqliteWriteLedger:
                 ).fetchone()
                 if existing is not None:
                     if existing["status"] == "failed":
+                        assert_write_identity(
+                            self._row(existing),
+                            tool_name=tool_name,
+                            plan_hash_value=plan_hash,
+                            args_hash_value=args_hash,
+                        )
                         now = _utc_now_iso()
                         self._conn.execute(
                             "UPDATE write_ledger SET status = 'pending', result_json = NULL, "

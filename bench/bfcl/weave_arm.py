@@ -62,9 +62,20 @@ def type_problem(name: str, schema: dict, value) -> str | None:
 def parse_result(out: str):
     """A BFCL backend result as a value. `execute_multi_turn_func_call` returns `repr`-style text for dicts and lists
     (single quotes), which `json.loads` rejects; round 8 handed those to scripts as strings (9 + 4 script errors of
-    the form "cannot look up 'airports' in a str"). Try JSON, then a Python literal, else keep the text."""
+    the form "cannot look up 'airports' in a str"). Try JSON, then a Python literal (including when JSON decodes to a
+    stringified Python container), else keep the text."""
     try:
-        return json.loads(out)
+        val = json.loads(out)
+        if isinstance(val, str):
+            s = val.strip()
+            if s and s[0] in "{[":
+                try:
+                    inner = ast.literal_eval(s)
+                    if isinstance(inner, (dict, list)):
+                        return inner
+                except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+                    pass
+        return val
     except (ValueError, TypeError):
         pass
     try:
@@ -200,6 +211,16 @@ RECOVER_V2 = (
     "function rather than answering only from an earlier turn's output."
 )
 
+RECOVER_V3 = (
+    "If a call fails, fix the cause (look up what is missing or meet the precondition) and run the script again "
+    "before you answer. Use values from any earlier or current turn of the conversation (including tokens, codes, "
+    "dates, or IDs the user provided) or values returned by a call. Before asking the user for a missing value, "
+    "check earlier turns and available lookup functions first; ask only if it is truly not in the conversation "
+    "and cannot be fetched by any function. When a new user turn asks to fetch, verify, or perform an action, "
+    "call the appropriate function (and fetch item details if a lookup returns only IDs) rather than answering "
+    "only from an earlier turn's output."
+)
+
 DEFAULT_CONFIG = "doc"  # round 8: full rules, doc response schemas, no reply()
 
 
@@ -210,8 +231,8 @@ def inference_multi_turn_weave(handler, entry: dict, instance_name: str, create,
     import weave
 
     opts = set(filter(None, config.split(",")))
-    if "recover" in opts and "recover_v2" in opts:
-        raise ValueError("choose either 'recover' or 'recover_v2', not both")
+    if sum(1 for k in ("recover", "recover_v2", "recover_v3") if k in opts) > 1:
+        raise ValueError("choose at most one of 'recover', 'recover_v2', 'recover_v3'")
     entry = {**entry, "function": list(entry["function"])}
     shapes = "learned" if "learned" in opts else ("none" if "noshapes" in opts else "doc")
     stats = {"tool_calls": 0, "scripts": 0, "script_errors": 0, "agent_calls": 0, "replies": 0}
@@ -239,6 +260,8 @@ def inference_multi_turn_weave(handler, entry: dict, instance_name: str, create,
             spec["function"]["description"] = spec["function"]["description"].rstrip() + " " + RECOVER
         elif "recover_v2" in opts:
             spec["function"]["description"] = spec["function"]["description"].rstrip() + " " + RECOVER_V2
+        elif "recover_v3" in opts:
+            spec["function"]["description"] = spec["function"]["description"].rstrip() + " " + RECOVER_V3
         return [spec]
 
     def build_tools(t):
@@ -322,7 +345,7 @@ def inference_multi_turn_weave(handler, entry: dict, instance_name: str, create,
                     if "trace" in opts and trace and not paused:
                         # Show every call and its result, as the native loop shows each tool result: the model keeps
                         # the same observations while the calls stay batched in one script.
-                        lines = [f"{c} -> {o if len(o) <= 300 else o[:300] + '...'}" for c, o in trace[:30]]
+                        lines = [f"{c} -> {weave.agent_tool.compact_preview(parse_result(o), max_chars=500)}" for c, o in trace[:30]]
                         out = out.rstrip("\n") + "\n[calls]\n" + "\n".join(lines)
                         trace.clear()
                         tool.note_shown(out)
