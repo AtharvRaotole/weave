@@ -176,9 +176,9 @@ Same model, endpoint, and Weave config as round 15
 | group | pairs | pass W / N | Δ pass rate [95% CI] | tokens W / N (ratio) |
 | --- | ---: | ---: | --- | --- |
 | Primary (all 163 fresh) | 326 | 104 / 92 | **+0.037 [−0.025, +0.098]** | ~22% fewer for Weave (CI excludes 0) |
-| Fresh long-context only | 78 | 26 / 21 | +0.064 [−0.038, +0.167] | — |
-| Fresh miss_func (descriptive) | 134 | 41 / 28 | +0.097 [+0.022, +0.179] | — |
-| Fresh miss_param (descriptive) | 114 | 37 / 43 | −0.053 [−0.184, +0.070] | — |
+| Fresh long-context only | 78 | 26 / 21 | +0.064 [−0.038, +0.167] | n/a |
+| Fresh miss_func (descriptive) | 134 | 41 / 28 | +0.097 [+0.022, +0.179] | n/a |
+| Fresh miss_param (descriptive) | 114 | 37 / 43 | −0.053 [−0.184, +0.070] | n/a |
 
 **Result:** The pre-registered headline rule required a primary difference of at
 least +0.10 whose CI excludes 0. **Not met.** By that rule, **round 15 is not
@@ -239,7 +239,7 @@ plus `error_key="error"` and two `run_weave` recovery sentences. Primary set:
 **Result:** Point estimate exactly +10.0 pp; CI lower bound +0.5 pp. McNemar on
 repeat 0 is p = 0.058 (not significant alone). Failure mix: Weave gained from
 fewer state mismatches (49 vs 80) but had **more empty-turn failures** (21 vs
-11). **Round 9's GPT-5.4 mini loss (18/60 vs 27/60) still stands** — the
+11). **Round 9's GPT-5.4 mini loss (18/60 vs 27/60) still stands**; the
 contaminated secondary tied at 26/60 vs 26/60 on repeat 0 and was used to design
 fixes. Treat wall times as unreliable (many HTTP 429s). Spend: $8.76.
 **Round 16 did not confirm this headline.**
@@ -819,7 +819,7 @@ task asks about.
 | 17:37:35 | gpt-5.4-mini | M10 | 45/48 (33) | 1.159 s | 1.46 | 48/48 | 3.556 s | 2.69 | $0.2383 |
 | 17:52:51 | gpt-5.4-mini | + fixes 1-2 | **48/48 (44)** | 0.849 s | 1.10 | 48/48 | 3.108 s | 2.65 | $0.2215 |
 | 17:55:00 | gpt-6.1-sol | + fixes 1-2 | **48/48 (42)** | 1.833 s | 1.15 | 48/48 | 4.923 s | 2.75 | $0.4944 |
-| 18:00:40 | both, Weave only | + fix 3 | mini 37/37 (36), sol 32/32 (32) | 0.786 s / 1.877 s | 1.03 / 1.00 | — | — | — | $0.3504 |
+| 18:00:40 | both, Weave only | + fix 3 | mini 37/37 (36), sol 32/32 (32) | 0.786 s / 1.877 s | 1.03 / 1.00 | n/a | n/a | n/a | $0.3504 |
 
 The last run hit its $0.35 cap after 69 of 96 planned runs (`stopped_early`
 in the JSON), so it covers repeats 0 and 1 of both models and part of repeat 2.

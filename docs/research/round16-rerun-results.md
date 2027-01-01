@@ -7,8 +7,8 @@ using the Weave config
 zero trials were skipped, and no row carries a provider error.
 
 The November results stay on the record unchanged: [round 16 results](round16-results.md) and the raw rows in
-`bench/results/v16/`. The rerun rows, traces and run manifests are in `bench/results/v141-live/`, with the
-analysis in `bench/results/v141-live/analysis/` (`summary.json` and `report_r16.json`, the output of the
+`bench/results/v16/`. The rerun rows, traces and run manifests are in `bench/results/r16-rerun-live/`, with the
+analysis in `bench/results/r16-rerun-live/analysis/` (`summary.json` and `report_r16.json`, the output of the
 pre-registered `bench/bfcl/report_r16.py`).
 
 This rerun was not a new pre-registration. It repeats the round 9 and round 16 task sets with the `recover_v2` harness,
