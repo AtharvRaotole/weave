@@ -588,7 +588,7 @@ files, HTTP and PyPI; latency 0): modes `weave_compact` (`WeaveTool(compact=True
 $0.03); `confirm9` 600k tokens per model. Round 9 dev spend before evidence: $6.07 (8.74M tokens). Round total at most
 $12.1, under the $14 stop. Skipped trials are listed and their pairs dropped.
 
-**Release rule** (from the owner's brief): release v1.1.0 and make the repository public only if BFCL shows Weave ≥
+**Release rule** (from the owner's brief): release and make the repository public only if BFCL shows Weave ≥
 native on success and ≤ native on cost (point estimates, with no-harm met), or clear wins elsewhere with no hidden
 losses.
 

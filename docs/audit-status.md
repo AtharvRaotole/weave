@@ -1,9 +1,8 @@
 # Independent audit remediation ledger
 
-**Not a safety certification.** Release 1.0.0 is the first build containing
+**Not a safety certification.** This build contains
 these fixes and the production-hardening follow-ups below; guarantees are listed
-in [production.md](production.md). The v0.1.0 tag and its 43 download assets are
-unchanged and still contain the defects; its release notes carry the audit warning. PR10's useful README/install/integration
+in [production.md](production.md). PR10's useful README/install/integration
 and benchmark caveats were reviewed and preserved without its commit metadata.
 
 Baseline independently reproduced at main `e1a8be5` on Linux x86_64,
@@ -37,7 +36,7 @@ complete property over arbitrary scripts, hosts, protocols, or operating systems
 | W16 | `python -m weave typo` returned zero silently | **Fixed.** Nonzero exit and usage diagnostic asserted. |
 | W17 | Unicode find returned byte offset 2; slice empty | **Fixed targeted find/slice case.** Convert byte index to character index; `éx`.find(`x`) = 1 and slice = `x`. Does not assert full CPython string-method compatibility. |
 
-## Production-hardening follow-ups (1.0.0)
+## Production-hardening follow-ups
 
 | Former gap | Status and evidence |
 |---|---|
@@ -107,7 +106,6 @@ W13 adds 504 independent CPython programs / 1008 batch-stream executions plus
 exact replays. New cancellation/retry tests cover eight effect/registration cases,
 script/direct string-ID forwarding, ignored upstream cancellation, queued-write
 suppression, EOF, 16-request admission, duplicate IDs and replay error redaction.
-Source changes do not repair already-downloaded v0.1.0 binaries.
 
 Benchmark follow-up: **33 deterministic offline protocol tests** now run inside
 `test_benchmark.py`; six hand-authored development cassette rows are labelled

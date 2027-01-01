@@ -11,7 +11,7 @@ planner, corrected version and the generated test.
 
 From a checkout run `python python/weave/callcheck.py --demo`.
 This uses only the standard library. For the example below use a wheel built
-from this checkout and pytest. The published 1.3.0 wheel predates these APIs.
+from this checkout and pytest.
 See [build instructions](../CONTRIBUTING.md#building-and-testing). Copy the [synthetic example](../examples/regression_demo)
 to a temporary folder so the failing test stays outside your checkout.
 

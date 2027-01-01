@@ -13,7 +13,7 @@ WEAVE_BENCH_LIVE=1 PYTHONPATH=. .bfcl/bin/python -m bench.bfcl.run --allow-live 
 ```
 
 `bfcl-eval` pins Python packages that do not build on 3.13 (`tree_sitter==0.21.3`), hence Python 3.12. Build `weave-lang`
-from the current checkout (using the `maturin` installed by the lock file) because the harness uses post-1.3.0 features
+from the current checkout (using the `maturin` installed by the lock file) because the harness uses features
 such as `error_key`. `requirements-lock.txt` pins 121 core packages (including `bfcl-eval==2026.3.23`) and leaves
 `bfcl-eval`'s transitive ML/platform wheels (`sentence-transformers`, `faiss-cpu`, `torch`, `transformers`, plus CUDA
 runtime packages on Linux or CPU/MPS wheels on macOS) unpinned so the same lock file resolves on both Linux and macOS;

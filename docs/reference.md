@@ -104,7 +104,6 @@ copy-paste recipes for each.
 > non-guarantees are inherent (no rollback of remote effects, tool code is not
 > sandboxed, in-process tools have soft deadlines). Read
 > [Running Weave in production](production.md) before connecting write tools.
-> v0.1.0 is a historic experimental release with known defects; do not use it.
 
 ## Quickstart
 
@@ -117,7 +116,7 @@ No model account or API key is needed for this example.
 ```bash
 curl -fsSL https://raw.githubusercontent.com/AtharvRaotole/weave/main/scripts/install.sh | sh
 # or, with pip directly (pick the release tag):
-pip install weave-lang --only-binary weave-lang -f https://github.com/AtharvRaotole/weave/releases/expanded_assets/v1.4.0
+pip install weave-lang --only-binary weave-lang -f https://github.com/AtharvRaotole/weave/releases/expanded_assets/v1.5.4
 ```
 
 [`scripts/install.sh`](../scripts/install.sh) checks for standard CPython (3.9–3.14), installs the matching wheel and imports it;
@@ -127,7 +126,7 @@ public. CI runs the script against freshly built wheels.
 **Prebuilt wheels by hand:** download the wheel matching your Python version, operating
 system, and architecture from the [latest release](https://github.com/AtharvRaotole/weave/releases/latest).
 In a virtual environment, run `python -m pip install /path/to/downloaded.whl`,
-replacing the path with the actual filename. The v1.4.0 release includes CPython
+replacing the path with the actual filename. The current release includes CPython
 3.9–3.14 wheels for Linux x86_64/aarch64, macOS Intel/Apple Silicon, and Windows
 x64.
 
@@ -164,7 +163,7 @@ Run the example below with `.\.venv\Scripts\python`.
 **Package name:** the distribution is `weave-lang` (import name `weave`).
 `pip install weave-lang` is the public command. You can also install a release
 wheel as above, or build from the tagged source with
-`pip install "git+https://github.com/AtharvRaotole/weave@v1.4.0"` (needs Rust).
+`pip install "git+https://github.com/AtharvRaotole/weave@v1.5.4"` (needs Rust).
 `pip install weave` installs
 [Weights & Biases Weave](https://github.com/wandb/weave), a different project
 with the same import name, so do not install both in one environment.
@@ -252,8 +251,6 @@ Schema is checked (`type`, `enum`, `const`, `anyOf`/`oneOf`/`allOf`, `items`, `p
 `check_args=False` (Python `engine.tool` / `weave.declare`) or `"check_args": false` (an MCP upstream).
 
 #### Declared results: wrong keys caught before anything runs
-
-**Version note.** Both `returns=` and `error_key=` below require a build newer than PyPI 1.3.0.
 
 Declare what a tool returns and the check also follows its results through the script:
 
@@ -795,8 +792,7 @@ guarantees (each with its test), non-guarantees and the threat model. In short:
 - **Not an OS sandbox for tool code**, and the host process has no memory cap.
 
 The [17-finding audit ledger](audit-status.md) records how each audited
-defect was reproduced and fixed. The v0.1.0 tag and downloads are unchanged and
-still contain those defects; 1.0.0 is the first release built with the fixes.
+defect was reproduced and fixed.
 
 See [runtime reference](runtime.html) for API details and
 [SECURITY.md](../SECURITY.md) for private vulnerability reporting.

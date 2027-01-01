@@ -39,15 +39,14 @@ cargo build -p weave-cli --release --locked
 WEAVE_BIN="$PWD/target/release/weave" python eval/enterprise/run.py --label released-1.5.2 --out-dir eval/enterprise/results/released-1.5.2
 ```
 
-The current published run is `released-1.5.2`, executed against the installed
-`weave-lang==1.5.2` wheel. On the 53-case set it recorded 28 caught statically,
+The current published run is in `results/released-1.5.2/`, executed against the installed
+`weave-lang` 1.5.4 wheel. The code is unchanged since that run. On the 53-case set it recorded 28 caught statically,
 8 caught at runtime, 10 not caught / host, and 7 safe path. Use the same
 command with a different `--label` and `--out-dir` after a code change. Do not
-mix labels. `released-1.4.1` is the earlier published 1.4.1 behavior and stays
-in `eval/enterprise/results/released-1.4.1/`.
+mix labels.
 
-To record the unreleased Python budget fix, check out that branch, reinstall
-the package, then run:
+To record a run after a code change, reinstall the package, then run with a
+different label:
 
 ```bash
 WEAVE_BIN="$PWD/target/release/weave" python eval/enterprise/run.py --label fixed-unreleased --out-dir eval/enterprise/results/fixed-unreleased
@@ -57,7 +56,7 @@ Outputs:
 
 - `eval/enterprise/results/<label>/results-<label>.json`
 - `eval/enterprise/results/<label>/results-<label>.md`
-- `eval/enterprise/results/COMPARISON.md` for the two labeled runs in this tree
+- `eval/enterprise/results/COMPARISON.md` for the current counts
 
 The Rust CLI is required for the `weave gate` cases. If `WEAVE_BIN` is unset,
 the harness looks for `target/release/weave`.

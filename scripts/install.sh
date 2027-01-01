@@ -5,7 +5,7 @@
 #   curl -fsSL .../install.sh | sh -s -- --mcp        # also build the weave-mcp server (needs cargo)
 #
 # Environment:
-#   WEAVE_VERSION      release tag to install (default: the latest release, e.g. v1.1.0)
+#   WEAVE_VERSION      release tag to install (default: the latest release)
 #   PYTHON             interpreter to install into (default: python3, or python)
 #   WEAVE_FIND_LINKS   a local directory or URL with wheels instead of the release page (used by CI)
 set -eu

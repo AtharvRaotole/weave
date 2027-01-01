@@ -2,8 +2,7 @@
 
 Weave can enforce **plan-level policy**, issue **cryptographic approval
 receipts**, and record **idempotent writes** before any host side effect runs.
-Safe defaults are on for `WeaveTool`. Pass `legacy_defaults=True` to restore
-the 1.4.1 behavior.
+Safe defaults are on for `WeaveTool`. Pass `legacy_defaults=True` to turn off the safe defaults.
 
 Related: [production](production.md), [privacy](privacy.md),
 [observability](observability.md),

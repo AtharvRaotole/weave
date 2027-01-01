@@ -20,7 +20,7 @@ body:
     id: version
     attributes:
       label: Version and platform
-      placeholder: "weave 1.0.0 (python -m weave.cli --version), Python 3.12, macOS 15 arm64"
+      placeholder: "weave 1.5.4 (python -m weave.cli --version), Python 3.12, macOS 15 arm64"
     validations:
       required: true
   - type: checkboxes

@@ -1,6 +1,6 @@
 # Native + RECOVER_V3 ablation results
 
-Native arm given the exact RECOVER_V3 text once, as a system message. Published 1.5.2 Weave and native rows reused.
+Native arm given the exact RECOVER_V3 text once, as a system message. Published Weave and native rows reused.
 Stats: task-resampled paired bootstrap 95% CI (10,000, seed 2026), exact two-sided McNemar over paired trials.
 Full output: analysis.txt / analysis.json.
 

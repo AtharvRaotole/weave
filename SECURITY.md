@@ -6,11 +6,8 @@ Weave runs code written by a language model, so the sandbox boundary matters.
 
 | Version | Supported |
 | --- | --- |
-| 1.3.x | Yes: security fixes and correctness fixes for documented guarantees |
-| 1.4.x (upcoming) | Yes once released: same guarantees as 1.3.x, plus fixes that land on `main` |
-| 1.2.x | Security fixes only for issues that also affect 1.3.x, while 1.3.x remains current |
-| 1.1.x / 1.0.x | No. Upgrade to the latest 1.3.x |
-| 0.1.0 | No. Historic experimental release with the defects listed in [docs/audit-status.md](docs/audit-status.md) |
+| Latest release | Yes: security fixes and correctness fixes for documented guarantees |
+| Older releases | No. Upgrade to the latest release |
 
 The supported production posture, guarantees and threat model are in
 [docs/production.md](docs/production.md).

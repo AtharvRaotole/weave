@@ -1,6 +1,6 @@
 # Native function calling with the recover_v3 prompt (BFCL fairness ablation)
 
-The published 1.5.2 BFCL Weave arm carries the `recover_v3` recovery prompt in
+The published BFCL Weave arm carries the `recover_v3` recovery prompt in
 its `run_weave` tool description. The published native arm used BFCL's default
 prompt. This ablation reruns only the native arm, with the exact `recover_v3`
 text inserted once as a system message at the start of the conversation. The
@@ -24,7 +24,7 @@ The runs used `--capture-requests`, which stores every request's messages and
 tools in `traces.jsonl`. Those captured requests are left out of the committed
 traces, because they repeat the full conversation on every call and make the
 files about 30 times larger. The committed traces keep the same fields as the
-earlier 1.5.2 traces. `run.json` still records `capture_requests: true`.
+other published traces. `run.json` still records `capture_requests: true`.
 
 Harness: branch `ablation-native-recover-v3`, commit `5ab417e`, which adds
 `--native-recover-v3` and `--capture-requests` to `bench/bfcl/run.py` on top of

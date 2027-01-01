@@ -1,6 +1,6 @@
-# Migrating to Weave 1.5
+# WeaveTool safe defaults
 
-1.5 changes `WeaveTool` defaults so unsafe actions are refused unless the host
+Weave changes `WeaveTool` defaults so unsafe actions are refused unless the host
 opts in.
 
 ## What changed
@@ -16,7 +16,7 @@ opts in.
   single looked-up field.
 - Irreversible tools do not retry, even with `retry_safe=True`.
 
-## Restore 1.4.1 behavior
+## Turn off the safe defaults
 
 ```python
 tool = weave.WeaveTool(functions, legacy_defaults=True)

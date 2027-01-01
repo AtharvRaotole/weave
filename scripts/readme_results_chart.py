@@ -71,7 +71,7 @@ def passed(rs, key, value):
 def collect():
     groups = []
 
-    # weave-lang 1.5.2 live Azure runs. Older rounds stay in docs/benchmarks.md.
+    # weave-lang live Azure runs.
     fan = {"weave": [0, 0], "native": [0, 0]}
     per_model = []
     for d in sorted(glob.glob(os.path.join(ROOT, "bench/results/v152/confirm9/*"))):

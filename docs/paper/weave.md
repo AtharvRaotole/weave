@@ -873,7 +873,7 @@ McNemar p for Weave vs native is 0.03 (GPT-4.1) and 0.02 (mini). Native failed `
   1.15]).
 
 **Release rule: not met.** On BFCL, pooled success is below native and GPT-5.4 mini's loss is significant, so we did
-not release v1.1.0 or change the repository's visibility. The fan-out wins are clear, but the suite is ours and the
+not make a release or change the repository's visibility. The fan-out wins are clear, but the suite is ours and the
 BFCL loss is real. The round cost **$10.52** at list prices and 15.44M tokens: $6.07 dev (8.74M), $3.88 BFCL evidence
 (6.33M) and $0.57 `confirm9` (0.37M). Reproduce with `python bench/bfcl/report.py --round9` and
 `python bench/v4/report_r9.py`.

@@ -1,8 +1,8 @@
-# 1.5.2 benchmark spend ledger
+# Benchmark spend ledger
 
 Hard cap for this set: $16.00 list price. Updated 2027-01-01 00:18 EST.
 
-| # | Run | 1.5.0 cost | Cap | Actual | Cumulative |
+| # | Run | Earlier estimate | Cap | Actual | Cumulative |
 |---|---|---:|---:|---:|---:|
 | 1 | confirm9 GPT-4.1 workers=4 | 0.2738 | 0.45 | 0.2798 (40 rows, rc=0) | 0.2798 |
 | 2 | confirm9 GPT-5.4 mini workers=4 | 0.1567 | 0.3 | 0.1517 (40 rows, rc=0) | 0.4315 |
@@ -16,4 +16,4 @@ Hard cap for this set: $16.00 list price. Updated 2027-01-01 00:18 EST.
 
 Cumulative actual: $12.0287
 
-Dropped for budget: R16 lc/mp/mf seed 2027 (1.5.0 cost $0.9504 / $0.8183 / $1.1035; 1.5x caps $1.45 / $1.25 / $1.70).
+Dropped for budget: R16 lc/mp/mf seed 2027 (earlier cost estimate $0.9504 / $0.8183 / $1.1035; 1.5x caps $1.45 / $1.25 / $1.70).

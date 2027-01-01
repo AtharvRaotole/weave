@@ -3,7 +3,6 @@
 Start with a preview. You can see the proposed calls in your existing agent
 before giving it access to the functions. The bridge is experimental and
 available in a [wheel built from this checkout](../CONTRIBUTING.md#building-and-testing).
-The published 1.3.0 package predates it.
 
 ```python
 import json
