@@ -258,8 +258,8 @@ def test_version_matches_the_package():
     import weave
     from weave.cli import dispatch
 
-    assert weave.__version__ == "1.5.4"
-    assert dispatch(["--version"]) == "weave 1.5.4"
+    assert weave.__version__ == "1.5.5"
+    assert dispatch(["--version"]) == "weave 1.5.5"
 
 
 def test_a_final_bare_expression_is_printed():
