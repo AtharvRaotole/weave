@@ -1,3 +1,9 @@
+# Enterprise evaluation counts
+
+Current published run: `released-1.5.2` on the installed weave-lang 1.5.2 wheel.
+The 53-case set recorded 28 caught statically, 8 caught at runtime, 10 not
+caught / host, and 7 safe path. See `released-1.5.2/`.
+
 # Released vs unreleased evaluation counts
 
 Both tables were produced by `eval/enterprise/run.py`.

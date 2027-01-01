@@ -36,12 +36,15 @@ From the repository root, with the local `weave-lang` package installed
 
 ```bash
 cargo build -p weave-cli --release --locked
-WEAVE_BIN="$PWD/target/release/weave" python eval/enterprise/run.py --label released-1.4.1 --out-dir eval/enterprise/results/released-1.4.1
+WEAVE_BIN="$PWD/target/release/weave" python eval/enterprise/run.py --label released-1.5.2 --out-dir eval/enterprise/results/released-1.5.2
 ```
 
-Use the same command with a different `--label` and `--out-dir` after a code
-change. Do not mix labels. `released-1.4.1` is the published 1.4.1 behavior
-from this repository's 1.4.1 sources. A later label is unreleased.
+The current published run is `released-1.5.2`, executed against the installed
+`weave-lang==1.5.2` wheel. On the 53-case set it recorded 28 caught statically,
+8 caught at runtime, 10 not caught / host, and 7 safe path. Use the same
+command with a different `--label` and `--out-dir` after a code change. Do not
+mix labels. `released-1.4.1` is the earlier published 1.4.1 behavior and stays
+in `eval/enterprise/results/released-1.4.1/`.
 
 To record the unreleased Python budget fix, check out that branch, reinstall
 the package, then run:

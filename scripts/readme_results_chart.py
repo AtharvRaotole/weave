@@ -71,10 +71,12 @@ def passed(rs, key, value):
 def collect():
     groups = []
 
-    # Round 9 fan-out reconfirm on real services: weave_compact vs native, per model.
+    # weave-lang 1.5.2 live Azure runs. Older rounds stay in docs/benchmarks.md.
     fan = {"weave": [0, 0], "native": [0, 0]}
     per_model = []
-    for d in sorted(glob.glob(os.path.join(ROOT, "bench/results/v12/*-confirm9-*"))):
+    for d in sorted(glob.glob(os.path.join(ROOT, "bench/results/v152/confirm9/*"))):
+        if not os.path.isfile(os.path.join(d, "rows.jsonl")):
+            continue
         rs = rows(os.path.relpath(os.path.join(d, "rows.jsonl"), ROOT))
         w = passed(rs, "mode", "weave_compact")
         n = passed(rs, "mode", "native")
@@ -86,68 +88,41 @@ def collect():
     groups.append({
         "label": "Fan-out, real services",
         "weave": tuple(fan["weave"]), "native": tuple(fan["native"]),
-        "expect": ((40, 40), (27, 40)),
+        "expect": ((39, 40), (30, 40)),
         "note": "; ".join(f"{m}: {w[0]}/{w[1]} vs {n[0]}/{n[1]}" for m, w, n in per_model),
     })
 
-    # Round 9 BFCL v4 multi_turn_base, GPT-4.1 (November run, OpenAI API).
-    rs = rows(one("bench/results/v12/*-evidence-gpt-4.1-*-W3/rows.jsonl"))
+    rs = rows(one("bench/results/v152/r9-gpt41/*/rows.jsonl"))
     groups.append({
         "label": "BFCL, GPT-4.1",
         "weave": passed(rs, "arm", "weave"), "native": passed(rs, "arm", "native"),
-        "expect": ((38, 60), (35, 60)),
+        "expect": ((47, 60), (33, 60)),
     })
 
-    # Round 9 BFCL v4 multi_turn_base, GPT-5.4 mini: rerun on weave-lang 1.4.1
-    # (recover_v2) through Azure. The earlier November run was 18/60 vs 27/60.
-    rs = rows(one("bench/results/v141-live/r9/*-live-r9-mtb60/rows.jsonl"))
+    rs = rows(one("bench/results/v152/r9-gpt54mini/*/rows.jsonl"))
     groups.append({
         "label": "BFCL, GPT-5.4 mini",
         "weave": passed(rs, "arm", "weave"), "native": passed(rs, "arm", "native"),
-        "expect": ((25, 60), (25, 60)),
+        "expect": ((37, 60), (24, 60)),
     })
 
-    # Round 15 primary lc100r15: committed analysis report (repeat 0 = A + A2, repeat 1 = C).
-    with open(os.path.join(ROOT, "bench/results/v15/analysis/report.json")) as f:
-        r15 = json.load(f)["lc100r15"]
-    rep0 = rows("bench/results/v15/analysis/lc100-rep0/rows.jsonl")
-    rep1 = rows(one("bench/results/v15/*-r15C/rows.jsonl"))
-    raw15 = tuple(
-        (passed(rep0, "arm", arm)[0] + passed(rep1, "arm", arm)[0], len(rep0) // 2 + len(rep1) // 2)
-        for arm in ("weave", "native")
-    )
-    reported15 = ((int(r15["pass"]["weave_total"]), r15["trial_pairs"]),
-                  (int(r15["pass"]["native_total"]), r15["trial_pairs"]))
-    if raw15 != reported15:
-        raise SystemExit(f"round 15 rows {raw15} disagree with analysis report {reported15}")
+    r15_rows = []
+    for rep in (0, 1):
+        r15_rows.extend(rows(one(f"bench/results/v152/r15/*-r15-rep{rep}/rows.jsonl")))
     groups.append({
         "label": "BFCL long context, round 15",
-        "weave": reported15[0], "native": reported15[1],
-        "expect": ((103, 200), (83, 200)),
+        "weave": passed(r15_rows, "arm", "weave"), "native": passed(r15_rows, "arm", "native"),
+        "expect": ((117, 200), (89, 200)),
     })
 
-    # Round 16 confirmation, rerun on weave-lang 1.4.1 (recover_v2) through
-    # Azure: all 163 fresh tasks, 2 repeats, 326 trial pairs per arm. The
-    # earlier November run was 104/326 vs 92/326 (bench/results/v16/).
-    merged = {}
+    r16_rows = []
     for rep in (0, 1):
         for ab in ("lc", "mp", "mf"):
-            for r in rows(one(f"bench/results/v141-live/r16/*-live-r16-{ab}-rep{rep}/rows.jsonl")):
-                merged[(r["id"], r["arm"], rep)] = bool(r["passed"])
-    w = sum(v for (i, arm, rep), v in merged.items() if arm == "weave")
-    tw = sum(1 for key in merged if key[1] == "weave")
-    n = sum(v for (i, arm, rep), v in merged.items() if arm == "native")
-    tn = sum(1 for key in merged if key[1] == "native")
-    with open(os.path.join(ROOT, "bench/results/v141-live/analysis/report_r16.json")) as f:
-        r16 = json.load(f)["primary_all_fresh"]
-    reported16 = ((int(r16["pass"]["weave_total"]), r16["trial_pairs"]),
-                  (int(r16["pass"]["native_total"]), r16["trial_pairs"]))
-    if ((w, tw), (n, tn)) != reported16:
-        raise SystemExit(f"round 16 rows {((w, tw), (n, tn))} disagree with analysis report {reported16}")
+            r16_rows.extend(rows(one(f"bench/results/v152/r16/*-r16-{ab}-rep{rep}/rows.jsonl")))
     groups.append({
         "label": "BFCL confirmation, round 16",
-        "weave": (w, tw), "native": (n, tn),
-        "expect": ((113, 326), (89, 326)),
+        "weave": passed(r16_rows, "arm", "weave"), "native": passed(r16_rows, "arm", "native"),
+        "expect": ((118, 326), (91, 326)),
     })
 
     for g in groups:

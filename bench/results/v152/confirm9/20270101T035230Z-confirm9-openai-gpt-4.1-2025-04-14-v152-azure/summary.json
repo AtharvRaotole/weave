@@ -1,0 +1,559 @@
+{
+  "protocol": "weave-benchmark-protocol-v4",
+  "kind": "live",
+  "started_utc": "2027-01-01T03:52:30Z",
+  "source_commit": "0b9abe35945fd6d15e18cd90a987c645449b2140",
+  "source_dirty": false,
+  "weave_version": "1.5.2",
+  "python": "3.12.16",
+  "provider": "openai",
+  "model": "gpt-4.1-2025-04-14",
+  "effort": null,
+  "temperature": 0.0,
+  "max_tokens": 4096,
+  "suite": "confirm9",
+  "manifest": {
+    "suite": "confirm9",
+    "tasks": [
+      {
+        "id": "pypi_major-n10-s801",
+        "family": "pypi_major",
+        "size": 10,
+        "fingerprint": "819e849f5cdae869"
+      },
+      {
+        "id": "pypi_major-n16-s802",
+        "family": "pypi_major",
+        "size": 16,
+        "fingerprint": "28979babccac2af4"
+      },
+      {
+        "id": "sqlite_triage-n12-s801",
+        "family": "sqlite_triage",
+        "size": 12,
+        "fingerprint": "68379219ca594801"
+      },
+      {
+        "id": "sqlite_triage-n20-s802",
+        "family": "sqlite_triage",
+        "size": 20,
+        "fingerprint": "fce8fabcc410e78b"
+      },
+      {
+        "id": "git_review-n8-s801",
+        "family": "git_review",
+        "size": 8,
+        "fingerprint": "2519f5799358b718"
+      },
+      {
+        "id": "git_review-n14-s802",
+        "family": "git_review",
+        "size": 14,
+        "fingerprint": "a1da152a8eeb2e5d"
+      },
+      {
+        "id": "warehouse_shortfall-n10-s801",
+        "family": "warehouse_shortfall",
+        "size": 10,
+        "fingerprint": "35b4aca2dce7c5c8"
+      },
+      {
+        "id": "warehouse_shortfall-n16-s802",
+        "family": "warehouse_shortfall",
+        "size": 16,
+        "fingerprint": "1e9eaaca0b63d725"
+      },
+      {
+        "id": "git_review-n10-s803",
+        "family": "git_review",
+        "size": 10,
+        "fingerprint": "8539d9e913689714"
+      },
+      {
+        "id": "git_review-n18-s804",
+        "family": "git_review",
+        "size": 18,
+        "fingerprint": "a563ddd297492a2d"
+      }
+    ],
+    "hash": "a7ef5eb5aac5cd26"
+  },
+  "task_subset": null,
+  "pypi_enabled": true,
+  "excluded_tasks": [],
+  "modes": [
+    "weave_compact",
+    "native"
+  ],
+  "repeats": 2,
+  "latency_ms": [
+    0.0
+  ],
+  "concurrency_cap": 8,
+  "max_turns": 16,
+  "system_prompt": "You are an operations agent with access to tools. Use them to complete the user's task; tool results are authoritative. When the task is complete, reply with only the final answer in the requested format and no other text.",
+  "planned_trials": 40,
+  "workers": 4,
+  "min_interval_s": 0.0,
+  "token_budget": 600000,
+  "seed": 2026,
+  "trial_seed_scheme": "sha256-json-v1",
+  "finished_utc": "2027-01-01T03:54:10Z",
+  "completed_trials": 40,
+  "skipped_for_budget": 0,
+  "tokens_spent": 127832,
+  "summary": {
+    "confirm9@0.0ms": {
+      "native": {
+        "trials": 20,
+        "passed": 13,
+        "pass_rate": 0.65,
+        "pass_wilson95": [
+          0.43285051021946463,
+          0.8188104521320554
+        ],
+        "statuses": {
+          "answered": 20
+        },
+        "answer_wrong": 6,
+        "state_wrong": 3,
+        "unexpected_write_trials": 3,
+        "mean_turns": 3.4,
+        "mean_turns_ci95": [
+          2.95,
+          3.85
+        ],
+        "mean_wall_s": 13.417510049100382,
+        "mean_wall_s_ci95": [
+          11.299488627599931,
+          15.554347454250456
+        ],
+        "p50_wall_s": 12.824965375999454,
+        "p95_wall_s": 21.835626202999265,
+        "mean_tokens": 4689.1,
+        "mean_tokens_ci95": [
+          3913.4,
+          5485.5
+        ],
+        "mean_input_tokens": 4231.35,
+        "mean_output_tokens": 457.75,
+        "sum_tokens": {
+          "input": 84627,
+          "output": 9155,
+          "cached": 30848,
+          "reasoning": 0
+        },
+        "unknown_usage_turns": 0,
+        "mean_backend_calls": 20.8,
+        "script_error_trials": 0,
+        "retry_wait_s": 0.0
+      },
+      "weave_compact": {
+        "trials": 20,
+        "passed": 20,
+        "pass_rate": 1.0,
+        "pass_wilson95": [
+          0.8388698745050667,
+          1.0
+        ],
+        "statuses": {
+          "answered": 20
+        },
+        "answer_wrong": 0,
+        "state_wrong": 0,
+        "unexpected_write_trials": 0,
+        "mean_turns": 2.0,
+        "mean_turns_ci95": [
+          2.0,
+          2.0
+        ],
+        "mean_wall_s": 5.050665926400688,
+        "mean_wall_s_ci95": [
+          4.879430392401628,
+          5.222565370450684
+        ],
+        "p50_wall_s": 4.984196059500391,
+        "p95_wall_s": 5.688565600001311,
+        "mean_tokens": 1702.5,
+        "mean_tokens_ci95": [
+          1659.5,
+          1745.8
+        ],
+        "mean_input_tokens": 1573.65,
+        "mean_output_tokens": 128.85,
+        "sum_tokens": {
+          "input": 31473,
+          "output": 2577,
+          "cached": 0,
+          "reasoning": 0
+        },
+        "unknown_usage_turns": 0,
+        "mean_backend_calls": 20.8,
+        "script_error_trials": 0,
+        "retry_wait_s": 0.0
+      },
+      "by_family": {
+        "git_review": {
+          "native": {
+            "trials": 8,
+            "passed": 7,
+            "pass_rate": 0.875,
+            "pass_wilson95": [
+              0.5291051942301386,
+              0.9775830911367038
+            ],
+            "statuses": {
+              "answered": 8
+            },
+            "answer_wrong": 0,
+            "state_wrong": 1,
+            "unexpected_write_trials": 1,
+            "mean_turns": 3.0,
+            "mean_turns_ci95": [
+              3.0,
+              3.0
+            ],
+            "mean_wall_s": 11.686046393376273,
+            "mean_wall_s_ci95": [
+              10.436575165751492,
+              12.852708304501903
+            ],
+            "p50_wall_s": 11.564519043000473,
+            "p95_wall_s": 13.838311416002398,
+            "mean_tokens": 4129.5,
+            "mean_tokens_ci95": [
+              3705.5,
+              4593.25
+            ],
+            "mean_input_tokens": 3729.25,
+            "mean_output_tokens": 400.25,
+            "sum_tokens": {
+              "input": 29834,
+              "output": 3202,
+              "cached": 11520,
+              "reasoning": 0
+            },
+            "unknown_usage_turns": 0,
+            "mean_backend_calls": 16.5,
+            "script_error_trials": 0,
+            "retry_wait_s": 0.0
+          },
+          "weave_compact": {
+            "trials": 8,
+            "passed": 8,
+            "pass_rate": 1.0,
+            "pass_wilson95": [
+              0.6755843804891231,
+              1.0
+            ],
+            "statuses": {
+              "answered": 8
+            },
+            "answer_wrong": 0,
+            "state_wrong": 0,
+            "unexpected_write_trials": 0,
+            "mean_turns": 2.0,
+            "mean_turns_ci95": [
+              2.0,
+              2.0
+            ],
+            "mean_wall_s": 5.21180989450113,
+            "mean_wall_s_ci95": [
+              4.9494205358760155,
+              5.463589343626154
+            ],
+            "p50_wall_s": 5.264165339998726,
+            "p95_wall_s": 5.70571216600365,
+            "mean_tokens": 1800.0,
+            "mean_tokens_ci95": [
+              1766.5,
+              1837.5
+            ],
+            "mean_input_tokens": 1646.0,
+            "mean_output_tokens": 154.0,
+            "sum_tokens": {
+              "input": 13168,
+              "output": 1232,
+              "cached": 0,
+              "reasoning": 0
+            },
+            "unknown_usage_turns": 0,
+            "mean_backend_calls": 16.5,
+            "script_error_trials": 0,
+            "retry_wait_s": 0.0
+          }
+        },
+        "pypi_major": {
+          "native": {
+            "trials": 4,
+            "passed": 0,
+            "pass_rate": 0.0,
+            "pass_wilson95": [
+              0.0,
+              0.48990002040399916
+            ],
+            "statuses": {
+              "answered": 4
+            },
+            "answer_wrong": 4,
+            "state_wrong": 0,
+            "unexpected_write_trials": 0,
+            "mean_turns": 2.0,
+            "mean_turns_ci95": [
+              2.0,
+              2.0
+            ],
+            "mean_wall_s": 7.355141724750865,
+            "mean_wall_s_ci95": [
+              5.7526133722512895,
+              8.694179168998744
+            ],
+            "p50_wall_s": 7.618632633002562,
+            "p95_wall_s": 9.078857811997295,
+            "mean_tokens": 2184.0,
+            "mean_tokens_ci95": [
+              1965.0,
+              2403.0
+            ],
+            "mean_input_tokens": 1938.5,
+            "mean_output_tokens": 245.5,
+            "sum_tokens": {
+              "input": 7754,
+              "output": 982,
+              "cached": 0,
+              "reasoning": 0
+            },
+            "unknown_usage_turns": 0,
+            "mean_backend_calls": 13.0,
+            "script_error_trials": 0,
+            "retry_wait_s": 0.0
+          },
+          "weave_compact": {
+            "trials": 4,
+            "passed": 4,
+            "pass_rate": 1.0,
+            "pass_wilson95": [
+              0.5100999795960008,
+              1.0
+            ],
+            "statuses": {
+              "answered": 4
+            },
+            "answer_wrong": 0,
+            "state_wrong": 0,
+            "unexpected_write_trials": 0,
+            "mean_turns": 2.0,
+            "mean_turns_ci95": [
+              2.0,
+              2.0
+            ],
+            "mean_wall_s": 5.096699729501779,
+            "mean_wall_s_ci95": [
+              4.9177703775021655,
+              5.275629081501393
+            ],
+            "p50_wall_s": 5.079554954001651,
+            "p95_wall_s": 5.319358954002382,
+            "mean_tokens": 1655.0,
+            "mean_tokens_ci95": [
+              1626.0,
+              1684.0
+            ],
+            "mean_input_tokens": 1537.5,
+            "mean_output_tokens": 117.5,
+            "sum_tokens": {
+              "input": 6150,
+              "output": 470,
+              "cached": 0,
+              "reasoning": 0
+            },
+            "unknown_usage_turns": 0,
+            "mean_backend_calls": 13.0,
+            "script_error_trials": 0,
+            "retry_wait_s": 0.0
+          }
+        },
+        "sqlite_triage": {
+          "native": {
+            "trials": 4,
+            "passed": 4,
+            "pass_rate": 1.0,
+            "pass_wilson95": [
+              0.5100999795960008,
+              1.0
+            ],
+            "statuses": {
+              "answered": 4
+            },
+            "answer_wrong": 0,
+            "state_wrong": 0,
+            "unexpected_write_trials": 0,
+            "mean_turns": 4.0,
+            "mean_turns_ci95": [
+              4.0,
+              4.0
+            ],
+            "mean_wall_s": 17.531482278998737,
+            "mean_wall_s_ci95": [
+              13.126315036497544,
+              21.93664952149993
+            ],
+            "p50_wall_s": 18.81909238949811,
+            "p95_wall_s": 22.037672840000596,
+            "mean_tokens": 5972.0,
+            "mean_tokens_ci95": [
+              5119.0,
+              6825.0
+            ],
+            "mean_input_tokens": 5315.0,
+            "mean_output_tokens": 657.0,
+            "sum_tokens": {
+              "input": 21260,
+              "output": 2628,
+              "cached": 7808,
+              "reasoning": 0
+            },
+            "unknown_usage_turns": 0,
+            "mean_backend_calls": 30.0,
+            "script_error_trials": 0,
+            "retry_wait_s": 0.0
+          },
+          "weave_compact": {
+            "trials": 4,
+            "passed": 4,
+            "pass_rate": 1.0,
+            "pass_wilson95": [
+              0.5100999795960008,
+              1.0
+            ],
+            "statuses": {
+              "answered": 4
+            },
+            "answer_wrong": 0,
+            "state_wrong": 0,
+            "unexpected_write_trials": 0,
+            "mean_turns": 2.0,
+            "mean_turns_ci95": [
+              2.0,
+              2.0
+            ],
+            "mean_wall_s": 4.564367338502052,
+            "mean_wall_s_ci95": [
+              4.264979814503022,
+              4.85832001450035
+            ],
+            "p50_wall_s": 4.617253805503424,
+            "p95_wall_s": 4.931401499998174,
+            "mean_tokens": 1560.0,
+            "mean_tokens_ci95": [
+              1560.0,
+              1560.0
+            ],
+            "mean_input_tokens": 1468.0,
+            "mean_output_tokens": 92.0,
+            "sum_tokens": {
+              "input": 5872,
+              "output": 368,
+              "cached": 0,
+              "reasoning": 0
+            },
+            "unknown_usage_turns": 0,
+            "mean_backend_calls": 30.0,
+            "script_error_trials": 0,
+            "retry_wait_s": 0.0
+          }
+        },
+        "warehouse_shortfall": {
+          "native": {
+            "trials": 4,
+            "passed": 2,
+            "pass_rate": 0.5,
+            "pass_wilson95": [
+              0.15003570882017148,
+              0.8499642911798285
+            ],
+            "statuses": {
+              "answered": 4
+            },
+            "answer_wrong": 2,
+            "state_wrong": 2,
+            "unexpected_write_trials": 2,
+            "mean_turns": 5.0,
+            "mean_turns_ci95": [
+              5.0,
+              5.0
+            ],
+            "mean_wall_s": 18.828833454999767,
+            "mean_wall_s_ci95": [
+              18.146916493999015,
+              19.53191936324947
+            ],
+            "p50_wall_s": 18.59519520250251,
+            "p95_wall_s": 19.989696969998477,
+            "mean_tokens": 7030.5,
+            "mean_tokens_ci95": [
+              6190.0,
+              7871.0
+            ],
+            "mean_input_tokens": 6444.75,
+            "mean_output_tokens": 585.75,
+            "sum_tokens": {
+              "input": 25779,
+              "output": 2343,
+              "cached": 11520,
+              "reasoning": 0
+            },
+            "unknown_usage_turns": 0,
+            "mean_backend_calls": 28.0,
+            "script_error_trials": 0,
+            "retry_wait_s": 0.0
+          },
+          "weave_compact": {
+            "trials": 4,
+            "passed": 4,
+            "pass_rate": 1.0,
+            "pass_wilson95": [
+              0.5100999795960008,
+              1.0
+            ],
+            "statuses": {
+              "answered": 4
+            },
+            "answer_wrong": 0,
+            "state_wrong": 0,
+            "unexpected_write_trials": 0,
+            "mean_turns": 2.0,
+            "mean_turns_ci95": [
+              2.0,
+              2.0
+            ],
+            "mean_wall_s": 5.168642774997352,
+            "mean_wall_s_ci95": [
+              4.928193674499198,
+              5.4090918754955055
+            ],
+            "p50_wall_s": 5.175691167998593,
+            "p95_wall_s": 5.503792033996433,
+            "mean_tokens": 1697.5,
+            "mean_tokens_ci95": [
+              1684.5,
+              1704.0
+            ],
+            "mean_input_tokens": 1570.75,
+            "mean_output_tokens": 126.75,
+            "sum_tokens": {
+              "input": 6283,
+              "output": 507,
+              "cached": 0,
+              "reasoning": 0
+            },
+            "unknown_usage_turns": 0,
+            "mean_backend_calls": 28.0,
+            "script_error_trials": 0,
+            "retry_wait_s": 0.0
+          }
+        }
+      }
+    }
+  }
+}
