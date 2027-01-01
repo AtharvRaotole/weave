@@ -1,0 +1,171 @@
+== R15 GPT-5.4 mini (lc100r15, seeds 2026+2027)
+  health {'dir': '20270101T064259Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r15-rep0', 'rows': 100, 'planned': 100, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 1.91064075}
+  health {'dir': '20270101T070120Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r15-rep1', 'rows': 100, 'planned': 100, 'not_run_budget': 0, 'seed': 2027, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 1.7149649999999999}
+  weave          117/200  tokens 6851138  $1.7084  calls 1896  empty 1  errs 0 (content-filter 400: 0)
+  native         89/200  tokens 15891488  $3.1095  calls 1892  empty 10  errs 0 (content-filter 400: 0)
+  native_prompt  114/200  tokens 18451412  $3.6256  calls 2108  empty 0  errs 0 (content-filter 400: 0)
+  Weave - native           +14.0 pp  CI [+4.5, +23.5]  discordant 47/19  McNemar p=0.0008  pairs=200
+  Weave - native+prompt    +1.5 pp  CI [-6.5, +9.5]  discordant 26/23  McNemar p=0.7754  pairs=200
+  native+prompt - native   +12.5 pp  CI [+4.5, +21.0]  discordant 38/13  McNemar p=0.0006  pairs=200
+  Weave/native+prompt tokens 0.371x cost 0.471x; Weave/native tokens 0.431x cost 0.549x
+  gap closed by prompt: {'published_gap': 28, 'prompt_gain': 25, 'share': 0.8928571428571429}
+== R9 GPT-5.4 mini (mtb60r9, seed 2026)
+  health {'dir': '20270101T072001Z-bfcl-multi_turn_base-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r9-mtb60', 'rows': 60, 'planned': 60, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.44462385}
+  weave          37/60  tokens 1882403  $0.5004  calls 578  empty 0  errs 0 (content-filter 400: 0)
+  native         24/60  tokens 1795568  $0.4308  calls 578  empty 2  errs 0 (content-filter 400: 0)
+  native_prompt  40/60  tokens 2132801  $0.4446  calls 651  empty 0  errs 0 (content-filter 400: 0)
+  Weave - native           +21.7 pp  CI [+8.3, +35.0]  discordant 16/3  McNemar p=0.0044  pairs=60
+  Weave - native+prompt    -5.0 pp  CI [-16.7, +5.0]  discordant 4/7  McNemar p=0.5488  pairs=60
+  native+prompt - native   +26.7 pp  CI [+15.0, +38.3]  discordant 16/0  McNemar p=0.0000  pairs=60
+  Weave/native+prompt tokens 0.883x cost 1.125x; Weave/native tokens 1.048x cost 1.161x
+  gap closed by prompt: {'published_gap': 13, 'prompt_gain': 16, 'share': 1.2307692307692308}
+== R9 GPT-4.1 (mtb60r9, seed 2026)
+  health {'dir': '20270101T072535Z-bfcl-multi_turn_base-evidence-gpt-4.1-2025-04-14-abl-native-recover-r9-mtb60', 'rows': 60, 'planned': 60, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-4.1-2025-04-14'], 'usd': 1.51938}
+  weave          47/60  tokens 1830157  $1.4978  calls 590  empty 1  errs 0 (content-filter 400: 0)
+  native         33/60  tokens 1755641  $1.3474  calls 587  empty 1  errs 0 (content-filter 400: 0)
+  native_prompt  42/60  tokens 2042838  $1.5194  calls 646  empty 1  errs 0 (content-filter 400: 0)
+  Weave - native           +23.3 pp  CI [+11.7, +36.7]  discordant 16/2  McNemar p=0.0013  pairs=60
+  Weave - native+prompt    +8.3 pp  CI [-3.3, +20.0]  discordant 9/4  McNemar p=0.2668  pairs=60
+  native+prompt - native   +15.0 pp  CI [+5.0, +25.0]  discordant 10/1  McNemar p=0.0117  pairs=60
+  Weave/native+prompt tokens 0.896x cost 0.986x; Weave/native tokens 1.042x cost 1.112x
+  gap closed by prompt: {'published_gap': 14, 'prompt_gain': 9, 'share': 0.6428571428571429}
+== R16 long_context lc39r16 (seed 2026)
+  health {'dir': '20270101T073138Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc', 'rows': 39, 'planned': 39, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.62927445}
+  weave          18/39  tokens 1424597  $0.3513  calls 367  empty 0  errs 0 (content-filter 400: 0)
+  native         10/39  tokens 2485556  $0.5239  calls 351  empty 3  errs 0 (content-filter 400: 0)
+  native_prompt  16/39  tokens 3135195  $0.6293  calls 425  empty 1  errs 0 (content-filter 400: 0)
+  Weave - native           +20.5 pp  CI [+7.7, +35.9]  discordant 9/1  McNemar p=0.0215  pairs=39
+  Weave - native+prompt    +5.1 pp  CI [-7.7, +17.9]  discordant 5/3  McNemar p=0.7266  pairs=39
+  native+prompt - native   +15.4 pp  CI [+0.0, +33.3]  discordant 9/3  McNemar p=0.1460  pairs=39
+  Weave/native+prompt tokens 0.454x cost 0.558x; Weave/native tokens 0.573x cost 0.671x
+  gap closed by prompt: {'published_gap': 8, 'prompt_gain': 6, 'share': 0.75}
+== R16 miss_param mp57r16 (seed 2026)
+  health {'dir': '20270101T073714Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp', 'rows': 57, 'planned': 57, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.4679223}
+  weave          22/57  tokens 1870837  $0.4582  calls 622  empty 12  errs 0 (content-filter 400: 0)
+  native         21/57  tokens 1913704  $0.4108  calls 641  empty 9  errs 0 (content-filter 400: 0)
+  native_prompt  25/57  tokens 2320821  $0.4679  calls 731  empty 11  errs 0 (content-filter 400: 0)
+  Weave - native           +1.8 pp  CI [-14.0, +17.5]  discordant 11/10  McNemar p=1.0000  pairs=57
+  Weave - native+prompt    -5.3 pp  CI [-14.0, +1.8]  discordant 1/4  McNemar p=0.3750  pairs=57
+  native+prompt - native   +7.0 pp  CI [-7.0, +21.1]  discordant 11/7  McNemar p=0.4807  pairs=57
+  Weave/native+prompt tokens 0.806x cost 0.979x; Weave/native tokens 0.978x cost 1.115x
+  gap closed by prompt: {'published_gap': 1, 'prompt_gain': 4, 'share': 4.0}
+== R16 miss_func mf67r16 (seed 2026)
+  health {'dir': '20270101T074243Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf', 'rows': 67, 'planned': 67, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.694935}
+  weave          18/67  tokens 2206206  $0.6601  calls 718  empty 29  errs 1 (content-filter 400: 1)
+  native         15/67  tokens 2282580  $0.5984  calls 753  empty 22  errs 0 (content-filter 400: 0)
+  native_prompt  26/67  tokens 2930890  $0.6949  calls 906  empty 13  errs 0 (content-filter 400: 0)
+  Weave - native           +4.5 pp  CI [-7.5, +14.9]  discordant 9/6  McNemar p=0.6072  pairs=67
+  Weave - native+prompt    -11.9 pp  CI [-25.4, +0.0]  discordant 6/14  McNemar p=0.1153  pairs=67
+  native+prompt - native   +16.4 pp  CI [+4.5, +28.4]  discordant 15/4  McNemar p=0.0192  pairs=67
+  Weave/native+prompt tokens 0.753x cost 0.950x; Weave/native tokens 0.967x cost 1.103x
+  gap closed by prompt: {'published_gap': 3, 'prompt_gain': 11, 'share': 3.6666666666666665}
+  provider error weave multi_turn_miss_func_13 BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting
+== R16 overall (lc+mp+mf, seed 2026)
+  health {'dir': '20270101T073138Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc', 'rows': 39, 'planned': 39, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.62927445}
+  health {'dir': '20270101T073714Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp', 'rows': 57, 'planned': 57, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.4679223}
+  health {'dir': '20270101T074243Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf', 'rows': 67, 'planned': 67, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.694935}
+  weave          58/163  tokens 5501640  $1.4696  calls 1707  empty 41  errs 1 (content-filter 400: 1)
+  native         46/163  tokens 6681840  $1.5332  calls 1745  empty 34  errs 0 (content-filter 400: 0)
+  native_prompt  67/163  tokens 8386906  $1.7921  calls 2062  empty 25  errs 0 (content-filter 400: 0)
+  Weave - native           +7.4 pp  CI [-0.6, +15.3]  discordant 29/17  McNemar p=0.1038  pairs=163
+  Weave - native+prompt    -5.5 pp  CI [-12.3, +1.2]  discordant 12/21  McNemar p=0.1628  pairs=163
+  native+prompt - native   +12.9 pp  CI [+4.9, +21.5]  discordant 35/14  McNemar p=0.0038  pairs=163
+  Weave/native+prompt tokens 0.656x cost 0.820x; Weave/native tokens 0.823x cost 0.959x
+  gap closed by prompt: {'published_gap': 12, 'prompt_gain': 21, 'share': 1.75}
+  provider error weave multi_turn_miss_func_13 BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting
+== R16 long_context lc39r16 (seed 2027)
+  health {'dir': '20270101T075011Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc-rep1-2027', 'rows': 39, 'planned': 39, 'not_run_budget': 0, 'seed': 2027, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.53570235}
+  weave          18/39  tokens 1277854  $0.3116  calls 361  empty 0  errs 0 (content-filter 400: 0)
+  native         10/39  tokens 2387236  $0.4235  calls 353  empty 6  errs 0 (content-filter 400: 0)
+  native_prompt  17/39  tokens 3180037  $0.5357  calls 426  empty 1  errs 0 (content-filter 400: 0)
+  Weave - native           +20.5 pp  CI [+5.1, +35.9]  discordant 10/2  McNemar p=0.0386  pairs=39
+  Weave - native+prompt    +2.6 pp  CI [-10.3, +15.4]  discordant 4/3  McNemar p=1.0000  pairs=39
+  native+prompt - native   +17.9 pp  CI [+2.6, +33.3]  discordant 9/2  McNemar p=0.0654  pairs=39
+  Weave/native+prompt tokens 0.402x cost 0.582x; Weave/native tokens 0.535x cost 0.736x
+  gap closed by prompt: {'published_gap': 8, 'prompt_gain': 7, 'share': 0.875}
+== R16 miss_param mp57r16 (seed 2027)
+  health {'dir': '20270101T075540Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp-rep1-2027', 'rows': 57, 'planned': 57, 'not_run_budget': 0, 'seed': 2027, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.42225525}
+  weave          25/57  tokens 1843014  $0.4433  calls 615  empty 9  errs 0 (content-filter 400: 0)
+  native         21/57  tokens 1822472  $0.3720  calls 616  empty 9  errs 0 (content-filter 400: 0)
+  native_prompt  28/57  tokens 2200788  $0.4223  calls 700  empty 7  errs 0 (content-filter 400: 0)
+  Weave - native           +7.0 pp  CI [-8.8, +22.8]  discordant 12/8  McNemar p=0.5034  pairs=57
+  Weave - native+prompt    -5.3 pp  CI [-17.5, +7.0]  discordant 5/8  McNemar p=0.5811  pairs=57
+  native+prompt - native   +12.3 pp  CI [+0.0, +24.6]  discordant 11/4  McNemar p=0.1185  pairs=57
+  Weave/native+prompt tokens 0.837x cost 1.050x; Weave/native tokens 1.011x cost 1.192x
+  gap closed by prompt: {'published_gap': 4, 'prompt_gain': 7, 'share': 1.75}
+== R16 miss_func mf67r16 (seed 2027)
+  health {'dir': '20270101T080024Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf-rep1-2027', 'rows': 67, 'planned': 67, 'not_run_budget': 0, 'seed': 2027, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.57865665}
+  weave          17/67  tokens 2264944  $0.5726  calls 739  empty 24  errs 1 (content-filter 400: 1)
+  native         14/67  tokens 2317673  $0.4976  calls 757  empty 26  errs 0 (content-filter 400: 0)
+  native_prompt  24/67  tokens 2900242  $0.5787  calls 897  empty 15  errs 0 (content-filter 400: 0)
+  Weave - native           +4.5 pp  CI [-6.0, +16.4]  discordant 9/6  McNemar p=0.6072  pairs=67
+  Weave - native+prompt    -10.4 pp  CI [-23.9, +1.5]  discordant 6/13  McNemar p=0.1671  pairs=67
+  native+prompt - native   +14.9 pp  CI [+3.0, +26.9]  discordant 14/4  McNemar p=0.0309  pairs=67
+  Weave/native+prompt tokens 0.781x cost 0.990x; Weave/native tokens 0.977x cost 1.151x
+  gap closed by prompt: {'published_gap': 3, 'prompt_gain': 10, 'share': 3.3333333333333335}
+  provider error weave multi_turn_miss_func_13 BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting
+== R16 overall (lc+mp+mf, seed 2027)
+  health {'dir': '20270101T075011Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc-rep1-2027', 'rows': 39, 'planned': 39, 'not_run_budget': 0, 'seed': 2027, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.53570235}
+  health {'dir': '20270101T075540Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp-rep1-2027', 'rows': 57, 'planned': 57, 'not_run_budget': 0, 'seed': 2027, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.42225525}
+  health {'dir': '20270101T080024Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf-rep1-2027', 'rows': 67, 'planned': 67, 'not_run_budget': 0, 'seed': 2027, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.57865665}
+  weave          60/163  tokens 5385812  $1.3275  calls 1715  empty 33  errs 1 (content-filter 400: 1)
+  native         45/163  tokens 6527381  $1.2931  calls 1726  empty 41  errs 0 (content-filter 400: 0)
+  native_prompt  69/163  tokens 8281067  $1.5366  calls 2023  empty 23  errs 0 (content-filter 400: 0)
+  Weave - native           +9.2 pp  CI [+1.2, +17.8]  discordant 31/16  McNemar p=0.0400  pairs=163
+  Weave - native+prompt    -5.5 pp  CI [-12.9, +1.8]  discordant 15/24  McNemar p=0.1996  pairs=163
+  native+prompt - native   +14.7 pp  CI [+7.4, +22.7]  discordant 34/10  McNemar p=0.0004  pairs=163
+  Weave/native+prompt tokens 0.650x cost 0.864x; Weave/native tokens 0.825x cost 1.027x
+  gap closed by prompt: {'published_gap': 15, 'prompt_gain': 24, 'share': 1.6}
+  provider error weave multi_turn_miss_func_13 BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting
+== R16 long_context lc39r16 (pooled 2026+2027)
+  health {'dir': '20270101T073138Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc', 'rows': 39, 'planned': 39, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.62927445}
+  health {'dir': '20270101T075011Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc-rep1-2027', 'rows': 39, 'planned': 39, 'not_run_budget': 0, 'seed': 2027, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.53570235}
+  weave          36/78  tokens 2702451  $0.6629  calls 728  empty 0  errs 0 (content-filter 400: 0)
+  native         20/78  tokens 4872792  $0.9475  calls 704  empty 9  errs 0 (content-filter 400: 0)
+  native_prompt  33/78  tokens 6315232  $1.1650  calls 851  empty 2  errs 0 (content-filter 400: 0)
+  Weave - native           +20.5 pp  CI [+9.0, +33.3]  discordant 19/3  McNemar p=0.0009  pairs=78
+  Weave - native+prompt    +3.8 pp  CI [-5.1, +14.1]  discordant 9/6  McNemar p=0.6072  pairs=78
+  native+prompt - native   +16.7 pp  CI [+5.1, +29.5]  discordant 18/5  McNemar p=0.0106  pairs=78
+  Weave/native+prompt tokens 0.428x cost 0.569x; Weave/native tokens 0.555x cost 0.700x
+  gap closed by prompt: {'published_gap': 16, 'prompt_gain': 13, 'share': 0.8125}
+== R16 miss_param mp57r16 (pooled 2026+2027)
+  health {'dir': '20270101T073714Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp', 'rows': 57, 'planned': 57, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.4679223}
+  health {'dir': '20270101T075540Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp-rep1-2027', 'rows': 57, 'planned': 57, 'not_run_budget': 0, 'seed': 2027, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.42225525}
+  weave          47/114  tokens 3713851  $0.9015  calls 1237  empty 21  errs 0 (content-filter 400: 0)
+  native         42/114  tokens 3736176  $0.7828  calls 1257  empty 18  errs 0 (content-filter 400: 0)
+  native_prompt  53/114  tokens 4521609  $0.8902  calls 1431  empty 18  errs 0 (content-filter 400: 0)
+  Weave - native           +4.4 pp  CI [-7.9, +16.7]  discordant 23/18  McNemar p=0.5327  pairs=114
+  Weave - native+prompt    -5.3 pp  CI [-13.2, +2.6]  discordant 6/12  McNemar p=0.2379  pairs=114
+  native+prompt - native   +9.6 pp  CI [-0.9, +21.1]  discordant 22/11  McNemar p=0.0801  pairs=114
+  Weave/native+prompt tokens 0.821x cost 1.013x; Weave/native tokens 0.994x cost 1.152x
+  gap closed by prompt: {'published_gap': 5, 'prompt_gain': 11, 'share': 2.2}
+== R16 miss_func mf67r16 (pooled 2026+2027)
+  health {'dir': '20270101T074243Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf', 'rows': 67, 'planned': 67, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.694935}
+  health {'dir': '20270101T080024Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf-rep1-2027', 'rows': 67, 'planned': 67, 'not_run_budget': 0, 'seed': 2027, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.57865665}
+  weave          35/134  tokens 4471150  $1.2327  calls 1457  empty 53  errs 2 (content-filter 400: 2)
+  native         29/134  tokens 4600253  $1.0960  calls 1510  empty 48  errs 0 (content-filter 400: 0)
+  native_prompt  50/134  tokens 5831132  $1.2736  calls 1803  empty 28  errs 0 (content-filter 400: 0)
+  Weave - native           +4.5 pp  CI [-4.5, +13.4]  discordant 18/12  McNemar p=0.3616  pairs=134
+  Weave - native+prompt    -11.2 pp  CI [-21.6, -0.7]  discordant 12/27  McNemar p=0.0237  pairs=134
+  native+prompt - native   +15.7 pp  CI [+6.0, +25.4]  discordant 29/8  McNemar p=0.0008  pairs=134
+  Weave/native+prompt tokens 0.767x cost 0.968x; Weave/native tokens 0.972x cost 1.125x
+  gap closed by prompt: {'published_gap': 6, 'prompt_gain': 21, 'share': 3.5}
+  provider error weave multi_turn_miss_func_13 BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting
+  provider error weave multi_turn_miss_func_13 BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting
+== R16 overall (lc+mp+mf, pooled 2026+2027)
+  health {'dir': '20270101T073138Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc', 'rows': 39, 'planned': 39, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.62927445}
+  health {'dir': '20270101T073714Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp', 'rows': 57, 'planned': 57, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.4679223}
+  health {'dir': '20270101T074243Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf', 'rows': 67, 'planned': 67, 'not_run_budget': 0, 'seed': 2026, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.694935}
+  health {'dir': '20270101T075011Z-bfcl-multi_turn_long_context-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-lc-rep1-2027', 'rows': 39, 'planned': 39, 'not_run_budget': 0, 'seed': 2027, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.53570235}
+  health {'dir': '20270101T075540Z-bfcl-multi_turn_miss_param-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mp-rep1-2027', 'rows': 57, 'planned': 57, 'not_run_budget': 0, 'seed': 2027, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.42225525}
+  health {'dir': '20270101T080024Z-bfcl-multi_turn_miss_func-evidence-gpt-5.4-mini-2026-03-17-abl-native-recover-r16-mf-rep1-2027', 'rows': 67, 'planned': 67, 'not_run_budget': 0, 'seed': 2027, 'seed_matches_published': True, 'manifest_matches_published': True, 'same_ids_as_published_native': True, 'native_recover_v3': True, 'source_commit': '5ab417e273f416077200ffcd546ad61421cb4252', 'source_dirty': False, 'served_models': ['gpt-5.4-mini-2026-03-17'], 'usd': 0.57865665}
+  weave          118/326  tokens 10887452  $2.7971  calls 3422  empty 74  errs 2 (content-filter 400: 2)
+  native         91/326  tokens 13209221  $2.8263  calls 3471  empty 75  errs 0 (content-filter 400: 0)
+  native_prompt  136/326  tokens 16667973  $3.3287  calls 4085  empty 48  errs 0 (content-filter 400: 0)
+  Weave - native           +8.3 pp  CI [+1.8, +15.0]  discordant 60/33  McNemar p=0.0067  pairs=326
+  Weave - native+prompt    -5.5 pp  CI [-11.3, +0.3]  discordant 27/45  McNemar p=0.0444  pairs=326
+  native+prompt - native   +13.8 pp  CI [+7.7, +20.2]  discordant 69/24  McNemar p=0.0000  pairs=326
+  Weave/native+prompt tokens 0.653x cost 0.840x; Weave/native tokens 0.824x cost 0.990x
+  gap closed by prompt: {'published_gap': 27, 'prompt_gain': 45, 'share': 1.6666666666666667}
+  provider error weave multi_turn_miss_func_13 BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting
+  provider error weave multi_turn_miss_func_13 BadRequestError: Error code: 400 - Invalid prompt: your prompt was flagged as potentially violating our usage policy. Please try again with a different prompt: https://platform.openai.com/docs/guides/reasoning#advice-on-prompting

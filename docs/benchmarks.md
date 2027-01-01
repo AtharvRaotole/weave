@@ -20,13 +20,66 @@ seed 2026. McNemar p-values are exact and two-sided.
 | Round 16 confirmation (326 trials, seeds 2026 and 2027) | 118/326 | 91/326 | +8.3 pp, 95% CI +1.8 to +15.0, McNemar p = 0.0067 |
 | Enterprise harness (53 cases, no model) | 28 / 8 / 10 / 7 | | caught statically / caught at runtime / not caught or host / safe path |
 
-Round 15 clears the preregistered +10.0 pp bar. Round 16 is significant and
-still below that bar. By category, round 16 is `long_context` 36/78 vs 20/78,
-`miss_param` 47/114 vs 42/114, and `miss_func` 35/134 vs 29/134. Two provider
-errors occurred, both on `multi_turn_miss_func_13` in the Weave arm, and both
-are counted as failures. Raw rows, traces, and the analysis script are in
-`bench/results/v152/`. The enterprise run used the installed 1.5.2 wheel and
-is recorded in `eval/enterprise/results/released-1.5.2/`.
+The BFCL rows above compare the Weave arm, which carries the `recover_v3`
+recovery prompt in its `run_weave` tool description, with native function
+calling on BFCL's default prompt. That comparison favors Weave, so it does not
+show that Weave itself passes more BFCL tasks. The ablation below gives native
+function calling the same prompt.
+
+By category, round 16 against native with the default prompt is `long_context`
+36/78 vs 20/78, `miss_param` 47/114 vs 42/114, and `miss_func` 35/134 vs 29/134.
+Two provider errors occurred, both on `multi_turn_miss_func_13` in the Weave
+arm, and both are counted as failures. Raw rows, traces, and the analysis
+script are in `bench/results/v152/`. The enterprise run used the installed
+1.5.2 wheel and is recorded in `eval/enterprise/results/released-1.5.2/`.
+
+### BFCL with the same recovery prompt on native function calling
+
+The native arm was rerun with the exact `recover_v3` text inserted once as a
+system message at the start of the conversation. Everything else matched the
+published runs: the same endpoint, models, settings, frozen task subsets and
+seeds. Only the native arm was rerun; the published Weave rows are reused. The
+harness flags are `--native-recover-v3` and `--capture-requests`. The captured
+requests were used to check that every native request carried the prompt, and
+they are not committed because they repeat the full conversation on every
+call. The plan was written before the runs and is in
+`bench/results/v152/ablation-native-recover/prereg.md`. Round 16 was added
+after the round 15 and round 9 results were read.
+
+| Round | Weave | Native | Native with the prompt | Weave minus native with the prompt |
+| --- | ---: | ---: | ---: | --- |
+| Round 9 BFCL base, GPT-4.1 (60 trials) | 47/60 | 33/60 | 42/60 | +8.3 pp, 95% CI -3.3 to +20.0, McNemar p = 0.2668 |
+| Round 9 BFCL base, GPT-5.4 mini (60 trials) | 37/60 | 24/60 | 40/60 | -5.0 pp, 95% CI -16.7 to +5.0, McNemar p = 0.5488 |
+| Round 15 long context (200 trials) | 117/200 | 89/200 | 114/200 | +1.5 pp, 95% CI -6.5 to +9.5, McNemar p = 0.7754 |
+| Round 16 confirmation (326 trials) | 118/326 | 91/326 | 136/326 | -5.5 pp, 95% CI -11.3 to +0.3, McNemar p = 0.0444 |
+| Round 16 `long_context` (78 trials) | 36/78 | 20/78 | 33/78 | +3.8 pp, 95% CI -5.1 to +14.1, McNemar p = 0.6072 |
+| Round 16 `miss_param` (114 trials) | 47/114 | 42/114 | 53/114 | -5.3 pp, 95% CI -13.2 to +2.6, McNemar p = 0.2379 |
+| Round 16 `miss_func` (134 trials) | 35/134 | 29/134 | 50/134 | -11.2 pp, 95% CI -21.6 to -0.7, McNemar p = 0.0237 |
+
+With the same prompt, native function calling matches Weave on BFCL accuracy
+in rounds 9 and 15, and it is ahead on round 16. The round 16 difference is
+borderline: McNemar gives p = 0.0444, while the task-clustered 95% CI still
+crosses zero. Most of it comes from the missing-function tasks. The prompt
+alone raises native by 12.5 pp on round 15, 15.0 pp on round 9 GPT-4.1,
+26.7 pp on round 9 GPT-5.4 mini and 13.8 pp on round 16.
+
+| Round | Tokens, Weave / native with the prompt | Cost, Weave / native with the prompt |
+| --- | ---: | ---: |
+| Round 9 BFCL base, GPT-4.1 | 0.896x | 0.986x |
+| Round 9 BFCL base, GPT-5.4 mini | 0.883x | 1.125x |
+| Round 15 long context | 0.371x | 0.471x |
+| Round 16 confirmation | 0.653x | 0.840x |
+| Round 16 `long_context` | 0.428x | 0.569x |
+
+On BFCL, Weave's benefit is efficiency on long conversations. On round 15 it
+matches native with the prompt on accuracy while using 0.37x the tokens and
+0.47x the cost. On the round 16 long-context tasks it uses 0.43x the tokens.
+On the shorter round 9 tasks, token and cost use is close to native.
+
+The fan-out confirm9 result and the 53-case enterprise evaluation did not use
+this prompt, and they are unchanged. Full tables, rows and the analysis script
+are in `bench/results/v152/ablation-native-recover/`. The ablation cost
+$8.95 at list price, and no trial was skipped for budget.
 
 ## History
 
