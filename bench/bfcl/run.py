@@ -65,6 +65,8 @@ def metered(handler, meter, effort, cache_key=None, deployment=None):
     real = handler.client.chat.completions.create
 
     def create(**kw):
+        if meter.get("capture") is not None:  # --capture-requests: keep what was sent, for validation
+            meter["capture"].append(copy.deepcopy({"messages": kw.get("messages"), "tools": kw.get("tools")}))
         if deployment:
             kw["model"] = deployment  # the endpoint's name for the same model version (recorded per response)
         if effort:
@@ -106,6 +108,20 @@ def one_trial(args, arm, entry, gt, repeat):
     meter = {"calls": 0, "input": 0, "output": 0, "cached": 0, "reasoning": 0, "llm_s": 0.0}
     metered(handler, meter, args.effort, f"{tag}-{entry['id']}" if args.cache_key else None,
             getattr(args, "deployment", None))
+    if getattr(args, "capture_requests", False):
+        meter["capture"] = []
+    if arm == "native" and getattr(args, "native_recover_v3", False):
+        # Fairness ablation: give BFCL's native handler the same RECOVER_V3 text the Weave arm appends to its
+        # run_weave tool description, once, as a system message at the start of the conversation.
+        from bench.bfcl.weave_arm import RECOVER_V3
+        _add_first = handler.add_first_turn_message_FC
+
+        def add_first_turn_message_FC(inference_data, first_turn_message, _orig=_add_first):
+            inference_data = _orig(inference_data, first_turn_message)
+            inference_data["message"].insert(0, {"role": "system", "content": RECOVER_V3})
+            return inference_data
+
+        handler.add_first_turn_message_FC = add_first_turn_message_FC
     t0 = time.time()
     error, extra, result = None, {}, None
     try:
@@ -134,10 +150,13 @@ def one_trial(args, arm, entry, gt, repeat):
         "usd": usd(args.model, toks), "wall_s": wall, "llm_s": meter["llm_s"],
         "weave": extra.get("weave"), "force_quit": extra.get("force_quit"),
         "weave_config": args.weave_config if arm == "weave" else None, "cache_key": bool(args.cache_key),
+        "native_recover_v3": bool(getattr(args, "native_recover_v3", False)) if arm == "native" else None,
         "endpoint": args.base_url.split("/")[2] if getattr(args, "base_url", None) else "api.openai.com",
         "served_models": meter.get("served_models", []),
     }, {"result": result, "messages": json.loads(json.dumps(messages, default=lambda o: getattr(o, "model_dump", str)()))
-        if messages is not None else None}
+        if messages is not None else None,
+        **({"requests": json.loads(json.dumps(meter["capture"], default=lambda o: getattr(o, "model_dump", str)()))}
+           if meter.get("capture") is not None else {})}
 
 
 def main(argv=None):
@@ -164,6 +183,10 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=2026)
     ap.add_argument("--weave-config", default="doc",
                     help="comma list: compact, reply, learned|doc|noshapes (round 8 = doc)")
+    ap.add_argument("--native-recover-v3", action="store_true",
+                    help="native arm only: prepend the Weave arm's RECOVER_V3 text as a system message (fairness ablation)")
+    ap.add_argument("--capture-requests", action="store_true",
+                    help="store every request's messages and tools in traces.jsonl (validation only)")
     ap.add_argument("--cache-key", action="store_true",
                     help="send prompt_cache_key=<arm tag>-<task id> in BOTH arms (routing hint for prompt caching)")
     args = ap.parse_args(argv)
@@ -211,7 +234,8 @@ def main(argv=None):
             "temperature": None if args.effort else args.temperature, "arms": arms, "repeats": args.repeats,
             "planned": len(plan), "usd_budget": args.usd_budget, "reserve_usd": args.reserve_usd, "seed": args.seed,
             "handler": "bfcl_eval OpenAICompletionsHandler (FC)", "weave_config": args.weave_config,
-            "cache_key": bool(args.cache_key),
+            "cache_key": bool(args.cache_key), "native_recover_v3": bool(args.native_recover_v3),
+            "capture_requests": bool(args.capture_requests),
             "endpoint": (args.base_url.split("/")[2] if args.base_url else "api.openai.com"),
             "deployment": args.deployment}
     (out / "run.json").write_text(json.dumps(meta, indent=2) + "\n")
