@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.5.4] - 2027-01-01
+
+- Documentation only; no code changes. The docs now mention only the current
+  version.
+
 ## [1.5.3] - 2027-01-01
 
 - Documentation only; no code changes. The README now shows the BFCL results
