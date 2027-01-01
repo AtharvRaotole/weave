@@ -1,7 +1,7 @@
-# Round 16 rerun on weave-lang 1.4.1
+# Round 16 rerun
 
 This note records a rerun of the round 9 GPT-5.4 mini BFCL base comparison and of the round 16 confirmation,
-using `weave-lang` 1.4.1 (commit `4cc0137`) with the Weave config
+using the Weave config
 `compact,learned,trace,typecheck,gatechoice,errkey,recover_v2`. The model was `gpt-5.4-mini-2026-03-17`
 (reasoning effort none) through Azure AI Foundry, the same endpoint as rounds 15 and 16. Every planned trial ran:
 zero trials were skipped, and no row carries a provider error.
@@ -11,7 +11,7 @@ The November results stay on the record unchanged: [round 16 results](round16-re
 analysis in `bench/results/v141-live/analysis/` (`summary.json` and `report_r16.json`, the output of the
 pre-registered `bench/bfcl/report_r16.py`).
 
-This rerun was not a new pre-registration. It repeats the round 9 and round 16 task sets with the 1.4.1 harness,
+This rerun was not a new pre-registration. It repeats the round 9 and round 16 task sets with the `recover_v2` harness,
 so the round 16 headline rule is applied here only as a reference.
 
 ## Round 9, GPT-5.4 mini (`mtb60r9`, 60 trials per arm)

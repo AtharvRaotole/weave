@@ -2,7 +2,6 @@
 
 These are runtime/transport accounting limits, **not a process memory cap**
 (use `WorkerLimits` in [isolation](isolation.md) to cap tool memory).
-The historic v0.1.0 downloads do not include them; 1.0.0 does.
 
 | Budget | Default | Accounting and failure |
 |---|---:|---|

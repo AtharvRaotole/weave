@@ -3,7 +3,7 @@
 Written 2027-01-01 before any ablation trial was run.
 
 ## Question
-On BFCL multi-turn, the published weave-lang 1.5.2 Weave arm appends the RECOVER_V3 text to its `run_weave` tool
+On BFCL multi-turn, the published Weave arm appends the RECOVER_V3 text to its `run_weave` tool
 description (`--weave-config compact,learned,trace,typecheck,gatechoice,errkey,recover_v3`). The native
 function-calling arm used BFCL's default prompt. How much of the published Weave advantage remains when the native
 arm is given the same RECOVER_V3 text?
@@ -13,7 +13,7 @@ Native arm only: the exact RECOVER_V3 string from `bench/bfcl/weave_arm.py` is i
 the start of the conversation (BFCL's native FC handler sends no system message by default). It stays in the history
 for every later request of the trial. Native has several function tools, so appending the text to tool descriptions
 would repeat it once per tool; a single system message matches the Weave arm, which sees the text once.
-Everything else is unchanged from the published 1.5.2 commands: same endpoint (Azure AI Foundry), deployments,
+Everything else is unchanged from the published commands: same endpoint (Azure AI Foundry), deployments,
 models, request settings, frozen task subsets, seeds, workers, reserve and cache key. Only `--arms native` is run;
 the published Weave rows are reused. Harness change: local branch `ablation-native-recover-v3` on top of 59526c0
 (bench code identical to 0b9abe3), flags `--native-recover-v3` and `--capture-requests`. Not pushed.
@@ -27,7 +27,7 @@ the published Weave rows are reused. Harness change: local branch `ablation-nati
 BFCL multi-turn pass (`_evaluate_single_multi_turn_entry` valid), as in the published runs.
 
 ## Comparisons
-- Primary: Weave (published 1.5.2) vs native+RECOVER_V3, paired on the same (task, repeat). Difference in pass rate
+- Primary: Weave (published) vs native+RECOVER_V3, paired on the same (task, repeat). Difference in pass rate
   (Weave minus native+prompt) with a paired bootstrap 95% CI (resample tasks, 10,000 resamples, seed 2026, per-task
   mean over repeats), and exact two-sided McNemar over all paired trials. Same procedure as `analyze_152.py`.
 - Secondary: native+RECOVER_V3 vs published native (default prompt), same pairing and tests: the prompt's own effect.

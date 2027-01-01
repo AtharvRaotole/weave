@@ -77,7 +77,7 @@ check_agent(
 )
 ```
 
-A wrong recipient raises an assertion and saves a test. Run `python -m pytest -q regressions` after fixing the planner. The test reruns the planner with the original request and reviewed expectation. Keep those files private. Use `await acheck_agent(...)` for async planners. [Run the full example](https://github.com/AtharvRaotole/weave/blob/main/docs/regressions.md) with `weave-lang>=1.4.0`, a checkout, or the offline ZIP.
+A wrong recipient raises an assertion and saves a test. Run `python -m pytest -q regressions` after fixing the planner. The test reruns the planner with the original request and reviewed expectation. Keep those files private. Use `await acheck_agent(...)` for async planners. [Run the full example](https://github.com/AtharvRaotole/weave/blob/main/docs/regressions.md) with `weave-lang`, a checkout, or the offline ZIP.
 
 ### Check a batch of recordings
 
@@ -97,7 +97,7 @@ Weave does not verify whether a tool marked as read-only actually writes, and it
 
 ## Production governance and SDKs
 
-Python governance APIs (`weave-lang` 1.4.0) are published on PyPI; the standalone Rust binaries (`weave`, `weave-mcp`), TypeScript SDK (`@weave-lang/sdk`), and Dockerfile build from this repository.
+Python governance APIs (`weave-lang`) are published on PyPI; the standalone Rust binaries (`weave`, `weave-mcp`), TypeScript SDK (`@weave-lang/sdk`), and Dockerfile build from this repository.
 
 | Capability | Start here |
 | --- | --- |
@@ -122,11 +122,11 @@ Python governance APIs (`weave-lang` 1.4.0) are published on PyPI; the standalon
 
 [Use the OpenAI integration recipe](https://github.com/AtharvRaotole/weave/blob/main/docs/getting-started.md#recipe-2-give-a-model-one-tool) to connect a model. Unlike the quickstart above, live model calls can incur charges.
 
-Python **v1.4.0** ships plan preview, the `WeaveTool(approve=...)` hook, [plan-level policy and signed approvals](https://github.com/AtharvRaotole/weave/blob/main/docs/governance.md), and [OpenTelemetry tracing](https://github.com/AtharvRaotole/weave/blob/main/docs/observability.md). See [deployment options for the Streamable HTTP listener](https://github.com/AtharvRaotole/weave/blob/main/docs/deployment.md) and the [release notes](https://github.com/AtharvRaotole/weave/releases).
+Weave ships plan preview, the `WeaveTool(approve=...)` hook, [plan-level policy and signed approvals](https://github.com/AtharvRaotole/weave/blob/main/docs/governance.md), and [OpenTelemetry tracing](https://github.com/AtharvRaotole/weave/blob/main/docs/observability.md). See [deployment options for the Streamable HTTP listener](https://github.com/AtharvRaotole/weave/blob/main/docs/deployment.md) and the [release notes](https://github.com/AtharvRaotole/weave/releases).
 
 ## Results
 
-The results below are live Azure AI Foundry runs of `weave-lang` 1.5.2. Models are `gpt-4.1-2025-04-14` and `gpt-5.4-mini-2026-03-17`. BFCL Weave arms used `recover_v3`. Every comparison used the same model, tools and settings for Weave and native function calling. The BFCL Weave arm also carries a short recovery prompt (`recover_v3`) in its tool description, while the published native arm used BFCL's default prompt. A follow-up ablation gave native function calling the same recovery prompt, as one system message. Raw rows are in `bench/results/v152/` and `bench/results/v152/ablation-native-recover/`.
+The results below are live Azure AI Foundry runs of `weave-lang` 1.5.4. Models are `gpt-4.1-2025-04-14` and `gpt-5.4-mini-2026-03-17`. BFCL Weave arms used `recover_v3`. Every comparison used the same model, tools and settings for Weave and native function calling. The BFCL Weave arm also carries a short recovery prompt (`recover_v3`) in its tool description, while the published native arm used BFCL's default prompt. A follow-up ablation gave native function calling the same recovery prompt, as one system message. Raw rows are in `bench/results/v152/` and `bench/results/v152/ablation-native-recover/`.
 
 ![Tasks passed: Weave, native function calling, and native function calling with the recovery prompt](https://raw.githubusercontent.com/AtharvRaotole/weave/main/assets/readme-results.png)
 
@@ -143,7 +143,6 @@ On BFCL, giving native function calling the same recovery prompt closes most of 
 
 What holds on BFCL is efficiency on long conversations. On round 15, Weave matches native with the prompt (117/200 vs. 114/200) while using 0.37x the tokens and 0.47x the cost. On the round 16 long-context tasks, Weave passed 36/78 against 33/78 with 0.43x the tokens. The fan-out result and the enterprise evaluation did not use this prompt and are unchanged.
 
-Older rounds stay in the history section of the benchmarks page.
 
 [Run the benchmarks offline](https://github.com/AtharvRaotole/weave/blob/main/docs/benchmarks.md#run-the-local-benchmarks) with scripted planners. The local suite uses temporary databases, Git repositories and a loopback server. Public PyPI lookups and live models have separate opt-ins.
 

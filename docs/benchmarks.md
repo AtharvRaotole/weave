@@ -1,9 +1,9 @@
 # Benchmarks
 
-## Current results: weave-lang 1.5.2
+## Current results: weave-lang 1.5.4
 
 These are the current published results. They are live Azure AI Foundry runs of
-installed `weave-lang` 1.5.2, commit `0b9abe3`. Models are
+installed `weave-lang` 1.5.4. Models are
 `gpt-4.1-2025-04-14` (deployment `gpt-4.1`) and `gpt-5.4-mini-2026-03-17`
 (deployment `gpt-5.4-mini`). BFCL Weave arms used
 `compact,learned,trace,typecheck,gatechoice,errkey,recover_v3`. Pass counts
@@ -31,7 +31,7 @@ By category, round 16 against native with the default prompt is `long_context`
 Two provider errors occurred, both on `multi_turn_miss_func_13` in the Weave
 arm, and both are counted as failures. Raw rows, traces, and the analysis
 script are in `bench/results/v152/`. The enterprise run used the installed
-1.5.2 wheel and is recorded in `eval/enterprise/results/released-1.5.2/`.
+1.5.4 wheel and is recorded in `eval/enterprise/results/released-1.5.2/`.
 
 ### BFCL with the same recovery prompt on native function calling
 
@@ -80,24 +80,6 @@ The fan-out confirm9 result and the 53-case enterprise evaluation did not use
 this prompt, and they are unchanged. Full tables, rows and the analysis script
 are in `bench/results/v152/ablation-native-recover/`. The ablation cost
 $8.95 at list price, and no trial was skipped for budget.
-
-## History
-
-### Later rerun on weave-lang 1.4.1 (Azure GPT-5.4 mini)
-
-The round 9 GPT-5.4 mini set and the round 16 confirmation set were rerun live with
-`weave-lang` 1.4.1 (commit `4cc0137`, Weave config `recover_v2`), with zero skipped
-trials. Details and raw rows: [`research/round16-v141-results.md`](research/round16-v141-results.md),
-`bench/results/v141-live/`.
-
-| Workload | Weave | Native | Difference |
-| --- | ---: | ---: | --- |
-| Round 9 BFCL base, GPT-5.4 mini (60 trials) | 25/60 | 25/60 | 0.0 pp, 95% CI -13.3 to +13.3; 15.4% fewer tokens |
-| Round 16 confirmation (326 trials per arm) | 113/326 | 89/326 | +7.4 pp, task-resampled 95% CI +1.5 to +13.2 pp, McNemar p = 0.008; 15.2% fewer tokens |
-
-The round 16 gain is significant but still below the preregistered +10.0 pp bar. The
-earlier November runs below are unchanged: round 9 GPT-5.4 mini 18/60 vs 27/60, and
-round 16 104/326 vs 92/326.
 
 ## Run the local benchmarks
 

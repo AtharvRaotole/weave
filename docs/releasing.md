@@ -10,7 +10,7 @@ is published by documenting it here.
 
 | Registry | Name | Status | Decision needed |
 | --- | --- | --- | --- |
-| PyPI | `weave-lang` | **Published** at `1.4.0` (30 wheels for CPython 3.9–3.14 + sdist via OIDC trusted publishing). Import name `weave` clashes with W&B if both are installed. | Published (`v1.4.0` live on PyPI and GitHub Releases). |
+| PyPI | `weave-lang` | **Published** at `1.5.4` (30 wheels for CPython 3.9–3.14 + sdist via OIDC trusted publishing). Import name `weave` clashes with W&B if both are installed. | Published (`v1.5.4` live on PyPI and GitHub Releases). |
 | npm | `@weave-lang/sdk` | **Not published** (404). Checkout `sdk/typescript/package.json` is still `0.0.0` (source-only). | **Deferred:** keep source-only until `@weave-lang` npm org ownership and trusted publishing are configured. |
 | crates.io | `weave`, `weave-cli`, `weave-mcp` | **Taken** by unrelated projects. Workspace crates set `publish = false` (Option A) to prevent accidental publishing under conflicting names. | **Decided (Option A):** keep `publish = false` on Rust crates and distribute from source / GitHub Releases. |
 | GHCR | `weave-mcp` image | **Not published.** CI builds and smoke-tests the root `Dockerfile` only. | **Deferred:** build from the root `Dockerfile`; add a GHCR publish job later if needed. |
@@ -63,7 +63,7 @@ is stored in the repo. It runs only for a `v*` tag and only when the repository
 variable `PYPI_PUBLISH` is `true`.
 
 **The name `weave` is taken on PyPI** (it is Weights & Biases' Weave, which also
-imports as `weave`). Since 1.0.0 the distribution name in `pyproject.toml` is
+imports as `weave`). The distribution name in `pyproject.toml` is
 `weave-lang` (free on PyPI on 2026-11-09; not reserved until the first upload). The import name can stay `weave`, but it
 will clash with W&B's package if both are installed.
 
